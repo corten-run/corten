@@ -898,10 +898,13 @@ pub(crate) mod tests {
         let lines = access_lines(async {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let app = crate::App::new(crate::Routes::new())
-                .connect(|_| async {
-                    let chunks = [Ok::<_, std::io::Error>(crate::http::Bytes::from_static(b"not content"))];
-                    crate::http::Body::from_stream(futures_util::stream::iter(chunks))
-                })
+                .connect(
+                    |_: crate::upgrade::Connect| async {
+                        let chunks = [Ok::<_, std::io::Error>(crate::http::Bytes::from_static(b"not content"))];
+                        crate::http::Body::from_stream(futures_util::stream::iter(chunks))
+                    },
+                    (),
+                )
                 .access_log(true);
             let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
             let addr = listeners[0].local_addr().unwrap();

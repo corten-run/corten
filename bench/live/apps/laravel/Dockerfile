@@ -1,4 +1,4 @@
-FROM dunglas/frankenphp:1.14.1-php8.6-trixie@sha256:73beb7cdadacdd8bfd1872de5c73ae8c7511a75fd07d98127ec1ac1a4560e9fe AS tools
+FROM dunglas/frankenphp:1.14.3-php8.6-trixie@sha256:277a8773f66749cf56f64d645ac9277797dd9c7c7cc728f4c66eee5bc860143e AS tools
 # This FrankenPHP base omits mbstring; the Laravel lock requires it.
 # The base has no PEAR, which uv's PECL build needs. install-php-extensions would download the
 # unpinned PEAR installer from pear.php.net, which has served it empty, so install a pinned one.
@@ -16,7 +16,7 @@ WORKDIR /app
 COPY composer.json composer.lock ./
 RUN composer install --no-dev --no-interaction --no-scripts --no-autoloader --prefer-dist -q
 
-FROM node:26.15.0-trixie-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS assets
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS assets
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --ignore-scripts --no-audit --no-fund

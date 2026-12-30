@@ -1,6 +1,6 @@
 # Native Leptos live port
 
-Independent Leptos 0.8.22 application. `#[server] initial_snapshot` materializes
+Independent Leptos 0.8.23 application. `#[server] initial_snapshot` materializes
 the initial server-rendered component, using Leptos's Axum integration and
 hydration. `Screen`, `RwSignal`, derived row signals and keyed `<For>` own every
 DOM row and the independently incremented visible effect counter. The browser
@@ -72,7 +72,7 @@ the separate WASM/native build its own build deadline. Registration establishes
 neither qualification nor group readiness, and cannot upgrade older captures.
 
 The native Live and Fullstack Leptos images both use digest-pinned Rust
-1.100.1/trixie, cargo-leptos 0.3.12 and the same dated Debian runtime.
+1.100.1/trixie, cargo-leptos 0.3.14 and the same dated Debian runtime.
 The Live update changes its build inputs,
 not the application work. Existing captures do not qualify this new image;
 new native browser and group evidence remains required.

@@ -60,6 +60,14 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
         None
     }
 
+    /// Whether these are the bytes Corten's JSON writer wrote, whole, for a type that promises one
+    /// well-formed value ([`Body::json`]). A body a middleware made or wrapped says no, so a route
+    /// tool's call parses it.
+    #[cfg(feature = "agent")]
+    fn json_well_formed(&self) -> bool {
+        false
+    }
+
     fn take_asset_match(self: Pin<&mut Self>) -> Option<Box<PendingMatch>> {
         None
     }
@@ -85,8 +93,7 @@ pub(crate) trait Piece: http_body::Body<Data = Bytes, Error = BoxError> + Send +
         None
     }
 
-    #[cfg(feature = "feed")]
-    fn is_live_feed(&self) -> bool {
+    fn is_ends_with_client(&self) -> bool {
         false
     }
 
@@ -200,9 +207,47 @@ impl Piece for Whole<true> {
     }
 }
 
-impl Piece for Whole<false, Option<PolicyIndex>> {
+/// What a whole outgoing body says of its bytes: nothing, or that they are JSON Corten wrote for a
+/// tool's call ([`Body::json`]).
+trait Says: Send + Unpin + 'static {
+    /// The bytes may be anyone's from here on.
+    #[inline]
+    fn unsay(&mut self) {}
+
+    #[cfg(feature = "agent")]
+    fn json_well_formed(&self) -> bool {
+        false
+    }
+}
+
+impl Says for () {}
+
+/// One well-formed JSON value, until its bytes are handed out to change.
+#[cfg(feature = "agent")]
+struct WellFormed(bool);
+
+#[cfg(feature = "agent")]
+impl Says for WellFormed {
+    #[inline]
+    fn unsay(&mut self) {
+        self.0 = false;
+    }
+
+    fn json_well_formed(&self) -> bool {
+        self.0
+    }
+}
+
+/// What a whole outgoing body holds beside its bytes.
+struct Beside<S> {
+    /// The policy its head is owed, if it took one.
+    policy: Option<PolicyIndex>,
+    says: S,
+}
+
+impl<S: Says> Piece for Whole<false, Beside<S>> {
     fn defer_policy(self: Pin<&mut Self>, policy: PolicyIndex) -> bool {
-        let slot = &mut self.get_mut().1;
+        let slot = &mut self.get_mut().1.policy;
         if slot.is_some() {
             return false;
         }
@@ -211,13 +256,13 @@ impl Piece for Whole<false, Option<PolicyIndex>> {
     }
 
     fn keep_policy(self: Pin<&mut Self>, policy: PolicyIndex) -> bool {
-        self.get_mut().1.get_or_insert(policy);
+        self.get_mut().1.policy.get_or_insert(policy);
         true
     }
 
     #[cfg(feature = "compress-rust")]
     fn vary_policy(self: Pin<&mut Self>) -> Option<PolicyIndex> {
-        let slot = &mut self.get_mut().1;
+        let slot = &mut self.get_mut().1.policy;
         *slot = slot.map(PolicyIndex::varied);
         *slot
     }
@@ -227,7 +272,9 @@ impl Piece for Whole<false, Option<PolicyIndex>> {
     }
 
     fn whole_mut(self: Pin<&mut Self>, _include_received: bool) -> Option<&mut Bytes> {
-        Some(&mut self.get_mut().0)
+        let this = self.get_mut();
+        this.1.says.unsay();
+        Some(&mut this.0)
     }
 
     fn held(&self) -> Option<&Bytes> {
@@ -237,7 +284,13 @@ impl Piece for Whole<false, Option<PolicyIndex>> {
     fn framing(&self) -> Framing<'_> {
         use crate::h1::head::Known;
         let known = if self.0.is_empty() { Known::Nothing } else { Known::Exactly(self.0.len() as u64) };
-        Framing::Ordinary(known, self.1)
+        Framing::Ordinary(known, self.1.policy)
+    }
+
+    /// Not once its bytes were read from it: what is left is no value.
+    #[cfg(feature = "agent")]
+    fn json_well_formed(&self) -> bool {
+        !self.0.is_empty() && self.1.says.json_well_formed()
     }
 }
 
@@ -283,9 +336,8 @@ impl Piece for Carried {
         self.body.held()
     }
 
-    #[cfg(feature = "feed")]
-    fn is_live_feed(&self) -> bool {
-        self.body.is_live_feed()
+    fn is_ends_with_client(&self) -> bool {
+        self.body.is_ends_with_client()
     }
 
     fn framing(&self) -> Framing<'_> {
@@ -393,7 +445,7 @@ impl Planned {
     }
 
     /// Whether the handler's vector is still held as it was made, not made `Bytes`.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "json", feature = "compress-rust"))]
     pub(crate) fn kept_vector(&self) -> bool {
         matches!(self.content, Content::Owned(_))
     }
@@ -480,12 +532,50 @@ impl Body {
         Body(Some(Box::pin(Boxing { body: body.expect("taken once"), _kind: () })))
     }
 
+    /// Mark this body as ending when its client closes its side of the connection.
+    ///
+    /// It is for a stream that ends only when someone leaves, such as an upstream's event stream
+    /// passed through a [`crate::Relay`]. A client that closes looks the same as one that only
+    /// finished sending and still reads, so Corten keeps an unmarked body for the second. It drops
+    /// a marked one, and with it the upstream request, once the client's FIN is known, everything
+    /// produced has been written and the stream has nothing more ready. Request bytes the server
+    /// has not read hide a FIN and delay that.
+    ///
+    /// Do not mark a body that ends by itself: a client still reading it would get a cut answer,
+    /// which over HTTP/1.1 breaks off without its last chunk and over HTTP/1.0 looks whole. A body
+    /// whose length is known keeps the ordinary rule, marked or not. Mark the body last: one wrapped in another
+    /// type afterwards (a middleware's, or an `http_body::Body` given to [`Body::new`]) has no mark.
+    ///
+    /// ```
+    /// use corten::http::Body;
+    /// use futures_util::stream;
+    ///
+    /// let body = Body::from_stream(stream::pending::<Result<Vec<u8>, std::io::Error>>())
+    ///     .ends_with_client();
+    /// # let _ = body;
+    /// ```
+    pub fn ends_with_client(self) -> Self {
+        if self
+            .0
+            .as_ref()
+            .is_none_or(|body| body.is_end_stream() || body.size_hint().exact().is_some() || body.is_ends_with_client())
+        {
+            return self;
+        }
+        Body::piece(Boxing { body: self, _kind: EndsWithClient })
+    }
+
     /// Wrap a feed body for observation or cleanup without losing idle disconnect handling.
     ///
     /// The wrapper must poll the supplied body for events and drop it when the wrapper is dropped.
     /// On Corten's HTTP/1 connection, an open subscription without a declared length ends on
     /// a client FIN once the response has started, the wrapper is pending, and its output has flushed.
     /// Snapshots and finite resync replies keep ordinary HTTP/1 behavior.
+    ///
+    /// An open subscription made in a request also ends at the stop of the server that accepted
+    /// the request's connection, as it ends when the process drains: the stream ends there
+    /// without a last event, so its client connects again elsewhere, and what `wrap` made is
+    /// dropped there without seeing the feed end, so a last frame it would add is not sent.
     ///
     /// Only use this to wrap the feed, not to substitute an unrelated producer. To replace
     /// the feed, use [`Body::new`] or [`Body::from_stream`] instead.
@@ -497,20 +587,55 @@ impl Body {
     {
         let live = feed.is_subscription();
         let body = wrap(feed);
-        if live {
-            Body(Some(Box::pin(Boxing { body, _kind: LiveFeed })))
-        } else {
-            Self::new(body)
+        if !live {
+            return Self::new(body);
+        }
+        // Its server's stop is asked for here, once, where the handler makes the stream, as a
+        // live stream's is (`crate::live`).
+        match crate::task::Finishing::stop_here() {
+            Some(stop) => {
+                let told = told(stop.clone());
+                Body::piece(Boxing { body: AtStop { body, stop, told, waker: None }, _kind: EndsWithClient })
+            }
+            None => Body::piece(Boxing { body, _kind: EndsWithClient }),
         }
     }
 
-    #[cfg(feature = "feed")]
-    pub(crate) fn is_live_feed(&self) -> bool {
-        self.0.as_ref().is_some_and(|body| body.is_live_feed())
+    pub(crate) fn is_ends_with_client(&self) -> bool {
+        self.0.as_ref().is_some_and(|body| body.is_ends_with_client())
     }
 
     pub(crate) fn piece(piece: impl Piece) -> Self {
         Body(Some(Box::pin(piece)))
+    }
+
+    /// JSON Corten's writer wrote whole for a `T`. In the answer of a route a tool's call reaches,
+    /// the body of a type whose `ToJson` promises a well-formed value (`__well_formed`) says so, and
+    /// the call splices it in without a parse; one made any other way, or whose bytes were handed
+    /// out to change, is parsed. Every other answer is the body its bytes alone make: the promise
+    /// can take a walk of the type's fields, and only a tool's call reads it.
+    #[cfg(feature = "json")]
+    #[inline]
+    pub(crate) fn json<T: crate::json::ToJson>(bytes: impl Into<Bytes>) -> Self {
+        #[cfg(feature = "agent")]
+        if crate::client::for_tool() && T::__well_formed() {
+            return Body::whole(bytes.into(), WellFormed(true));
+        }
+        Body::whole(bytes.into(), ())
+    }
+
+    #[inline]
+    fn whole(bytes: Bytes, says: impl Says) -> Self {
+        if bytes.is_empty() {
+            Body::empty()
+        } else {
+            Body::piece(Whole::<false, _>(bytes, Beside { policy: None, says }))
+        }
+    }
+
+    #[cfg(feature = "agent")]
+    pub(crate) fn json_well_formed(&self) -> bool {
+        self.0.as_ref().is_some_and(|piece| piece.json_well_formed())
     }
 
     /// A complete incoming frame. If the app returns it as its answer, it is still a received
@@ -678,13 +803,13 @@ impl Body {
         Self::piece(Streamed { stream, _kind: Head::<false, true> })
     }
 
-    #[cfg(all(feature = "feed", feature = "compress-rust"))]
-    pub(crate) fn from_encoded_stream<S>(stream: S, live_feed: bool) -> Self
+    #[cfg(feature = "compress-rust")]
+    pub(crate) fn from_encoded_stream<S>(stream: S, ends_with_client: bool) -> Self
     where
         S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static,
     {
-        if live_feed {
-            Self::piece(Streamed { stream, _kind: LiveFeed })
+        if ends_with_client {
+            Self::piece(Streamed { stream, _kind: EndsWithClient })
         } else {
             Self::from_stream(stream)
         }
@@ -721,8 +846,7 @@ macro_rules! whole {
     ($($ty:ty),*) => {$(
         impl From<$ty> for Body {
             fn from(bytes: $ty) -> Self {
-                let bytes = Bytes::from(bytes);
-                if bytes.is_empty() { Body::empty() } else { Body(Some(Box::pin(Whole::<false, _>(bytes, None::<PolicyIndex>)))) }
+                Body::whole(Bytes::from(bytes), ())
             }
         }
     )*};
@@ -825,15 +949,72 @@ where
 }
 
 #[cfg(feature = "feed")]
-struct LiveFeed;
+pin_project_lite::pin_project! {
+    /// A feed's open stream, which ends at `stop` as well: the stop of the server that accepted
+    /// its connection. The feed itself ends when the process drains, which a stop of a server's
+    /// own never is.
+    ///
+    /// Each poll reads the stop's state (one load, of what is written once, at the stop). The
+    /// wait for it is held in place (`told`, the future [`told`] gives, so no allocation is
+    /// its own), polled first at the first poll and again only for a different task, as the
+    /// feed does with the drain's: polling it takes a lock, shared by the server's streams made
+    /// on one thread ([`crate::task::Finishing::stop_here`]), and no patch should pay for
+    /// that. The wait is needed where a task other than
+    /// the connection's polls the stream; the stream cannot tell which task polls it, as a
+    /// body is polled without its request's peer, so it is registered for each.
+    struct AtStop<B, W> {
+        #[pin]
+        body: B,
+        stop: crate::Signal,
+        #[pin]
+        told: W,
+        waker: Option<std::task::Waker>,
+    }
+}
+
+/// The wait of a stream for its server's stop ([`AtStop`]).
+#[cfg(feature = "feed")]
+async fn told(stop: crate::Signal) -> crate::Abort {
+    stop.aborted().await
+}
 
 #[cfg(feature = "feed")]
-impl<B> Piece for Boxing<B, LiveFeed>
+impl<B: http_body::Body<Data = Bytes>, W: std::future::Future> http_body::Body for AtStop<B, W> {
+    type Data = Bytes;
+    type Error = B::Error;
+
+    fn poll_frame(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, B::Error>>> {
+        let this = self.project();
+        if this.stop.is_aborted() {
+            return Poll::Ready(None);
+        }
+        if !this.waker.as_ref().is_some_and(|waker| waker.will_wake(cx.waker())) {
+            // A stop between the look above and here is heard by the wait, which looks again.
+            if std::future::Future::poll(this.told, cx).is_ready() {
+                return Poll::Ready(None);
+            }
+            *this.waker = Some(cx.waker().clone());
+        }
+        this.body.poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.body.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.body.size_hint()
+    }
+}
+
+struct EndsWithClient;
+
+impl<B> Piece for Boxing<B, EndsWithClient>
 where
     B: http_body::Body<Data = Bytes> + Send + 'static,
     B::Error: Into<BoxError>,
 {
-    fn is_live_feed(&self) -> bool {
+    fn is_ends_with_client(&self) -> bool {
         true
     }
 }
@@ -872,12 +1053,12 @@ where
 {
 }
 
-#[cfg(all(feature = "feed", feature = "compress-rust"))]
-impl<S> Piece for Streamed<S, LiveFeed>
+#[cfg(feature = "compress-rust")]
+impl<S> Piece for Streamed<S, EndsWithClient>
 where
     S: TryStream<Ok = Bytes, Error = BoxError> + Send + 'static,
 {
-    fn is_live_feed(&self) -> bool {
+    fn is_ends_with_client(&self) -> bool {
         true
     }
 }

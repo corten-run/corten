@@ -3,7 +3,7 @@ use corten::prelude::*;
 use crate::Layout;
 
 // Keep the fixture out of constant folding without building or copying it per request.
-fn descriptions() -> &'static [&'static str] {
+pub(super) fn descriptions() -> &'static [&'static str] {
     std::hint::black_box(&[
         "The oak writing desk has two shallow drawers and a shelf under the top for notebooks. \
          There is a pale ring near the back left corner where a plant stood, but the rest of the finish is even.",

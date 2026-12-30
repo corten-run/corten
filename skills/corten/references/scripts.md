@@ -199,7 +199,7 @@ row.dispatchEvent(new RowToggled({ id, selected: true }));
 
 The event is served with the component's script that imports it, so it is not listed (only one
 that a `static/` module alone imports is). Handlers several components share go in their own module:
-`script!(pub mod validity = "validity.js");`, listed as `validity::COMPONENT`. A page whose
+`corten::script::script!(pub mod validity = "validity.js");`, listed as `validity::COMPONENT`. A page whose
 handlers call an unlisted module fails in a debug build (500 naming the module): list it, and
 cover each page with a router test so the check runs.
 
@@ -226,9 +226,11 @@ translated text and its dates take `.zone(..)`.
 
 Another source (a change stream, a queue) is `corten::live(stream)`: give each item its version,
 `Fragment::new(html).cursor(v)`, and use the `LiveSince` argument (the page's `since`, or
-`Last-Event-ID` after a reconnect) to send nothing until the next change when it is current. A
-slow part sent once is not a stream: the page's own handler answers it (`ReadAgain::now` and
-`req.patch_or_with`, in [pages-and-routes.md](pages-and-routes.md)). Its placeholder's link,
+`Last-Event-ID` after a reconnect) to send nothing until the next change when it is current. One
+that never ends by itself is `corten::live(stream).ends_with_client()`, so it goes when its page
+does, as `live_watch` does. A slow part sent once is not a stream: the page's own handler answers
+it (`ReadAgain::now` and `req.patch_or_with`, in [pages-and-routes.md](pages-and-routes.md)). Its
+placeholder's link,
 `<a class={Show} href={url::Home { picks: Some(true) }} rel="nofollow">..</a>`, is the page's own
 route with a query field its handler reads the part in for (the route derives `Default`, so other
 links are `url::Home::default()`). The component's CSS swaps it for the loading line only while
@@ -248,7 +250,8 @@ body, which sends `X-Accel-Buffering: no`, writes its own keep-alive comments an
 `deadline` on its area or API so shutdown closes it (the live-data guide, Which one).
 
 A job another process runs has only a read to repeat. Many pages following one job: an
-`App::task` reads it on an interval into a `watch` channel, and each stream is `live_watch`. One
+`App::task` reads it on an interval into a `watch` channel, and each stream is `live_watch`, which
+is cut for a client that closes its sending side before the job settles (a page does not). One
 page's job: `corten::live` over an `unfold` loop that reads, sends only when the version moved, ends
 after the settled state and, after a few failed reads, draws that it could not read before it
 ends (the live-data guide has it). `App::task` starts with the app: jobs that start later share

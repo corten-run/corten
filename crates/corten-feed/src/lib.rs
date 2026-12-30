@@ -38,13 +38,16 @@
 #![forbid(unsafe_code)]
 
 use std::{
-    borrow::Cow,
-    collections::{BTreeMap, HashMap, HashSet, VecDeque},
+    collections::{hash_map::Entry, BTreeMap, HashMap, HashSet, VecDeque},
     convert::Infallible,
+    future::{poll_fn, Future},
     marker::PhantomData,
     pin::Pin,
-    sync::{Arc, LazyLock, Mutex, MutexGuard},
-    task::{Context, Poll},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, MutexGuard,
+    },
+    task::{Context, Poll, Waker},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -54,13 +57,17 @@ pub use corten_protocol::{patch_json, Applied, ApplyError, Change, Cursor, Row, 
 use futures_util::{stream, Stream, StreamExt};
 use http::{header, request::Parts, HeaderName, HeaderValue, Response};
 use http_body::{Frame, SizeHint};
-use serde::{de::DeserializeOwned, Deserialize};
-use tokio::sync::{
-    broadcast::{
-        self,
-        error::{RecvError, TryRecvError},
+use serde::de::DeserializeOwned;
+use tokio::{
+    sync::{
+        broadcast::{
+            self,
+            error::{RecvError, TryRecvError},
+        },
+        futures::Notified,
+        Notify,
     },
-    watch,
+    time::{sleep_until, Instant, Sleep},
 };
 
 /// Patches kept for clients that reconnect or subscribe right after a snapshot...
@@ -81,8 +88,9 @@ const OPEN: &[u8] = b"retry: 1000\n\n";
 /// has not caught up yet; the stream waits for it instead of forcing a resync.
 pub const AHEAD: u64 = 1_024;
 
-/// Set by [`drain`]; every live stream in the process watches it.
-static DRAINING: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel(false).0);
+/// Set by [`drain`], which then wakes every live stream in the process through [`DRAIN`].
+static DRAINING: AtomicBool = AtomicBool::new(false);
+static DRAIN: Notify = Notify::const_new();
 
 /// Ends every live stream in this process and refuses new ones (they end at once). Call it when
 /// the server starts shutting down: open streams would otherwise keep their connections, and a
@@ -90,7 +98,8 @@ static DRAINING: LazyLock<watch::Sender<bool>> = LazyLock::new(|| watch::channel
 /// instance (or this one, after a restart) without a snapshot.
 pub fn drain() {
     tracing::info!(target: "corten::feed", "ending live streams for shutdown");
-    DRAINING.send_replace(true);
+    DRAINING.store(true, Ordering::Release);
+    DRAIN.notify_waiters();
 }
 
 /// A keyed set of rows with numbered patches. Cheap to clone; clones share the rows.
@@ -150,40 +159,6 @@ fn check_patch_row_ids<T: Row>(patch: &Patch<T>) -> Result<(), ApplyError> {
         return Err(ApplyError::RowIdMismatch);
     }
     Ok(())
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "lowercase")]
-enum RetainedOp<'a, T> {
-    Upsert {
-        #[serde(borrow)]
-        id: Cow<'a, str>,
-        value: T,
-    },
-    Remove {
-        #[serde(borrow, rename = "id")]
-        _id: Cow<'a, str>,
-    },
-}
-
-#[derive(Deserialize)]
-struct RetainedPatch<'a, T> {
-    seq: u64,
-    #[serde(borrow)]
-    changes: Vec<RetainedOp<'a, T>>,
-}
-
-fn retained_seq<T: Row + DeserializeOwned>(json: &str) -> Result<u64, ApplyError> {
-    if json.contains('\n') {
-        return Err(ApplyError::Invalid("patch JSON must be one line".into()));
-    }
-    // Backfill keeps the original JSON, not these temporary operation keys. Deserialize all
-    // the changes and trailing input before calling the app's row accessor.
-    let patch: RetainedPatch<'_, T> = serde_json::from_str(json).map_err(|e| ApplyError::Invalid(e.to_string()))?;
-    if patch.changes.iter().any(|op| matches!(op, RetainedOp::Upsert { id, value } if id != value.id())) {
-        return Err(ApplyError::RowIdMismatch);
-    }
-    Ok(patch.seq)
 }
 
 impl<T: Row> Feed<T> {
@@ -390,7 +365,9 @@ impl<T: Row> Feed<T> {
     {
         let mut parsed = Vec::new();
         for json in patches {
-            parsed.push((retained_seq::<T>(&json)?, json));
+            let patch: Patch<T> = Patch::parse(&json)?;
+            check_patch_row_ids(&patch)?;
+            parsed.push((patch.seq, json));
         }
         let mut state = self.lock();
         if parsed.is_empty() {
@@ -417,7 +394,7 @@ impl<T: Row> Feed<T> {
     }
 
     fn frame(&self, seq: u64, json: &str) -> Bytes {
-        // Compact JSON has no raw newlines, so it fits one `data:` line.
+        // `patch_json` writes one line and `Patch::parse` takes no other, so it fits one `data:`.
         Bytes::from(format!("event: patch\nid: {}-{seq}\ndata: {json}\n\n", self.inner.epoch))
     }
 
@@ -515,7 +492,7 @@ impl<T: Row> Feed<T> {
             }
             Err(reason) => (sync_frame(reason), last, true),
         };
-        let rest = stream::unfold(StreamState { rx, last, done, drain: DRAINING.subscribe() }, next_chunk);
+        let rest = stream::unfold(StreamState { rx, last, done, idle: None, drain: Drain::new() }, next_chunk);
         let chunks = stream::iter([first]).chain(rest).map(move |chunk| {
             let _held = &guard;
             chunk
@@ -608,12 +585,14 @@ impl Limiter {
     /// A permit for one more stream, or `None` when `key` already has the maximum (answer 429).
     pub fn acquire(&self, key: &str) -> Option<Permit> {
         let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
-        let count = open.entry(key.to_string()).or_insert(0);
-        if *count >= self.max {
+        let place = open.entry(key.to_string());
+        // A key with no stream open has no entry, and one refused gets none.
+        let count = if let Entry::Occupied(streams) = &place { *streams.get() } else { 0 };
+        if count >= self.max {
             tracing::debug!(target: "corten::feed", key, max = self.max, "live stream refused: limit reached");
             return None;
         }
-        *count += 1;
+        place.insert_entry(count + 1);
         Some(Permit { key: key.to_string(), open: self.open.clone() })
     }
 
@@ -641,40 +620,81 @@ impl Drop for Permit {
     }
 }
 
-/// One live stream's position: its receiver, the last seq sent, whether it has ended, and the
-/// process-wide drain signal.
+/// One live stream's position: its receiver, the last seq sent, whether it has ended, and what
+/// else can wake it. Those last as long as the stream, since making and dropping a timer or a
+/// drain waiter takes a lock that streams share, and doing it for every patch made them wait.
 struct StreamState {
     rx: broadcast::Receiver<Arc<Batch>>,
     last: u64,
     done: bool,
-    drain: watch::Receiver<bool>,
+    /// The keep-alive's timer, made at the first wait (it needs a runtime) and moved on by each.
+    idle: Option<Pin<Box<Sleep>>>,
+    drain: Drain,
+}
+
+/// A stream's place among those [`drain`] wakes.
+struct Drain {
+    told: Pin<Box<Notified<'static>>>,
+    /// Who `told` wakes. Polling it takes a lock every stream in the process shares, so it is
+    /// polled again only for a different task.
+    waker: Option<Waker>,
+}
+
+impl Drain {
+    fn new() -> Self {
+        Drain { told: Box::pin(DRAIN.notified()), waker: None }
+    }
+
+    /// Ready once the process is draining. A drain between the look at the flag and the return
+    /// wakes `told`, which hears every drain since it was made, so none is missed.
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        if DRAINING.load(Ordering::Acquire) {
+            return Poll::Ready(());
+        }
+        if !self.waker.as_ref().is_some_and(|waker| waker.will_wake(cx.waker())) {
+            let told = self.told.as_mut().poll(cx);
+            self.waker = Some(cx.waker().clone());
+            return told;
+        }
+        Poll::Pending
+    }
 }
 
 /// The next bytes for one live client: the next patch, plus any patches already waiting for it,
 /// so a client that fell behind catches up in one write. `None` ends the stream.
 async fn next_chunk(mut s: StreamState) -> Option<(Bytes, StreamState)> {
-    if s.done || *s.drain.borrow() {
+    if s.done || DRAINING.load(Ordering::Acquire) {
         return None;
     }
     let last = s.last;
     let first = loop {
+        let quiet = Instant::now() + KEEP_ALIVE;
+        let idle = match &mut s.idle {
+            Some(idle) => {
+                idle.as_mut().reset(quiet);
+                idle
+            }
+            none => none.insert(Box::pin(sleep_until(quiet))),
+        };
+        // In this order, so a patch that is ready goes before a comment that is due.
         let next = tokio::select! {
-            next = tokio::time::timeout(KEEP_ALIVE, s.rx.recv()) => next,
-            _ = s.drain.wait_for(|draining| *draining) => return None,
+            biased;
+            () = poll_fn(|cx| s.drain.poll(cx)) => return None,
+            next = s.rx.recv() => next,
+            () = idle => return Some((Bytes::from_static(b":\n\n"), s)),
         };
         match next {
-            Err(_) => return Some((Bytes::from_static(b":\n\n"), s)),
-            Ok(Ok(b)) if b.ends => {
+            Ok(b) if b.ends => {
                 s.done = true;
                 return Some((b.frame.clone(), s));
             }
-            Ok(Ok(b)) if b.seq <= last => continue,
-            Ok(Ok(b)) => break b,
-            Ok(Err(RecvError::Lagged(_))) => {
+            Ok(b) if b.seq <= last => continue,
+            Ok(b) => break b,
+            Err(RecvError::Lagged(_)) => {
                 s.done = true;
                 return Some((sync_frame(SyncReason::ReplayBackpressure), s));
             }
-            Ok(Err(RecvError::Closed)) => return None,
+            Err(RecvError::Closed) => return None,
         }
     };
     let mut last = first.seq;
@@ -852,6 +872,32 @@ mod tests {
         Since(Some(Cursor::new(feed.inner.epoch.clone(), seq)))
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_comment_follows_15_quiet_seconds() {
+        let feed = feed();
+        let mut body = feed.live(cursor(&feed, 0)).into_body();
+        let start = Instant::now();
+        let mut next = async || {
+            let frame = body.frame().await.unwrap().unwrap().into_data().unwrap();
+            (start.elapsed().as_secs(), String::from_utf8(frame.to_vec()).unwrap())
+        };
+        assert_eq!(next().await, (0, "retry: 1000\n\n".into()));
+        let ((at, patch), ()) = tokio::join!(next(), async {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            feed.write(|tx| tx.get_mut("i1").unwrap().n = 10);
+        });
+        assert!(at == 10 && patch.contains("event: patch"), "{at} {patch}");
+        assert_eq!(next().await, (25, ":\n\n".into()), "15 seconds after the patch, not after the stream opened");
+        assert_eq!(next().await, (40, ":\n\n".into()));
+        // A patch that is ready when a comment falls due goes in its place.
+        assert!(tokio::time::timeout(Duration::ZERO, next()).await.is_err());
+        tokio::time::advance(KEEP_ALIVE).await;
+        feed.write(|tx| tx.get_mut("i1").unwrap().n = 11);
+        let (at, patch) = next().await;
+        assert!(at == 55 && patch.contains("event: patch"), "{at} {patch}");
+        assert_eq!(next().await, (70, ":\n\n".into()));
+    }
+
     #[tokio::test]
     async fn snapshot_has_epoch_seq_and_rows() {
         let feed = feed();
@@ -944,6 +990,7 @@ mod tests {
         let (seq, rows) = snapshot_of(&feed).await;
         assert_eq!(seq, first + 1);
         assert!(!feed.recover(second, [Item { id: "second".into(), n: 2 }]));
+        assert!(!feed.recover(seq, [Item { id: "third".into(), n: 3 }]), "no write is interrupted now");
         let (after, current) = snapshot_of(&feed).await;
         assert_eq!((seq, rows), (after, current));
     }
@@ -1403,27 +1450,78 @@ mod tests {
         assert_eq!(feed.backfill([valid.into()]), Ok(1));
     }
 
-    #[test]
-    fn retained_keys_borrow_plain_strings_and_keep_patch_acceptance() {
-        let plain = r#"{"seq":12,"changes":[{"op":"upsert","id":"i1","value":{"id":"i1","n":3}}]}"#;
-        let patch: RetainedPatch<'_, Item> = serde_json::from_str(plain).unwrap();
-        assert!(matches!(patch.changes.as_slice(), [RetainedOp::Upsert { id: Cow::Borrowed("i1"), .. }]));
-        for json in [
-            plain,
-            r#"{"changes":[{"value":{"id":"i1","n":3},"id":"i\u0031","op":"upsert"}],"seq":12}"#,
-            r#"[12,[{"op":"remove","id":"i1","value":{"ignored":true}}]]"#,
-            r#"{"seq":12,"changes":[{"op":"upsert","id":"split","value":{"id":"i1","n":3}}]}"#,
-            r#"{"seq":12,"changes":[{"op":"remove","id":"i1","id":"i2"}]}"#,
-            r#"{"seq":12,"changes":[{"op":"remove"}]}"#,
-        ] {
-            let owned = Patch::<Item>::parse(json).and_then(|p| check_patch_row_ids(&p).map(|()| p.seq));
-            match owned {
-                Err(ApplyError::Invalid(_)) => {
-                    assert!(matches!(retained_seq::<Item>(json), Err(ApplyError::Invalid(_))), "{json}")
-                }
-                _ => assert_eq!(retained_seq::<Item>(json), owned, "{json}"),
+    /// JSON text a row keeps as its sender wrote it (`RawValue`) may break its lines, and an
+    /// event's `data:` ends at each: a subscriber gets the patch whole, listening or resuming.
+    #[tokio::test]
+    async fn a_line_break_in_a_rows_raw_json_does_not_cut_its_patch() {
+        #[derive(Clone, Serialize)]
+        struct Doc {
+            id: String,
+            body: Box<serde_json::value::RawValue>,
+        }
+
+        impl Row for Doc {
+            fn id(&self) -> &str {
+                &self.id
             }
         }
+
+        for gap in ["\n", "\n\n", "\r", "\r\n"] {
+            let feed = Feed::<Doc>::follow("g7", 0, []);
+            let since = || Since(Some(Cursor::new("g7", 0)));
+            let mut listening = feed.live(since()).into_body();
+            assert_eq!(read_events(&mut listening, 1).await, "retry: 1000\n\n");
+            let body = serde_json::from_str(&format!(r#"{{"note":"hi",{gap}"n":1}}"#)).unwrap();
+            feed.write(|tx| tx.insert(Doc { id: "d1".into(), body }));
+            let event = concat!(
+                "event: patch\nid: g7-1\n",
+                r#"data: {"seq":1,"changes":[{"op":"upsert","id":"d1","value":{"id":"d1","body":{"note":"hi","n":1}}}]}"#,
+                "\n\n"
+            );
+            assert_eq!(read_events(&mut listening, 1).await, event, "{gap:?}");
+            assert_eq!(read_events(&mut feed.live(since()).into_body(), 2).await, format!("retry: 1000\n\n{event}"), "{gap:?}");
+        }
+    }
+
+    /// Nor does a follower take one from a log written elsewhere, whichever character breaks it.
+    #[test]
+    fn a_follower_refuses_a_patch_of_two_lines() {
+        for end in ["\n", "\r"] {
+            let (feed, _) = followers();
+            let refused = Err(ApplyError::Invalid("patch JSON must be one line".into()));
+            let at = |seq| patch(seq, "i1", 5).replace(",\"changes\"", &format!(",{end}\"changes\""));
+            assert_eq!(feed.apply(&at(11)), refused, "{end:?}");
+            assert_eq!(feed.backfill([at(10)]).map(|_| Applied::Applied), refused, "{end:?}");
+            assert!(feed.lock().log.is_empty());
+        }
+    }
+
+    /// JSON text a row keeps as its sender wrote it reaches a follower as the patch has it, live and
+    /// from the log.
+    #[test]
+    fn a_follower_takes_a_patch_whose_row_has_raw_json() {
+        #[derive(Clone, Serialize, Deserialize)]
+        struct Doc {
+            id: String,
+            body: Box<serde_json::value::RawValue>,
+        }
+
+        impl Row for Doc {
+            fn id(&self) -> &str {
+                &self.id
+            }
+        }
+
+        let row = r#"{"id":"d1","body":{"n":1}}"#;
+        let doc: Doc = serde_json::from_str(row).unwrap();
+        let json = patch_json(1, &[Change::Upsert { id: "d1", value: &doc }]);
+        assert_eq!(json, format!(r#"{{"seq":1,"changes":[{{"op":"upsert","id":"d1","value":{row}}}]}}"#));
+        let feed = Feed::<Doc>::follow("g7", 0, []);
+        assert_eq!(feed.apply(&json), Ok(Applied::Applied));
+        assert_eq!(feed.read(|rows| rows["d1"].body.get().to_string()), r#"{"n":1}"#);
+        let loaded = Feed::<Doc>::follow("g7", 1, [doc]);
+        assert_eq!(loaded.backfill([json]), Ok(1));
+        assert_eq!(loaded.lock().log[0].frame, feed.lock().log[0].frame);
     }
 
     #[test]
@@ -1436,6 +1534,16 @@ mod tests {
                 assert_eq!(feed.backfill_frame(seq, json), feed.frame(seq, json));
             }
         }
+    }
+
+    /// Backfill takes what [`Feed::apply`] would have: patches of one line.
+    #[test]
+    fn a_backfilled_patch_is_one_line() {
+        let feed = Feed::<Item>::follow("g7", 1, []);
+        let split = "{\"seq\":1,\n\"changes\":[]}";
+        assert!(matches!(feed.backfill([split.into()]), Err(ApplyError::Invalid(_))));
+        assert!(feed.lock().log.is_empty());
+        assert_eq!(feed.backfill([patch(1, "i1", 1)]), Ok(1));
     }
 
     #[test]
@@ -1510,5 +1618,10 @@ mod tests {
         assert_eq!(limiter.open("u1"), 1);
         drop(first);
         assert_eq!(limiter.open("u1"), 0, "dropping the response body releases its permit");
+        assert!(limiter.open.lock().unwrap().is_empty(), "a key with no stream open is not remembered");
+
+        let none = Limiter::new(0);
+        assert!(none.acquire("u1").is_none(), "a limit of 0 refuses every stream");
+        assert!(none.open.lock().unwrap().is_empty(), "a refused key with no stream open is not remembered");
     }
 }

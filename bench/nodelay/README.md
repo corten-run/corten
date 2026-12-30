@@ -6,17 +6,18 @@ not set? The historical experiment measured it through nginx, the way an app wit
 ([design Choice 41](../../docs/design.md#choice-tcp-nodelay)).
 
 The JavaScript drivers are retired. The [run procedure](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/nodelay/README.md#running-it)
-and [driver](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/nodelay/run.mjs) are archived. The app and nginx configuration remain here.
+and [driver](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/nodelay/run.mjs) are archived, and so are
+the [app](https://github.com/corten-run/corten/tree/05610297796ba6b354668eb8fcca7d5891686744/bench/nodelay/app) and [nginx configuration](https://github.com/corten-run/corten/tree/05610297796ba6b354668eb8fcca7d5891686744/bench/nodelay/nginx.conf) it ran.
 
 ## What a run does
 
-1. [app](app) is a Corten app whose `GET /burst/{gap}` is a `corten::live` stream of ten small
+1. [app](https://github.com/corten-run/corten/tree/05610297796ba6b354668eb8fcca7d5891686744/bench/nodelay/app) is a Corten app whose `GET /burst/{gap}` is a `corten::live` stream of ten small
    events (about 50 bytes on the wire each): the first at once, each later one `gap`
    microseconds after the one before (0: on the runtime's next turn, so each is a write of its
    own), each carrying when it was made after the first. Three copies run, each in its own
    container: `NODELAY` unset (Corten's own listeners, `corten::serve`), `on` and `off` (the
    same listeners wrapped in a `Listener` of the app's own that sets `TCP_NODELAY` as told).
-2. nginx 1.31.11, pinned by digest (1.29.8 for the results below; each run records `nginx -v`) ([nginx.conf](nginx.conf): the deploy guide's `upstream` with `keepalive`, one
+2. nginx 1.31.11, pinned by digest (1.29.8 for the results below; each run records `nginx -v`) ([nginx.conf](https://github.com/corten-run/corten/tree/05610297796ba6b354668eb8fcca7d5891686744/bench/nodelay/nginx.conf): the deploy guide's `upstream` with `keepalive`, one
    worker, so streams to an app reuse one connection to it) runs in a fourth container, and
    [client](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/nodelay/client.mjs) (Node 24) in a fifth, all on one Docker network: every hop is a TCP
    connection between two network namespaces, not loopback.

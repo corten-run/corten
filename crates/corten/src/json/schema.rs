@@ -897,6 +897,29 @@ mod tests {
     use super::{FromJsonSchema, Generator, ToJsonSchema};
     use crate::json::{FromJson, ToJson};
 
+    /// `null` joins a schema's own `type` where that is all that says what the value is, once; beside a
+    /// `const`, an `enum` or a `$ref`, which would still refuse it, it is the other half of an `anyOf`.
+    #[test]
+    fn null_is_added_where_the_schema_lets_it_through() {
+        let nullable = super::__private::nullable;
+        for (schema, made) in [
+            (json!({ "type": "string" }), json!({ "type": ["string", "null"] })),
+            (json!({ "type": ["string", "integer"] }), json!({ "type": ["string", "integer", "null"] })),
+            (json!({ "type": "null" }), json!({ "type": "null" })),
+            (json!({ "type": ["string", "null"] }), json!({ "type": ["string", "null"] })),
+            (json!(true), json!(true)),
+        ] {
+            assert_eq!(nullable(schema.clone()), made, "{schema}");
+        }
+        for schema in [
+            json!({ "type": "string", "const": "a" }),
+            json!({ "type": "string", "enum": ["a", "b"] }),
+            json!({ "$ref": "#/$defs/A" }),
+        ] {
+            assert_eq!(nullable(schema.clone()), json!({ "anyOf": [schema, { "type": "null" }] }));
+        }
+    }
+
     // The expected schemas are what schemars 1.2.3 makes of the same types (`for_serialize` for
     // the written side, `for_deserialize` for the read side), which the TypeScript and MCP
     // schemas came from before.

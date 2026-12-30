@@ -1,4 +1,4 @@
-import { holdReply, driverStep, withContext, openPage, withPage, base, skip, check, watchBusy, busyEnded, precommits } from "./helpers.mjs";
+import { holdReply, driverStep, withContext, openPage, withPage, base, skip, check, watchBusy, busyEnded, precommits, withRoutes } from "./helpers.mjs";
 
 export async function appendPatches(browser, swaps, noSwaps) {
   // Load more (view::Append): the answer adds only the new rows; the ones the page has stay. In a
@@ -155,6 +155,152 @@ export async function appendPatches(browser, swaps, noSwaps) {
       skip("a GET form with a control named setAttribute navigates and is not left busy", noSwaps);
       skip("a link whose navigation another replaced is not left busy", noSwaps);
     }
+  });
+}
+
+/** A filter that redraws one part of its page: the part a patch draws puts its address in place of
+ * the page's, from the app's own `on:connect` (#1406). In a page of its own, in every engine.
+ * @param {import("@playwright/test").Browser} browser */
+export async function patchAddress(browser) {
+  await withPage(browser, "patch address", async (page) => {
+    const at = () => page.evaluate(() => ({
+      path: location.pathname + location.search,
+      text: document.querySelector("#shelf p")?.textContent ?? "",
+      field: /** @type {HTMLInputElement | null} */ (document.querySelector("main input[name=size]"))?.value,
+      entries: history.length,
+      kept: /** @type {any} */ (window).__kept === true,
+    }));
+    const show = async (/** @type {string} */ size) => {
+      await page.fill("main input[name=size]", size);
+      await page.click("main form button");
+    };
+    const shows = (/** @type {string} */ size) =>
+      page.waitForFunction((text) => Array.from(document.querySelectorAll("main p"), (p) => p.textContent).includes(text), `Size ${size}`, { timeout: 10_000 });
+    await page.goto(`${base}/smoke/shelf?size=1&from=mail`);
+    await shows("1");
+    const first = await at();
+    check("a part the page draws leaves the address the visitor came with", first.path === "/smoke/shelf?size=1&from=mail", first.path);
+    await page.evaluate(() => void (/** @type {any} */ (window).__kept = true));
+    await show("3");
+    await shows("3");
+    await page.waitForFunction(() => location.search === "?size=3", undefined, { timeout: 5000 });
+    const drawn = await at();
+    check(
+      "a part a patch draws puts its address in place of the page's, in the same document and history entry",
+      drawn.path === "/smoke/shelf?size=3" && drawn.kept && drawn.entries === first.entries,
+      JSON.stringify({ first, drawn }),
+    );
+    await show("2");
+    await shows("2");
+    await page.waitForFunction(() => location.search !== "?size=3", undefined, { timeout: 5000 }).catch(() => {});
+    const second = await at();
+    check("a second change puts its own address in the same entry", second.path === "/smoke/shelf?size=2" && second.kept && second.entries === first.entries, JSON.stringify(second));
+    // An answer that draws nothing: the address stays with the part on screen.
+    const four = (/** @type {URL} */ url) => url.pathname === "/smoke/shelf" && url.searchParams.get("size") === "4";
+    await page.route(four, (route) => route.fulfill({ status: 502, contentType: "text/plain", body: "down" }));
+    await page.evaluate(() => {
+      /** @type {any} */ (window).__failed = new Promise((resolve) => document.addEventListener("corten:error", (event) => resolve(/** @type {CustomEvent} */ (event).detail.status), { once: true }));
+    });
+    await show("4");
+    const status = await page.evaluate(() => /** @type {any} */ (window).__failed);
+    const failed = await at();
+    check("a patch that fails leaves the address with the part on screen", status === 502 && failed.path === "/smoke/shelf?size=2" && failed.kept, JSON.stringify({ status, ...failed }));
+    await page.unroute(four);
+    await page.reload();
+    await shows("2");
+    const again = await at();
+    check("a reload shows the part at the address the patch left", again.path === "/smoke/shelf?size=2" && again.field === "2" && !again.kept, JSON.stringify(again));
+    // Left while the answer is on its way: it is not drawn, so it does not touch the next page's address.
+    const { promise: held, release } = holdReply(page);
+    const five = (/** @type {URL} */ url) => url.pathname === "/smoke/shelf" && url.searchParams.get("size") === "5";
+    await page.route(five, async (route) => {
+      await held;
+      await route.continue().catch(() => {});
+    });
+    const asked = page.waitForRequest((r) => five(new URL(r.url())), { timeout: 10_000 });
+    const over = (/** @type {import("@playwright/test").Request} */ r) => five(new URL(r.url()));
+    const ended = Promise.race([
+      page.waitForEvent("requestfailed", { predicate: over, timeout: 20_000 }),
+      page.waitForEvent("requestfinished", { predicate: over, timeout: 20_000 }),
+    ]);
+    ended.catch(() => {});
+    await show("5");
+    await asked;
+    await page.evaluate(() => /** @type {HTMLAnchorElement} */ (document.querySelector('header a[href="/news"]')).click());
+    await page.waitForFunction(() => location.pathname === "/news" && document.querySelectorAll("#stories > li").length > 0, undefined, { timeout: 10_000 });
+    release();
+    await ended;
+    const left = await page.evaluate(() => location.pathname + location.search);
+    check("a patch left for another page does not change that page's address", left === "/news", left);
+    await page.unroute(five);
+    await page.evaluate(() => history.back());
+    await shows("2");
+    const back = await at();
+    check("Back shows the part at the address the patch left", back.path === "/smoke/shelf?size=2", JSON.stringify(back));
+    // Drawn while the runtime loads the next page, whose answer is held: the part's address waits.
+    const stops = "a part drawn during a navigation does not stop it, and takes the address once the user does";
+    const follows = "a part drawn during a navigation does not stop the next link's either";
+    const lands = "a part drawn during a navigation that lands leaves the next page's address";
+    if (!(await page.evaluate(() => "navigation" in window))) {
+      for (const name of [stops, follows, lands]) skip(name, "no Navigation API: navigations are full page loads");
+      return;
+    }
+    const news = (/** @type {URL} */ url) => url.pathname === "/news";
+    const follow = (/** @type {string} */ path) =>
+      page.evaluate((path) => /** @type {HTMLAnchorElement} */ (document.querySelector(`header a[href="${path}"]`)).click(), path);
+    /**
+     * Starts for the News page, whose answer waits, draws the part at `size` meanwhile, then runs
+     * `then`. The form is sent in the page: a driver's action can wait for the navigation held here.
+     * @param {string} name @param {string} size @param {(release: () => void) => Promise<unknown>} then
+     */
+    const drawOnTheWay = (name, size, then) => {
+      const { promise, release } = holdReply(page);
+      return withRoutes(page, name, async (routes) => {
+        await routes.install(news, async (route) => {
+          await promise;
+          await route.continue().catch(() => {});
+        });
+        const asked = page.waitForRequest((r) => news(new URL(r.url())), { timeout: 10_000 });
+        await follow("/news");
+        await asked;
+        await page.evaluate((size) => {
+          const field = /** @type {HTMLInputElement} */ (document.querySelector("main input[name=size]"));
+          field.value = size;
+          field.form?.requestSubmit();
+        }, size);
+        await shows(size);
+        const going = await page.evaluate(() => !!(/** @type {any} */ (window)).navigation.transition);
+        await then(release);
+        return going;
+      }, release);
+    };
+    /** The page at `path` in place of the shelf, once the handler has had its turn after the navigation. */
+    const landed = async (/** @type {string} */ path) => {
+      await page
+        .waitForFunction((path) => location.pathname === path && !document.querySelector("#shelf") && !(/** @type {any} */ (window)).navigation.transition, path, { timeout: 10_000 })
+        .catch(() => {});
+      await page.evaluate(() => new Promise((resolve) => setTimeout(() => setTimeout(resolve))));
+      return at();
+    };
+    let now = back;
+    let going = await drawOnTheWay(stops, "6", async () => {
+      await page.evaluate(() => window.stop());
+      await page.waitForFunction(() => location.search === "?size=6", undefined, { timeout: 5000 }).catch(() => {});
+      now = await at();
+    });
+    check(stops, going && now.path === "/smoke/shelf?size=6" && now.text === "Size 6", JSON.stringify({ going, ...now }));
+    going = await drawOnTheWay(follows, "7", async () => {
+      await follow("/alerts");
+      now = await landed("/alerts");
+    });
+    check(follows, going && now.path === "/alerts" && now.text === "", JSON.stringify({ going, ...now }));
+    await page.goto(`${base}/smoke/shelf?size=1`);
+    await shows("1");
+    going = await drawOnTheWay(lands, "8", async (release) => {
+      release();
+      now = await landed("/news");
+    });
+    check(lands, going && now.path === "/news" && now.text === "", JSON.stringify({ going, ...now }));
   });
 }
 

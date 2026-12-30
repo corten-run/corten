@@ -15,6 +15,8 @@ import { EventEmitter } from "node:events";
 import { syncBuiltinESMExports } from "node:module";
 import { PassThrough } from "node:stream";
 import { sampleStats, summarizeSamples } from "../catalog/stats.mjs";
+import * as lead from "../load-lead.js";
+import { withoutLead } from "../load-tool.mjs";
 
 // Execute the producer's actual k6 callback, mocking only the k6 runtime imports
 // and Docker transport. Do not substitute the synthetic saved-folder generator.
@@ -22,12 +24,14 @@ function producer(env = { TARGET: "page", LOCALE: "rotating" }) {
   const source = readFileSync(new URL("./load.js", import.meta.url), "utf8")
     .replace('import http from "k6/http";', "").replace('import { check } from "k6";', "")
     .replace('import exec from "k6/execution";', "").replace('import { Counter } from "k6/metrics";', "")
+    .replace('import { connectScenario, leadSeconds, openConnection, timedThresholds } from "../load-lead.js";', "")
     .replace("export const options", "const options").replace("export function handleSummary", "function handleSummary")
+    .replace("export function connect", "function connect")
     .replace("export default function ()", "function iteration()");
   const scenario = {}, calls = [], headers = [];
-  const callbacks = runInNewContext(`${source}\n({handleSummary, iteration});`, {
+  const callbacks = runInNewContext(`${source}\n({handleSummary, iteration, connect, options});`, {
     __ENV: { MODE: "fixed", BASE: "http://app", RATE: "150", DURATION: "15s", VUS: "64", ACCEPT_ENCODING: acceptEncoding, ...env },
-    exec: { scenario }, check() {}, Counter: class {
+    exec: { scenario }, check() {}, ...lead, Counter: class {
       constructor(name) { this.name = name; }
       add(n) { calls.push([this.name, n]); }
     },
@@ -50,6 +54,20 @@ test("producer marks the selected page before its only GET, by scenario iteratio
   for (const env of [{ TARGET: "page" }, { TARGET: "page", LOCALE: "en-US" }, { TARGET: "json", LOCALE: "" }, { TARGET: "json", LOCALE: "rotating" }]) {
     assert.throws(() => producer(env), /locale/i);
   }
+});
+
+test("a closed phase opens each user's connection before its timed scenario; a fixed-rate phase has no lead-in", () => {
+  const fixed = producer(), closed = producer({ TARGET: "page", LOCALE: "rotating", MODE: "closed", VUS: "256", DURATION: "60s" });
+  const plain = (value) => JSON.parse(JSON.stringify(value));
+  assert.deepEqual(plain(fixed.options.thresholds), {});
+  assert.deepEqual(plain(fixed.options.scenarios), { marketplace: { executor: "constant-arrival-rate", rate: 150, timeUnit: "1s", duration: "15s", preAllocatedVUs: 200, maxVUs: 1000, gracefulStop: "10s" } });
+  assert.deepEqual(plain(closed.options.scenarios), {
+    connect: { executor: "per-vu-iterations", exec: "connect", vus: 256, iterations: 1, maxDuration: "3s", gracefulStop: "0s" },
+    marketplace: { executor: "constant-vus", vus: 256, duration: "60s", startTime: "3s", gracefulStop: "10s" } });
+  assert.deepEqual(plain(closed.options.thresholds), Object.fromEntries(["http_reqs", "http_req_duration", "http_req_failed", "iterations", "iteration_duration", "dropped_iterations"]
+    .map((name) => [`${name}{scenario:marketplace}`, []])), "each exports one series and limits nothing");
+  closed.connect();
+  assert.deepEqual(closed.calls, ["http://app/health/live"], "no locale is counted");
 });
 
 test("every page and JSON request offers a browser's Accept-Encoding", () => {
@@ -235,14 +253,18 @@ test("pinned real k6 producer exports replayable elapsed against an isolated HTT
     "require('http').createServer((q,r)=>setTimeout(()=>{r.statusCode=q.url.startsWith('/failed/')?503:200;r.setHeader('Content-Type','text/html');r.end('<html>mock</html>')},200)).listen(8080,'127.0.0.1')"]);
   await docker(["start", mock]);
   await docker(["exec", mock, "node", "-e", "fetch('http://127.0.0.1:8080').then(r=>{if(!r.ok)process.exit(1)})"]);
-  for (const phase of ["served", "failed"]) {
-    const start = Date.now();
+  for (const phase of ["served", "failed", "closed"]) {
+    const start = Date.now(), closed = phase === "closed";
     const load = await create(`${prefix}-k6-${phase}`, ["--network", `container:${mock}`, "--cpus", "4", "--memory", "2g", "-v", `${resolve("bench")}:/bench:ro`,
-      ...Object.entries({ TARGET: "page", MODE: "fixed", BASE: `http://127.0.0.1:8080/${phase}`, LOCALE: "rotating", RATE: "150", VUS: "64", DURATION: "15s", ACCEPT_ENCODING: acceptEncoding }).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
+      ...Object.entries({ TARGET: "page", MODE: closed ? "closed" : "fixed", BASE: `http://127.0.0.1:8080/${phase}`, LOCALE: "rotating", RATE: "150", VUS: "64", DURATION: "15s", ACCEPT_ENCODING: acceptEncoding }).flatMap(([k, v]) => ["-e", `${k}=${v}`]),
       k6Image, "run", "--quiet", "--summary-export", "/tmp/marketplace-summary.json", "/bench/marketplace/load.js"]);
     await docker(["start", "-a", load]);
-    const summary = await retainLoadEvidence(docker, load, folder, phase);
+    const exported = await retainLoadEvidence(docker, load, folder, phase), summary = closed ? withoutLead(exported, "marketplace") : exported;
     const clock = JSON.parse(readFileSync(join(folder, `${phase}-clock.json`)));
+    if (closed) {
+      assert.equal(exported.metrics.http_reqs.count - summary.metrics.http_reqs.count, 64, "one lead-in request a user");
+      clock.testRunDurationMs -= lead.leadSeconds * 1000;
+    }
     const receipt = containerReceipt(JSON.parse(await docker(["inspect", load]))[0]);
     validateLoadExecution({ load: receipt, summary, clock, start, end: Date.now(), seconds: 15 });
     const traffic = readLoadSummary(summary);

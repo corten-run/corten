@@ -7,6 +7,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 import zlib from "node:zlib";
 import { Answers, CONTINUE, FILE_TAG, HSTS, OWN, cases, countCases, masked, named, recorded, screenDocument, unexpected, unexpectedScreenDocument, VALUE_DOCUMENT, VALUE_RECORDS, VALUE_WIRE } from "./requests.mjs";
+import { answer as standIn } from "./test-answer.mjs";
 
 test("saved static file replies bind the full tag, selected range, bytes and bodyless status", async () => {
   const { answer: fixture } = await import("./test-answer.mjs");
@@ -135,7 +136,7 @@ test("the placement kit can load the one hashed request module without its neigh
 
 test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them when named", () => {
   assert.deepEqual(countCases(undefined, 1), Object.keys(cases));
-  const notPipelined = /^(?:(?:switch|close|connect-tunnel|connect-portless|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|reset-own|quiet-timeout(?:-10)?-own|idle-feed-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own)$/;
+  const notPipelined = /^(?:(?:switch|close|connect-tunnel|connect-portless|get-10|empty-leading-lines|(?:long|short)-method-head|post-long-(?:many-fields|method-byte)|many-request-fields)(?:-own)?|get-10-log-own|unsendable-head-own|reset-own|quiet-timeout(?:-10)?-own|idle-feed-own|half-close-reply-own|abandoned-upload-cap-own|closing-drain-own|body-reset-own|stalled-offer-own|tunnel-own)$/;
   assert.deepEqual(countCases(undefined, 16), Object.keys(cases).filter((name) => !name.includes("-split") && !notPipelined.test(name)));
   for (const name of ["get-10", "get-10-own", "get-10-log-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /does not pipeline HTTP\/1\.0/);
@@ -143,7 +144,7 @@ test("pipelined counts omit split, turnover and HTTP/1.0 cases and refuse them w
   for (const name of ["unstaged-any-long-split", "unstaged-any-long-split-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one split head at a time/);
   }
-  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "idle-feed-own", "half-close-reply-own", "abandoned-upload-cap-own", "closing-drain-own", "body-reset-own", "stalled-offer-own"]) {
+  for (const name of ["switch", "switch-own", "close", "close-own", "quiet-timeout-own", "quiet-timeout-10-own", "idle-feed-own", "half-close-reply-own", "abandoned-upload-cap-own", "closing-drain-own", "body-reset-own", "stalled-offer-own", "tunnel-own"]) {
     assert.throws(() => countCases(`get,${name}`, 16), /one request per connection/);
   }
 });
@@ -352,6 +353,19 @@ test("CONNECT over ordinary HTTP requires the exact refusal, not any non-success
   }
 });
 
+test("an open tunnel is a 200 with no framing, its own bytes behind it", () => {
+  const sent = (/** @type {string} */ fields = "", status = "200 OK", bytes = "open") => Buffer.from(`HTTP/1.1 ${status}\r\n${fields}date: today\r\n\r\n${bytes}`);
+  const masks = Buffer.from("HTTP/1.1 200 OK\r\ndate: -\r\n\r\nopen");
+  assert.deepEqual(recorded("tunnel-own", sent()), { bytes: masks, why: null });
+  assert.match(String(recorded("tunnel-own", sent("Content-Length: 4\r\n")).why), /cannot frame/);
+  assert.match(String(recorded("tunnel-own", sent("Transfer-Encoding: chunked\r\n")).why), /cannot frame/);
+  assert.match(String(recorded("tunnel-own", sent("Connection: close\r\n")).why), /unexpected Connection/);
+  assert.match(String(recorded("tunnel-own", sent("", "501 Not Implemented")).why), /not a 200/);
+  // The head alone does not show that the tunnel's work was given the stream.
+  assert.match(String(recorded("tunnel-own", sent("", "200 OK", "")).why), /not the body/);
+  assert.match(String(recorded("tunnel-own", sent("", "200 OK", "open?")).why), /not the body/);
+});
+
 test("masking replaces the date and the tag and nothing else", () => {
   const sent = answer("ok", "date: Wed, 25 Nov 2026 00:00:00 GMT\r\nETag: \"abc\"\r\nvary: accept-encoding\r\n");
   assert.equal(String(masked(sent)), "HTTP/1.1 200 OK\r\ncontent-length: 2\r\ndate: -\r\nETag: -\r\nvary: accept-encoding\r\n\r\nok");
@@ -446,6 +460,21 @@ test("standalone head cases check exact status, body, framing and connection fie
   }
 });
 
+test("a cookie patch and a page with a layout read carry the mark of the work they count", () => {
+  const patch = standIn("patch-cookie").latin1Slice();
+  const says = "corten-cookies: changed\r\n";
+  assert.equal(unexpected("patch-cookie", Buffer.from(patch, "latin1")), null);
+  for (const instead of ["", "corten-cookies: same\r\n", says + says]) {
+    assert.equal(unexpected("patch-cookie", Buffer.from(patch.replace(says, instead), "latin1")), "the answer does not say it changed a cookie");
+  }
+  const page = standIn("page-layout").latin1Slice();
+  assert.equal(unexpected("page-layout", Buffer.from(page, "latin1")), null);
+  // The blanks a page keeps where no read looked for a caller.
+  const blank = page.replace(/(?<=corten-callers" content=")[0-9a-f]{16}/, " ".repeat(16));
+  assert.notEqual(blank, page);
+  assert.match(String(unexpected("page-layout", Buffer.from(blank, "latin1"))), /not the body of page-layout/);
+});
+
 test("each case is its request, byte for byte, to its configuration", () => {
   const host = "Host: localhost:8123\r\n";
   const browser =
@@ -464,6 +493,9 @@ test("each case is its request, byte for byte, to its configuration", () => {
     page: ["pages", `GET /page HTTP/1.1\r\n${host}\r\n`],
     "page-prose": ["prose", `GET /prose HTTP/1.1\r\n${host}\r\n`],
     "page-public": ["public-page", `GET /page HTTP/1.1\r\n${host}\r\n`],
+    "error-page": ["error-pages", `GET /failure HTTP/1.1\r\n${host}\r\n`],
+    "error-page-private": ["error-pages", `GET /private-failure HTTP/1.1\r\n${host}\r\n`],
+    "error-page-relayed": ["error-pages", `GET /relayed-failure HTTP/1.1\r\n${host}\r\n`],
     "prefill-f32": ["prefills", `GET /prefill-f32 HTTP/1.1\r\n${host}\r\n`],
     "prefill-f32-exact": ["prefills", `GET /prefill-f32-exact HTTP/1.1\r\n${host}\r\n`],
     "prefill-f64": ["prefills", `GET /prefill-f64 HTTP/1.1\r\n${host}\r\n`],
@@ -472,6 +504,9 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "page-browser": ["pages", `GET /page HTTP/1.1\r\n${host}${browser}\r\n`],
     "page-caller-browser": ["caller-page", `GET /page HTTP/1.1\r\n${host}${browser}Cookie: session=1\r\n\r\n`],
     "page-304-browser": ["pages", `GET /page HTTP/1.1\r\n${host}${browser}If-None-Match: *\r\n\r\n`],
+    "page-caller-cookie": ["caller-page", `GET /page/cookie HTTP/1.1\r\n${host}Cookie: session=1\r\n\r\n`],
+    "patch-cookie": ["cost-patch", `POST /patch HTTP/1.1\r\n${host}Cookie: theme=dark\r\nCorten: action\r\nContent-Type: text/plain\r\nContent-Length: 0\r\n\r\n`],
+    "page-layout": ["cost-layout", `GET /page HTTP/1.1\r\n${host}Cookie: session=1\r\n\r\n`],
     "get-any": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`, "*"],
     "unstaged-any": ["api", `GET /unstaged11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`, "*"],
     "get-any-last": ["api", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${browser}${host}\r\n`, "*"],
@@ -578,6 +613,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "half-close-reply-own": ["fin-reply", `GET /wait HTTP/1.1\r\n${host}\r\n`, "close", "fin-before-reply", "own"],
     "abandoned-upload-cap-own": ["discard", `POST /discard HTTP/1.1\r\n${host}Content-Length: 32768\r\nExpect: 100-continue\r\n\r\nx${"y".repeat(24 * 1024)}`, "close", "discard-upload", "own"],
     "closing-drain-own": ["switch", `GET /socket HTTP/1.1\r\n${host}Connection: close\r\n\r\n${`GET /socket HTTP/1.1\r\n${host}\r\n`.repeat(128)}`, "close", "closing-drain", "own"],
+    "tunnel-own": ["tunnel", `CONNECT localhost:8123 HTTP/1.1\r\n${host}\r\n`, "tunnel", "own"],
     "body-reset-own": ["api", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nContent-Length: 400\r\nExpect: 100-continue\r\n\r\n `, "close", "body-reset", "own"],
     "stalled-offer-own": ["stalled-offer", Array.from({ length: 16 }, (_, i) => `GET /unstaged11?a=${i + 1} HTTP/1.1\r\n${host}\r\n`).join(""), "close", "stalled-offer", "own"],
     "text-planned": ["planned-text", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
@@ -585,7 +621,16 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "words-deadline": ["words-api", `GET /wait?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
     "words-compression": ["words-api", `GET /coded?a=1&b=2 HTTP/1.1\r\n${host}Accept-Encoding: gzip, deflate, br, zstd\r\n\r\n`],
     "words-origins": ["words-cors", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
+    "words-write": ["words-write", `POST /baseline11?a=1&b=2 HTTP/1.1\r\n${host}Content-Type: text/plain\r\nContent-Length: 2\r\n\r\n20`],
     "words-error-pages": ["words-pages", `GET /text HTTP/1.1\r\n${host}\r\n`],
+    "relay-client": ["relay", `GET /old HTTP/1.1\r\n${host}\r\n`],
+    "relay-unchecked": ["relay", `GET /left/account/orders HTTP/1.1\r\n${host}Cookie: session=1\r\n\r\n`],
+    "relay-unchecked-post": ["relay", `POST /left/account/orders HTTP/1.1\r\n${host}Cookie: session=1\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\r\n20`],
+    "server-tower-get": ["server-tower", `GET /pipeline HTTP/1.1\r\n${host}\r\n`],
+    "server-router-get": ["server-router", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
+    "server-app-get": ["server-app", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
+    "layer-get": ["api-layer", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
+    "middleware-get": ["api-middleware", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
   };
   assert.deepEqual(
     Object.fromEntries(
@@ -832,6 +877,14 @@ test("an answer is the case's only as a 200 with the case's body and encoding", 
   assert.equal(unexpected("page-public", answer(page, "Cache-Control: public, max-age=60\r\naGe: 0\r\n")), "a kept public page (Age header)");
   for (const policy of ["", "Cache-Control: private, no-cache\r\n", "Cache-Control: public, max-age=60\r\nCache-Control: private\r\n"]) {
     assert.match(String(unexpected("page-public", answer(page, policy))), /Cache-Control/);
+  }
+  const failed = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Error</title></head><body><main><p>error</p></main></body></html>';
+  for (const name of ["error-page", "error-page-private", "error-page-relayed"]) {
+    const sent = (fields) => unexpected(name, answer(failed, `content-type: text/html; charset=utf-8\r\n${fields}`, "500 Internal Server Error"));
+    assert.equal(sent("cache-control: private, no-cache\r\n"), null, name);
+    for (const fields of ["", "cache-control: public, max-age=60\r\n", "cache-control: private\r\n", "cache-control: private, no-cache\r\ncache-control: private, no-cache\r\n"]) {
+      assert.equal(sent(fields), "wrong Cache-Control", `${name}: ${fields}`);
+    }
   }
   assert.equal(unexpected("page-browser", answer(zstd(page), "content-encoding: zstd\r\n")), null);
   assert.equal(unexpected("page-browser-own", answer(zstd(page), "content-encoding: zstd\r\n")), null);

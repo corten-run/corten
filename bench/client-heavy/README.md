@@ -32,32 +32,29 @@ checks browser and server shutdown before writing the result.
 ## Reading results
 
 `results/result.json` records the measured commit, versions, workload, build
-outcomes, per-app samples and cleanup under `client-heavy-native/v4`. A missing,
-failed or unsupported app remains visible. Only a full set of three successful
+outcomes, per-app samples and cleanup under `client-heavy-native/v4`. A missing
+or failed app remains visible. Only a full set of three successful
 measurements passes a cell. The published table shows the count of passing
 samples and their median [minimum–maximum] for mount-ready and large create.
 The browser clock runs from mount or dispatch through settling, not through
 the subsequent DOM checks for an action. These ranges are not confidence
 intervals. Fresh contexts do not reset browser or host caches.
 
-Exit 2 means the diagnostic completed successfully, not that the apps are
-ranked or ready for load. Exit 1 means failure. The old browser rounds used
-different fixtures and are not comparable.
+The runner exits 0 when every app passes and 1 otherwise. Three samples an app show a
+range, not a ranking. The old browser rounds used different fixtures and are not comparable.
 
 ## Browser inputs
 
-The [2026-12-14 npm observation](../workloads/latest-stable.json) records Solid,
-`@solidjs/web` and the [compiler](https://registry.npmjs.org/@solidjs/compiler/2.0.4).
-The build uses Solid, web and the transitive Signals runtime at 2.0.5 with
-compiler 2.0.4. The [compiler checks](compiler.mjs) bind the package manifests,
-native addon and the runtime files in esbuild's production input list to the
-integrity-checked npm archives. The historical Solid 1 check still
-[requires Babel 7](../fullstack/refresh-node-runtime.md#babel-8-is-blocked).
+Client Heavy takes its framework and compiler versions from
+[`bench/browser/package.json`](../browser/package.json) and its lock, and from nowhere else.
+To raise a version, edit that manifest, run `npm install` in `bench/browser`, and run the checks
+below. A new Solid version also needs its digests in [`compiler.mjs`](compiler.mjs).
 
-The build uses Svelte 5.61.1, published on December 15 and eligible after the
-three-day freshness wait. The separate [Svelte check](https://registry.npmjs.org/svelte)
-on December 16 recorded that release, so the freshness check no longer reports
-Svelte as behind. This changes no earlier result.
+The build stops when an app's framework is not pinned to one version, when an installed
+package is not the version the lock names, or when a bundle or compiler loads a package the
+lock does not give that app. `npm ci` checks each archive against the lock's digest. The
+[compiler checks](compiler.mjs) also compare Solid's package manifests, native addon and
+runtime files with the published archives.
 
 ## Checks
 

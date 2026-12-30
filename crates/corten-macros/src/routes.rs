@@ -8,7 +8,7 @@
 
 use proc_macro::{Delimiter, Group, Ident, Punct, Spacing, Span, TokenStream, TokenTree};
 
-use crate::tokens::{err, is_punct, q, stream, Error};
+use crate::tokens::{err, is_ident, is_punct, q, stream, Error};
 
 /// The methods a route names a handler for (axum's `routing` functions); `any` is every method,
 /// and the route's only handler.
@@ -45,19 +45,34 @@ struct Routed {
     actions: Vec<(Ident, TokenStream)>,
     /// `without(deadline, compression)`: the stages it goes without.
     without: Option<Without>,
-    /// The MCP tool derived from this route: name, span, and explicit idempotence.
-    tool: Option<(String, Span, bool)>,
-    /// The typed output of the derived tool.
-    tool_output: Option<TokenStream>,
-    /// `tool_description = ".."`: what the derived tool does, as written, for a route whose doc
-    /// comment says something else.
-    tool_description: Option<TokenTree>,
+    /// `unchecked_origin`: the server its handler passes requests on to makes the same-origin check;
+    /// where it is written.
+    unchecked: Option<Span>,
+    /// `tool = ".."`: the MCP tool of its one write, or of its `get` without one.
+    tool: NamedTool,
+    /// `tool(get) = ".."`: the MCP tool of its `get` beside a write.
+    read_tool: NamedTool,
     /// The struct has no fields (`struct Save;`, `struct Save {}`), so no `FromUrl`.
     unit: bool,
 }
 
-/// The stages a route names in `without(..)`, the only four that have a word (docs/router-layers.md):
-/// each kept because a route that named it alone measured fewer cycles a request.
+/// What a route says of an MCP tool derived from it.
+#[derive(Default)]
+struct NamedTool {
+    /// Its name, and where `tool` is written.
+    name: Option<(String, Span)>,
+    /// `tool(idempotent)`.
+    idempotent: bool,
+    /// `tool_output = T`: its typed output.
+    output: Option<TokenStream>,
+    /// `tool_description = ".."`: what it does, a string literal as written, for a route whose doc
+    /// comment says something else.
+    description: Option<TokenTree>,
+}
+
+/// What a route names in `without(..)` (docs/router-layers.md): four stages, each with a word because
+/// a route that named it alone measured fewer cycles a request, and one check of the floor's,
+/// `same_origin`, which a sign-in provider's form post from a site not known in advance cannot pass.
 #[derive(Clone)]
 struct Without {
     /// Where `without` is written.
@@ -68,7 +83,8 @@ struct Without {
 /// Why `word` is not one of `without(..)`'s: the floor's, a stage with no word, or no stage.
 fn unworded(word: &str, names: &str) -> String {
     match word {
-        "host" | "same_origin" => format!("{word} is the floor's, which every route keeps: no word takes it away (without(..) names one of {names})"),
+        "unchecked_origin" => format!("{word} is no word of without(..): it goes beside the route's any = .., #[route(\"/auth/{{*rest}}\", any = pass_on, unchecked_origin)], and only where the server behind checks other sites' writes itself"),
+        "host" => format!("{word} has no word: it is the floor's, kept by every route that names its stages (without(..) names one of {names})"),
         "middleware" | "security_headers" | "cache_rule" => format!(
             "{word} has no word: a route that went without it measured no saving, so every route keeps it (without(..) names one of {names}); a route that keeps no stage at all says unstaged"
         ),
@@ -77,7 +93,8 @@ fn unworded(word: &str, names: &str) -> String {
 }
 
 /// The words, a bit each as `corten::stage::Words` reads them.
-const WORDS: &[(&str, u8)] = &[("deadline", 1), ("error_pages", 2), ("compression", 4), ("allowed_origins", 8)];
+const WORDS: &[(&str, u8)] =
+    &[("deadline", 1), ("error_pages", 2), ("compression", 4), ("allowed_origins", 8), ("same_origin", 16)];
 
 impl Without {
     fn has(&self, word: &str) -> bool {
@@ -99,19 +116,28 @@ impl Without {
 enum NoStore {
     #[default]
     Not,
-    All,
+    All(Span),
     Only(Vec<Ident>),
 }
 
 impl NoStore {
     fn said(&self) -> bool {
-        !matches!(self, NoStore::Not)
+        self.at().is_some()
+    }
+
+    /// Where the route says it.
+    fn at(&self) -> Option<Span> {
+        match self {
+            NoStore::Not => None,
+            NoStore::All(at) => Some(*at),
+            NoStore::Only(methods) => methods.first().map(Ident::span),
+        }
     }
 
     fn covers(&self, method: &Ident) -> bool {
         match self {
             NoStore::Not => false,
-            NoStore::All => true,
+            NoStore::All(_) => true,
             NoStore::Only(methods) => methods.iter().any(|m| m.to_string() == method.to_string()),
         }
     }
@@ -143,10 +169,11 @@ struct Serves {
     actions: Vec<(Ident, TokenStream)>,
     /// `without(compression)`: the stages it goes without.
     without: Option<Without>,
-    tool: Option<(String, Span, bool)>,
-    tool_output: Option<TokenStream>,
-    /// `tool_description = ".."`, a string literal.
-    tool_description: Option<TokenTree>,
+    /// `unchecked_origin`: the server behind the route makes the same-origin check; where it is
+    /// written.
+    unchecked: Option<Span>,
+    tool: NamedTool,
+    read_tool: NamedTool,
 }
 
 /// What `#[corten::routes(..)]` says: what the handlers share (`state = Db`), the area the
@@ -158,7 +185,8 @@ struct Args {
     area: Option<TokenStream>,
     api: Option<TokenStream>,
     caller: Option<TokenStream>,
-    /// The API's route that serves its OpenAPI document (`openapi = ApiDoc`).
+    /// The route that serves the API's OpenAPI document: one of this module's (`openapi = ApiDoc`),
+    /// or another module's by its path (`openapi = crate::api::ApiDoc`).
     openapi: Option<TokenStream>,
 }
 
@@ -169,10 +197,10 @@ enum Kind {
     Api,
 }
 
-fn parse_args(args: TokenStream) -> Result<Args, Error> {
+/// Reads the arguments into `out`, which keeps those before a mistake.
+fn parse_args(args: TokenStream, out: &mut Args) -> Result<(), Error> {
     const USAGE: &str = "#[corten::routes] takes the state the handlers share, the area or API the routes are in, the caller every handler takes and an API's OpenAPI document route, if any: #[corten::routes(state = Db, area = Admin, caller = Staff)] or #[corten::routes(api = ApiRoot, openapi = ApiDoc)]";
     let tokens: Vec<TokenTree> = args.into_iter().collect();
-    let mut out = Args::default();
     for part in tokens.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')) {
         match part {
             [] => {}
@@ -207,16 +235,18 @@ fn parse_args(args: TokenStream) -> Result<Args, Error> {
             "a module's routes are in an area or in an API, not both: an API's routes have no pages, so no stylesheet",
         );
     }
-    Ok(out)
+    Ok(())
 }
 
 pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error> {
-    let Args { state, area, api, caller, openapi } = parse_args(args)?;
+    let mut given = Args::default();
+    parse_args(args, &mut given)?;
+    let Args { state, area, api, caller, openapi } = given;
     let document_name = openapi.as_ref().map(|d| d.to_string().replace(' ', ""));
     // The routes' container: an area or an API, with the struct at its prefix.
     let within = area.map(|a| (Kind::Area, a)).or_else(|| api.map(|a| (Kind::Api, a)));
     let prefix_name = within.as_ref().map(|(_, p)| p.to_string().replace(' ', ""));
-    let mut tokens: Vec<TokenTree> = item.into_iter().collect();
+    let tokens: Vec<TokenTree> = item.into_iter().collect();
     let Some(TokenTree::Group(body)) = tokens.last().cloned().filter(|_| is_mod(&tokens)) else {
         let span = tokens.first().map_or(Span::call_site(), TokenTree::span);
         return err(
@@ -236,14 +266,16 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
         }
     }
     // The document's route: one of the module's, serving nothing but the document.
+    // Another module's is named by its path, and this module's operations go in that document.
     let mut document = None;
-    if let (Some(name), Some(given)) = (&document_name, &openapi) {
+    let elsewhere = openapi.clone().filter(|_| document_name.as_ref().is_some_and(|name| name.contains("::")));
+    if let (Some(name), Some(given), None) = (&document_name, &openapi, &elsewhere) {
         let span = given.clone().into_iter().next().map_or(Span::call_site(), |t| t.span());
         match routed.iter().find(|r| &r.name.to_string() == name) {
             None => {
                 return err(
                     span,
-                    format!("openapi = {name} names a route of this module, with no handler, where the document is served: #[route(\"/api/openapi.json\")] pub struct {name};"),
+                    format!("openapi = {name} names a route of this module, with no handler, where the document is served: #[route(\"/api/openapi.json\")] pub struct {name}; a module whose routes go in another module's document names that route by its path: openapi = crate::api::{name}"),
                 )
             }
             Some(route) if !route.handlers.is_empty() || route.path.contains('{') || prefix_name.as_deref() == Some(name.as_str()) => {
@@ -255,6 +287,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
             Some(route) => document = Some(route.name.clone()),
         }
     }
+    let described = document.is_some() || elsewhere.is_some();
     let mut operations = TokenStream::new();
     // Handlers are named from where the module is declared, so one a `use` inside it brings in is
     // not found there: say so at the `use`, not as "cannot find value" at each handler.
@@ -350,6 +383,11 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
             format!("{} says unstaged, which reads no caller, and this module's caller = .. holds every route to taking one: put it in a routes module without caller", route.name),
         );
     }
+    // Any site can write to it, so its handler learns nothing of who is asking, which a module's
+    // `caller = ..` has each take.
+    if let (Some((_, at)), true) = (routed.iter().find_map(|r| r.unchecked.map(|at| (r, at))), caller.is_some()) {
+        return err(at, "the handler of a route that says unchecked_origin learns nothing of who is asking, and this module's caller = .. holds every route to taking one: put it in a routes module of the same area without caller, or leave unchecked_origin out, and Corten checks");
+    }
     // The words a route's scope has: an API's failure is the floor's JSON, which no word takes
     // away, and only an API has allowed origins. Outside one, the app's error page answers a
     // deadline (a document drawn for who is asking), so a route without the deadline goes without
@@ -358,6 +396,21 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     for route in &routed {
         let Some(without) = &route.without else { continue };
         let name = &route.name;
+        // An API says which other sites may write to it, and no sign-in provider's form needs more.
+        if in_api && without.has("same_origin") {
+            return err(
+                without.word("same_origin"),
+                format!("{name} is in an API, which says itself which sites may write to it (Api::allow_origin, or Api::allow_any_origin for every one): leave same_origin out, or declare the route a sign-in provider's form posts to in a routes module outside the API"),
+            );
+        }
+        // Any site can post to it, so nothing on it may act on who the browser says is asking
+        // (guarantee 1), which a module's `caller = ..` has each handler take.
+        if without.has("same_origin") && caller.is_some() {
+            return err(
+                without.word("same_origin"),
+                format!("{name} says without(same_origin), so any site can post to it as the visitor, and this module's caller = .. holds every route to reading who that is: put it in a routes module without caller"),
+            );
+        }
         if in_api && without.has("error_pages") {
             return err(
                 without.word("error_pages"),
@@ -445,7 +498,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     at,
                 )
             };
-            if let (Some(_), Some(args)) = (&document, &route.args) {
+            if let (true, Some(args)) = (described, &route.args) {
                 // The operation, described by the handler's argument and answer types: one the
                 // document cannot describe is an error at the handler's name, as `call` is.
                 let id = handler.clone().into_iter().last().map(|t| t.to_string()).unwrap_or_default();
@@ -461,19 +514,20 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 describe.extend([TokenTree::Group(Group::new(
                     Delimiter::Parenthesis,
                     q(
-                        "&mut __document, __A0, __A1, __A2, __A3, __A4",
+                        "&mut *__A5, __A0, __A1, __A2, __A3, __A4",
                         &[
                             TokenTree::Literal(proc_macro::Literal::string(&method.to_string())).into(),
                             TokenTree::Literal(proc_macro::Literal::string(&id)).into(),
                             TokenTree::Literal(proc_macro::Literal::string(&route.name.to_string())).into(),
                             TokenTree::Literal(proc_macro::Literal::string(&route.doc)).into(),
                             reference,
+                            bound("document"),
                         ],
                     ),
                 ))]);
                 operations.extend(describe);
                 operations.extend(q(";", &[]));
-            } else if document.is_some() {
+            } else if described {
                 return err(
                     route.span,
                     format!(
@@ -506,14 +560,38 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     &[call, TokenTree::Literal(proc_macro::Literal::string(&action.to_string())).into()],
                 );
             }
-            // `without(..)`: the `get` handler checked against the words, at its name as `patches` is:
-            // what it reads, that it reads no body, and what it answers.
-            if let (Some(without), "get") = (&route.without, method.to_string().as_str()) {
+            // `without(..)`: each of the route's handlers checked against the words, at its name as
+            // `patches` is: what it reads, and what it answers.
+            if let Some(without) = &route.without {
                 let flag = |word| TokenTree::Ident(Ident::new(if without.has(word) { "true" } else { "false" }, at));
                 let mut check = respan(
                     q(
-                        "const _: () = ::corten::route::__private::without::<_, _, __A0, __A1, _, __A2, __A3>",
-                        &[state_ty.clone(), params.clone(), flag("deadline").into(), flag("error_pages").into()],
+                        "const _: () = ::corten::route::__private::without::<_, _, __A0, __A1, _, __A2, __A3, __A4>",
+                        &[
+                            state_ty.clone(),
+                            params.clone(),
+                            flag("deadline").into(),
+                            flag("error_pages").into(),
+                            flag("same_origin").into(),
+                        ],
+                    ),
+                    at,
+                );
+                let mut argument = respan(q("&", &[]), at);
+                argument.extend(handler.clone());
+                let mut argument = Group::new(Delimiter::Parenthesis, argument);
+                argument.set_span(at);
+                check.extend([TokenTree::Group(argument)]);
+                check.extend(respan(q(";", &[]), at));
+                checks.extend(check);
+            }
+            // `unchecked_origin`: the handler checked, at its name too, to pass the request on and to
+            // read nothing of who is asking.
+            if route.unchecked.is_some() {
+                let mut check = respan(
+                    q(
+                        "const _: () = ::corten::route::__private::unchecked_origin::<_, _, __A0, __A1, _>",
+                        &[state_ty.clone(), params.clone()],
                     ),
                     at,
                 );
@@ -571,18 +649,22 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
             let bits = TokenTree::Literal(proc_macro::Literal::u8_unsuffixed(without.bits()));
             methods = q("::corten::Methods::__without(__A0, __A1)", &[methods, bits.into()]);
         }
+        // `unchecked_origin`: the methods say so.
+        if route.unchecked.is_some() {
+            methods = q("::corten::Methods::__unchecked_origin(__A0)", &[methods]);
+        }
         // An unstaged route is added apart from the others, in an area's or API's module too: the
         // app serves it outside the stages, its host check aside.
         let template = if route.unstaged.is_some() {
-            ".__unstaged_route::<__A0::__A1>(::corten::route::__private::UnstagedMethods::with_state(__A2, state.clone()))"
+            ".__unstaged_route::<__A0::__A1>(::corten::route::__private::UnstagedMethods::with_state(__A2, __A3.clone()))"
         } else if within.is_some() {
-            ".route::<__A0::__A1>(::corten::Methods::with_state(__A2, state.clone()))"
+            ".route::<__A0::__A1>(::corten::Methods::with_state(__A2, __A3.clone()))"
         } else {
-            ".__route::<__A0::__A1>(::corten::Methods::with_state(__A2, state.clone()))"
+            ".__route::<__A0::__A1>(::corten::Methods::with_state(__A2, __A3.clone()))"
         };
         calls.extend(q(
             template,
-            &[TokenTree::Ident(module.clone()).into(), TokenTree::Ident(route.name.clone()).into(), methods],
+            &[TokenTree::Ident(module.clone()).into(), TokenTree::Ident(route.name.clone()).into(), methods, bound("state")],
         ));
     }
     // A feed's route says what its rows are, where its handlers are named (and the rows' type
@@ -590,12 +672,15 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     let mut feeds = TokenStream::new();
     feeds.extend(checks);
     for route in &routed {
-        if let Some((tool, at, explicit_idempotent)) = &route.tool {
+        // An impl for each tool the route names, and the calls that add them to an endpoint.
+        let (mut tool_impls, mut adds, mut tool_ty) = (TokenStream::new(), TokenStream::new(), None);
+        for (tool, read) in [(&route.read_tool, true), (&route.tool, false)] {
+            let Some((name, at)) = &tool.name else { continue };
             // The handler the tool calls: the route's one write, or its `get` (validated).
             let Some((method, handler)) = route
                 .handlers
                 .iter()
-                .find(|(method, _)| method.to_string() != "get")
+                .find(|(method, _)| !read && method.to_string() != "get")
                 .or_else(|| route.handlers.iter().find(|(method, _)| method.to_string() == "get"))
             else {
                 continue;
@@ -607,51 +692,49 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                     format!("{} has a type parameter, so it cannot be a tool: give its fields concrete types", route.name),
                 );
             };
-            let output = route.tool_output.as_ref().or(route.data.as_ref()).expect("validated route tool output");
+            let output = tool.output.as_ref().or(route.data.as_ref()).expect("validated route tool output");
             let ty: TokenStream =
                 format!("{module}::{}{}", route.name, route_tool_type_args(args)).parse().expect("route tool type parses");
+            let (which, input) = if read { ("Read", "GetInput") } else { ("Own", "Input") };
+            let which = q(&format!("::corten::agent::__{which}Tool"), &[]);
             let method_name = Ident::new(&method.to_string().to_uppercase(), method.span());
-            let idempotent = Ident::new(if get || *explicit_idempotent { "true" } else { "false" }, *at);
+            let idempotent = Ident::new(if get || tool.idempotent { "true" } else { "false" }, *at);
             // A write beside a `get`: the route's optional query is its page's.
             let beside = !get && route.handlers.iter().any(|(method, _)| method.to_string() == "get");
             let beside = Ident::new(if beside { "true" } else { "false" }, *at);
-            let description = route
-                .tool_description
-                .clone()
-                .unwrap_or_else(|| TokenTree::Literal(proc_macro::Literal::string(route.doc.trim_end())));
+            let description =
+                tool.description.clone().unwrap_or_else(|| TokenTree::Literal(proc_macro::Literal::string(route.doc.trim_end())));
             // A route with no fields has no `FromUrl`, so no parameters.
-            let (keys, docs, describe) = if route.unit {
-                (q("&[]", &[]), q("&[]", &[]), TokenStream::new())
+            let (keys, describe) = if route.unit {
+                (q("&[]", &[]), TokenStream::new())
             } else {
                 (
                     q("<__A0 as ::corten::route::FromUrl>::__URL_KEYS", std::slice::from_ref(&ty)),
-                    q("<Self as ::corten::route::FromUrl>::__URL_DOCS", &[]),
                     q("<Self as ::corten::route::FromUrl>::__describe(__d);", &[]),
                 )
             };
-            // The call's path and the handler point an error at `tool`; `__g`, the parameter it is
-            // given, keeps the span it is declared with, so it is found from a `macro_rules!`
-            // that passes `tool = ..` in.
+            // The call's path and the handler point an error at `tool`; the parameter it is given
+            // keeps the span it is declared with, so it is found from a `macro_rules!` that passes
+            // `tool = ..` in.
             let body = if get {
                 q("::core::option::Option::None", &[])
             } else {
                 let call = respan(q("::corten::agent::__route_body::<_, _, __A0>", std::slice::from_ref(&state_ty)), *at);
                 let handler = respan(q("&__A0", std::slice::from_ref(handler)), *at);
-                q("__A0(__A1, __g)", &[call, handler])
+                q("__A0(__A1, __A2)", &[call, handler, bound("schema")])
             };
             let mut tool_impl = q(
                 "#[automatically_derived]
-                impl ::corten::agent::RouteTool for __A0 {
+                impl ::corten::agent::RouteToolOf<__A12> for __A0 {
                     const __NAME: &'static str = __A1;
                     const __DESCRIPTION: &'static str = __A2;
                     const __INPUT_NAME: &'static str = __A3;
                     const __IDEMPOTENT: bool = __A4;
-                    const __BESIDE_GET: bool = __A12;
+                    const __BESIDE_GET: bool = __A11;
                     const __SCREEN: bool = ::corten::agent::__route_output_screen::<_, _, __A5, __A6>(&__A7);
-                    const __URL_DOCS: &'static [(&'static str, &'static str)] = __A8;
-                    fn __method() -> ::corten::http::Method { ::corten::http::Method::__A9 }
-                    fn __describe(__d: &mut ::corten::route::__private::Parameters) { let _ = &__d; __A10 }
-                    fn __body(__g: &mut ::corten::json::schema::Generator) -> ::core::option::Option<(bool, ::corten::json::schema::__private::JsonValue)> { let _ = &__g; __A11 }
+                    fn __method() -> ::corten::http::Method { ::corten::http::Method::__A8 }
+                    fn __describe(__d: &mut ::corten::route::__private::Parameters) { let _ = &__d; __A9 }
+                    fn __body(__A13: &mut ::corten::json::schema::Generator) -> ::core::option::Option<(bool, ::corten::json::schema::__private::JsonValue)> { let _ = &__A13; __A10 }
                     fn __output_schema() -> ::corten::json::schema::__private::JsonValue { ::corten::agent::__route_output_schema::<__A6>() }
                     fn __output_type(__g: &mut ::corten::json::schema::Generator) -> ::corten::json::schema::__private::JsonValue {
                         <__A6 as ::corten::json::schema::ToJsonSchema>::json_schema(__g)
@@ -659,31 +742,46 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 }",
                 &[
                     ty.clone(),
-                    TokenTree::Literal(proc_macro::Literal::string(tool)).into(),
+                    TokenTree::Literal(proc_macro::Literal::string(name)).into(),
                     description.into(),
-                    TokenTree::Literal(proc_macro::Literal::string(&format!("{}Input", route.name))).into(),
+                    TokenTree::Literal(proc_macro::Literal::string(&format!("{}{input}", route.name))).into(),
                     TokenTree::Ident(idempotent).into(),
                     state_ty.clone(),
                     output.clone(),
                     handler.clone(),
-                    docs,
                     TokenTree::Ident(method_name).into(),
                     describe,
                     body,
-                    TokenTree::Ident(beside).into(),
+                    TokenTree::Ident(beside.clone()).into(),
+                    which.clone(),
+                    bound("schema"),
                 ],
             );
-            // A path or query name its body also reads is an error when the crate compiles.
+            // A name of the tool's path or query its body also reads is an error when the crate compiles.
             if !get {
                 tool_impl.extend(respan(
                     q(
-                        "const _: () = ::corten::agent::__route_input_check::<_, _, __A0>(__A1, &__A2);",
-                        &[state_ty.clone(), keys, handler.clone()],
+                        "const _: () = ::corten::agent::__route_input_check::<_, _, __A0>(__A1, __A3, &__A2);",
+                        &[state_ty.clone(), keys, handler.clone(), TokenTree::Ident(beside).into()],
                     ),
                     *at,
                 ));
             }
-            feeds.extend(q("::corten::__if_agent! { __A0 }", &[tool_impl]));
+            tool_impls.extend(tool_impl);
+            adds.extend(q(".__add_route_tool::<Self, __A0>()", &[which]));
+            tool_ty = Some(ty);
+        }
+        if let Some(ty) = tool_ty {
+            feeds.extend(q(
+                "::corten::__if_agent! {
+                    __A0
+                    #[automatically_derived]
+                    impl ::corten::agent::RouteTool for __A1 {
+                        fn __add<__T: ::core::marker::Send + 'static>(__t: ::corten::agent::Tools<__T>) -> ::corten::agent::Tools<__T> { __t __A2 }
+                    }
+                }",
+                &[tool_impls, ty, adds],
+            ));
         }
         if let Some(prefetch) = &route.prefetch {
             let Some(args) = &route.args else {
@@ -742,28 +840,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
         // Each action's address, a method of the route named for it: `page.save()`, for a form's
         // `action` or a button's `formaction` (`scan` refused actions on a route it cannot name).
         if let (false, Some(args)) = (route.actions.is_empty(), &route.args) {
-            let ty: TokenStream = format!("{module}::{}{args}", route.name).parse().expect("a route's type parses");
-            let mut addresses = TokenStream::new();
-            for (action, handler) in &route.actions {
-                let doc = format!(
-                    " Where this page's post `{action}` goes (`post({action}) = {}`): the page's own address with `do={action}`, for a form's `action` or a button's `formaction`. Not a link, and nothing redirects to it.",
-                    handler.to_string().replace(' ', "")
-                );
-                addresses.extend(q(
-                    "#[doc = __A0]
-                    #[inline]
-                    #[allow(dead_code)]
-                    pub fn __A1(&self) -> ::corten::route::Action<'_, Self> {
-                        ::corten::route::Action::__new(self, __A2)
-                    }",
-                    &[
-                        TokenTree::Literal(proc_macro::Literal::string(&doc)).into(),
-                        TokenTree::Ident(action.clone()).into(),
-                        TokenTree::Literal(proc_macro::Literal::string(&action.to_string())).into(),
-                    ],
-                ));
-            }
-            feeds.extend(q("#[automatically_derived] impl __A0 { __A1 }", &[ty, addresses]));
+            feeds.extend(addresses(&module, &route.name, args, &route.actions));
         }
         // A route that says `patches`, its `get` handler checked above: what `ReadAgain::from`
         // takes.
@@ -778,19 +855,178 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     }
     if let Some(name) = &document {
         // Built once, with the routes, from the handlers' types; titled by the app's crate.
+        let names = [
+            TokenTree::Ident(module.clone()).into(),
+            TokenTree::Ident(name.clone()).into(),
+            operations,
+            bound("built"),
+            bound("document"),
+        ];
         calls.extend(q(
             ".__openapi::<__A0::__A1>(::corten::__openapi_document!({
-                let mut __document = ::corten::openapi::__private::document(::core::env!(\"CARGO_PKG_NAME\"), ::core::env!(\"CARGO_PKG_VERSION\"));
+                let mut __A3 = ::corten::openapi::__private::document(::core::env!(\"CARGO_PKG_NAME\"), ::core::env!(\"CARGO_PKG_VERSION\"));
+                let __A4 = &mut __A3;
                 __A2
-                __document
+                __A3
             }))",
-            &[TokenTree::Ident(module.clone()).into(), TokenTree::Ident(name.clone()).into(), operations],
+            &names,
+        ));
+        feeds.extend(q(
+            "#[automatically_derived]
+            impl ::corten::route::__private::ServesDocument for __A0::__A1 {}",
+            &names,
+        ));
+    } else if let Some(document) = elsewhere {
+        // Named in the module, so its path is read from there, as `api = ..` is; and at the path as
+        // written, so a route that serves no document is an error there.
+        let at = document.clone().into_iter().last().map_or_else(Span::call_site, |t| t.span());
+        items.extend(q("#[doc(hidden)] pub type __CortenDocument = __A0;", &[document]));
+        let name = respan(q("__A0::__CortenDocument", &[TokenTree::Ident(module.clone()).into()]), at);
+        calls.extend(respan(q(".__more_operations::", &[]), at));
+        calls.extend(q(
+            "<__A0>(::corten::__openapi_document!(|__A2: &mut ::corten::openapi::Document| { __A1 }))",
+            &[name, operations, bound("document")],
+        ));
+    } else if in_api && routed.iter().any(|r| !r.handlers.is_empty()) {
+        // Only an API with a document says anything of it.
+        calls.extend(q(
+            ".__undescribed(::core::concat!(::core::module_path!(), \"::\", __A0))",
+            &[TokenTree::Literal(proc_macro::Literal::string(&module.to_string())).into()],
         ));
     }
+    let mut out = finish(within, tokens, &body, items, &module, calls, state);
+    out.extend(feeds);
+    Ok(out)
+}
+
+/// What stands in for a module that is refused, beside its error: its structs as routes and the
+/// function that gives its routes, with none in them, so the app's links and the call that adds the
+/// module are not reported as wrong too. What it does not stand in for is still reported where the
+/// app uses it, such as a route's tool (`Tools::from_route`) or a module argument after a wrong one.
+pub fn stand_in(args: TokenStream, item: TokenStream) -> TokenStream {
+    let mut given = Args::default();
+    let _ = parse_args(args, &mut given);
+    let Args { state, area, api, .. } = given;
+    let within = area.map(|a| (Kind::Area, a)).or_else(|| api.map(|a| (Kind::Api, a)));
+    let tokens: Vec<TokenTree> = item.into_iter().collect();
+    let Some(TokenTree::Group(body)) = tokens.last().cloned().filter(|_| is_mod(&tokens)) else { return TokenStream::new() };
+    let TokenTree::Ident(module) = tokens[tokens.len() - 2].clone() else { unreachable!("is_mod checked") };
+    let (items, actions) = bare(body.stream(), &module);
+    let mut out = finish(within, tokens, &body, items, &module, TokenStream::new(), state);
+    out.extend(actions);
+    out
+}
+
+/// The items of `module` with each `#[route("/..", ..)]` cut to its path and its struct deriving
+/// `Route`, and the addresses of the posts those routes name.
+fn bare(body: TokenStream, module: &Ident) -> (TokenStream, TokenStream) {
+    let tokens: Vec<TokenTree> = body.into_iter().collect();
+    let (mut out, mut actions) = (Vec::new(), TokenStream::new());
+    let mut derives = false;
+    // Where the item's `#[route(..)]` is in `out`, and the posts it names.
+    let mut route = None;
+    let mut named: Vec<(Ident, TokenStream)> = Vec::new();
+    let mut i = 0;
+    while i < tokens.len() {
+        match (&tokens[i], tokens.get(i + 1)) {
+            (TokenTree::Punct(p), Some(TokenTree::Group(attr)))
+                if p.as_char() == '#' && attr.delimiter() == Delimiter::Bracket =>
+            {
+                derives |= derives_route(attr);
+                if let Some((path, rest)) = route_path(attr) {
+                    (route, named) = (Some(out.len()), posts(&rest));
+                    out.extend(q("#[route(__A0)]", &[TokenTree::Literal(path).into()]));
+                } else {
+                    out.extend([tokens[i].clone(), tokens[i + 1].clone()]);
+                }
+                i += 2;
+                continue;
+            }
+            (TokenTree::Ident(id), Some(TokenTree::Ident(name))) if id.to_string() == "struct" => {
+                if let (false, Some(args)) = (named.is_empty(), lifetime_args(tokens.get(i + 2..).unwrap_or_default())) {
+                    actions.extend(addresses(module, name, &args, &named));
+                }
+                if let (Some(at), false) = (route, derives) {
+                    out.splice(at..at, q("#[derive(::corten::Route)]", &[]));
+                }
+                (derives, route, named) = (false, None, Vec::new());
+            }
+            _ => {}
+        }
+        out.push(tokens[i].clone());
+        i += 1;
+    }
+    (out.into_iter().collect(), actions)
+}
+
+/// The path of a `#[route("/..", ..)]`, and what follows it. `None` for another attribute, and for
+/// one whose path is not a string.
+fn route_path(attr: &Group) -> Option<(proc_macro::Literal, Vec<TokenTree>)> {
+    let inner: Vec<TokenTree> = attr.stream().into_iter().collect();
+    let [TokenTree::Ident(name), TokenTree::Group(args)] = inner.as_slice() else { return None };
+    if name.to_string() != "route" || args.delimiter() != Delimiter::Parenthesis {
+        return None;
+    }
+    let mut args = args.stream().into_iter();
+    let Some(TokenTree::Literal(path)) = args.next() else { return None };
+    crate::tokens::string_value(&path)?;
+    Some((path, args.collect()))
+}
+
+/// The posts a refused route names that can be methods of it, each once.
+fn posts(route: &[TokenTree]) -> Vec<(Ident, TokenStream)> {
+    let mut out: Vec<(Ident, TokenStream)> = Vec::new();
+    for part in route.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')) {
+        let [TokenTree::Ident(method), TokenTree::Group(name), TokenTree::Punct(_), handler @ ..] = part else { continue };
+        let name: Vec<TokenTree> = name.stream().into_iter().collect();
+        let [TokenTree::Ident(name)] = name.as_slice() else { continue };
+        let text = name.to_string();
+        if method.to_string() == "post" && refused_action(&text).is_none() && out.iter().all(|(n, _)| n.to_string() != text) {
+            out.push((name.clone(), stream(handler.iter().cloned())));
+        }
+    }
+    out
+}
+
+/// The address of each of a page's posts, a method of its route `module::name` named for it.
+fn addresses(module: &Ident, name: &Ident, args: &str, actions: &[(Ident, TokenStream)]) -> TokenStream {
+    let ty: TokenStream = format!("{module}::{name}{args}").parse().expect("a route's type parses");
+    let mut addresses = TokenStream::new();
+    for (action, handler) in actions {
+        let doc = format!(
+            " Where this page's post `{action}` goes (`post({action}) = {}`): the page's own address with `do={action}`, for a form's `action` or a button's `formaction`. Not a link, and nothing redirects to it.",
+            handler.to_string().replace(' ', "")
+        );
+        addresses.extend(q(
+            "#[doc = __A0]
+            #[inline]
+            #[allow(dead_code)]
+            pub fn __A1(&self) -> ::corten::route::Action<'_, Self> {
+                ::corten::route::Action::__new(self, __A2)
+            }",
+            &[
+                TokenTree::Literal(proc_macro::Literal::string(&doc)).into(),
+                TokenTree::Ident(action.clone()).into(),
+                TokenTree::Literal(proc_macro::Literal::string(&action.to_string())).into(),
+            ],
+        ));
+    }
+    q("#[automatically_derived] impl __A0 { __A1 }", &[ty, addresses])
+}
+
+/// The module with `items` and the function that gives its routes, which `calls` adds: `router`, or
+/// `area` or `api` for one `within` an area or an API.
+fn finish(
+    within: Option<(Kind, TokenStream)>,
+    mut tokens: Vec<TokenTree>,
+    body: &Group,
+    mut items: TokenStream,
+    module: &Ident,
+    calls: TokenStream,
+    state: Option<TokenStream>,
+) -> TokenStream {
     if let Some((kind, prefix)) = within {
-        let mut out = expand_within(kind, tokens, body, items, &module, calls, prefix, state);
-        out.extend(feeds);
-        return Ok(out);
+        return expand_within(kind, tokens, body, items, module, calls, prefix, state);
     }
     let router = match &state {
         None => q(
@@ -836,14 +1072,13 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
         "#[automatically_derived]
         impl __A0::__CortenRouter<__A2> for __A0::__CortenRoutes {
             #[allow(unused_variables)]
-            fn __routes(state: __A2) -> ::corten::Routes {
+            fn __routes(__A3: __A2) -> ::corten::Routes {
                 ::corten::Routes::new() __A1
             }
         }",
-        &[TokenTree::Ident(module.clone()).into(), calls, state],
+        &[TokenTree::Ident(module.clone()).into(), calls, state, bound("state")],
     ));
-    out.extend(feeds);
-    Ok(out)
+    out
 }
 
 /// The module of an area's or an API's routes: `area(area)` (or `area(area, state)`) adds each
@@ -853,7 +1088,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
 fn expand_within(
     kind: Kind,
     mut tokens: Vec<TokenTree>,
-    body: Group,
+    body: &Group,
     mut items: TokenStream,
     module: &Ident,
     calls: TokenStream,
@@ -866,7 +1101,8 @@ fn expand_within(
     };
     let container = Ident::new(container, Span::call_site());
     let function = Ident::new(function, Span::call_site());
-    let names = [TokenTree::Ident(container.clone()).into(), TokenTree::Ident(function.clone()).into(), prefix];
+    let at = prefix.clone().into_iter().last().map_or_else(Span::call_site, |t| t.span());
+    let names = [TokenTree::Ident(container.clone()).into(), TokenTree::Ident(function.clone()).into(), prefix.clone()];
     let doc = TokenTree::Literal(proc_macro::Literal::string(&format!("The routes of this module {doc}")));
     let mut item = q("#[doc = __A0]", &[doc.into()]);
     item.extend(match &state {
@@ -879,16 +1115,18 @@ fn expand_within(
         ),
         Some(_) => q(
             "#[allow(dead_code)]
-            pub fn __A1<S>(routes: ::corten::__A0<__A2>, state: S) -> ::corten::__A0<__A2>
+            pub fn __A1<__CortenState>(routes: ::corten::__A0<__A2>, state: __CortenState) -> ::corten::__A0<__A2>
             where
-                __CortenRoutes: __CortenWithin<S, __A2>,
+                __CortenRoutes: __CortenWithin<__CortenState, __A2>,
             {
-                <__CortenRoutes as __CortenWithin<S, __A2>>::__within(routes, state)
+                <__CortenRoutes as __CortenWithin<__CortenState, __A2>>::__within(routes, state)
             }",
             &names,
         ),
     });
     items.extend(item);
+    // Named in the module, so its path is read from there, as the function's is.
+    items.extend(q("#[doc(hidden)] pub type __CortenPrefix = __A0;", &[prefix]));
     items.extend(q(
         "#[doc(hidden)]
         pub struct __CortenRoutes;
@@ -904,17 +1142,34 @@ fn expand_within(
     *tokens.last_mut().expect("the module body") = TokenTree::Group(module_body);
     let mut out: TokenStream = tokens.into_iter().collect();
     let state = state.unwrap_or_else(|| q("()", &[]));
-    // The prefix is named where the module is declared too, so its type stays generic here; the
-    // container's own check (`Area::route`, `Api::route`) holds each route under its prefix.
+    // The container's own check (`Area::route`, `Api::route`) holds each route under its prefix,
+    // which is the module's `__CortenPrefix` here: a generic parameter has no hygiene, so a handler
+    // or a state could mean it by a type's name. The bound's place is the prefix's as written, so
+    // that is where one that is no route is an error, not at the calls below.
+    let is_prefix = respan(q("__A0::__CortenPrefix: ::corten::Prefix", &[TokenTree::Ident(module.clone()).into()]), at);
     out.extend(q(
         "#[automatically_derived]
-        impl<P: ::corten::Prefix> __A0::__CortenWithin<__A2, P> for __A0::__CortenRoutes {
+        impl __A0::__CortenWithin<__A2, __A0::__CortenPrefix> for __A0::__CortenRoutes
+        where
+            __A6,
+        {
             #[allow(unused_variables)]
-            fn __within(routes: ::corten::__A3<P>, state: __A2) -> ::corten::__A3<P> {
-                routes __A1
+            fn __within(
+                __A4: ::corten::__A3<__A0::__CortenPrefix>,
+                __A5: __A2,
+            ) -> ::corten::__A3<__A0::__CortenPrefix> {
+                __A4 __A1
             }
         }",
-        &[TokenTree::Ident(module.clone()).into(), calls, state, TokenTree::Ident(container).into()],
+        &[
+            TokenTree::Ident(module.clone()).into(),
+            calls,
+            state,
+            TokenTree::Ident(container).into(),
+            bound("routes"),
+            bound("state"),
+            is_prefix,
+        ],
     ));
     out
 }
@@ -997,6 +1252,13 @@ pub(crate) fn prefetch_call(path: TokenStream) -> TokenStream {
     let mut block = Group::new(Delimiter::Brace, body);
     block.set_span(at);
     TokenTree::Group(block).into()
+}
+
+/// A name the generated code binds where it also writes a path of the app's, a handler's above all.
+/// Hygiene keeps it out of that path's reach: a handler called `state` is the app's function in the
+/// registration, as it is in the `const` that checked it, and not the state beside it.
+fn bound(name: &str) -> TokenStream {
+    TokenTree::Ident(Ident::new(&format!("__corten_{name}"), Span::mixed_site())).into()
 }
 
 /// The tokens with every span set to `span`, so an error in them points there.
@@ -1182,6 +1444,11 @@ fn scan(
                             return err(at, format!("unstaged serves {name} with a handler that takes no Req, so it cannot answer a screen's data: say unstaged or data, not both"));
                         }
                     }
+                    if let Some(at) = serves.unchecked {
+                        if path.trim_start_matches('/').split('/').next() == Some("corten") {
+                            return err(at, format!("{name} says unchecked_origin, which passes requests on to another server, and \"{path}\" is under a path of Corten's own (/corten/..): give it a first segment of its own text"));
+                        }
+                    }
                     if let Some(without) = &serves.without {
                         if serves.unstaged.is_some() {
                             return err(without.at, format!("unstaged serves {name} without every stage, so it names none: say unstaged or without(..), not both"));
@@ -1189,13 +1456,18 @@ fn scan(
                         if serves.handlers.is_empty() {
                             return err(without.at, format!("without(..) says which stages {name}'s handlers go without, and it has none: #[route(\"{path}\", get = .., without(compression))]"));
                         }
-                        // Until a body has its own rules on such a route, it answers reads only
-                        // (`get`, which `HEAD` takes too), as an unstaged route does.
-                        if let Some((method, _)) = serves.handlers.iter().find(|(m, _)| m.to_string() != "get") {
-                            return err(method.span(), format!("without(..) serves {name} with fewer stages, so it answers reads only: give it get = .. alone, and serve {method} on a route that keeps them"));
-                        }
-                        if let Some((action, _)) = serves.actions.first() {
-                            return err(action.span(), format!("without(..) serves {name} with fewer stages, so it answers reads only: serve post({action}) on a route that keeps them"));
+                        // A form sends a GET or a POST; another method from another site's page is a
+                        // script's, which asks first (CORS). A read never meets the check.
+                        if without.has("same_origin") {
+                            if let Some((any, _)) = serves.handlers.iter().find(|(m, _)| m.to_string() == "any") {
+                                return err(any.span(), format!("without(same_origin) is for the one post = .. of a form on any site. A relay that leaves the check to the server behind it says unchecked_origin: #[route(\"{path}\", any = pass_on, unchecked_origin)]"));
+                            }
+                            if let Some((method, _)) = serves.handlers.iter().find(|(m, _)| m.to_string() != "post") {
+                                return err(method.span(), format!("without(same_origin) lets a form on any site post to {name}, so post = .. is its only handler: serve {method} on a route of its own, at another path"));
+                            }
+                            if let Some((_, at)) = &serves.tool.name {
+                                return err(*at, format!("{name} says without(same_origin), which takes a form post from any site and never learns who sent it, so it is no agent's tool: leave tool out"));
+                            }
                         }
                     }
                     if serves.handlers.is_empty()
@@ -1254,9 +1526,9 @@ fn scan(
                             patches: None,
                             actions: Vec::new(),
                             without: None,
-                            tool: None,
-                            tool_output: None,
-                            tool_description: None,
+                            unchecked: None,
+                            tool: NamedTool::default(),
+                            read_tool: NamedTool::default(),
                             unit: false,
                         });
                         start = None;
@@ -1335,9 +1607,9 @@ fn scan(
                         patches: serves.patches,
                         actions: serves.actions,
                         without: serves.without,
+                        unchecked: serves.unchecked,
                         tool: serves.tool,
-                        tool_output: serves.tool_output,
-                        tool_description: serves.tool_description,
+                        read_tool: serves.read_tool,
                         unit: match tokens.get(i + 2) {
                             Some(TokenTree::Punct(end)) => end.as_char() == ';',
                             Some(TokenTree::Group(body)) => body.delimiter() == Delimiter::Brace && body.stream().is_empty(),
@@ -1392,7 +1664,7 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
                 if serves.no_store.said() {
                     return err(key.span(), "no_store is named twice");
                 }
-                serves.no_store = NoStore::All;
+                serves.no_store = NoStore::All(key.span());
             }
             // `no_store(post)`: only the answers of the methods named.
             [TokenTree::Ident(key), TokenTree::Group(list)]
@@ -1480,71 +1752,10 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
                 }
                 serves.data = Some(stream(data.iter().cloned()));
             }
-            [TokenTree::Ident(key), TokenTree::Punct(eq), TokenTree::Literal(name)]
-                if eq.as_char() == '=' && key.to_string() == "tool" =>
+            [TokenTree::Ident(key), rest @ ..]
+                if matches!(key.to_string().as_str(), "tool" | "tool_output" | "tool_description") =>
             {
-                if serves.tool.is_some() {
-                    return err(key.span(), "tool is named twice");
-                }
-                let text = name.to_string();
-                let Some(text) = text.strip_prefix('"').and_then(|text| text.strip_suffix('"')) else {
-                    return err(name.span(), "tool's name is a string: tool = \"items.get\"");
-                };
-                if text.is_empty() {
-                    return err(name.span(), "tool's name is not empty");
-                }
-                serves.tool = Some((text.to_owned(), key.span(), false));
-            }
-            [TokenTree::Ident(key), TokenTree::Group(flags), TokenTree::Punct(eq), TokenTree::Literal(name)]
-                if key.to_string() == "tool" && eq.as_char() == '=' && flags.delimiter() == Delimiter::Parenthesis =>
-            {
-                if serves.tool.is_some() {
-                    return err(key.span(), "tool is named twice");
-                }
-                let inside: Vec<TokenTree> = flags.stream().into_iter().collect();
-                let [TokenTree::Ident(idempotent)] = inside.as_slice() else {
-                    return err(flags.span(), "tool(..) names only idempotent: tool(idempotent) = \"name\"");
-                };
-                if idempotent.to_string() != "idempotent" {
-                    return err(idempotent.span(), "tool(..) names only idempotent: tool(idempotent) = \"name\"");
-                }
-                let text = name.to_string();
-                let Some(text) = text.strip_prefix('"').and_then(|text| text.strip_suffix('"')) else {
-                    return err(name.span(), "tool's name is a string: tool(idempotent) = \"items.set\"");
-                };
-                if text.is_empty() {
-                    return err(name.span(), "tool's name is not empty");
-                }
-                serves.tool = Some((text.to_owned(), key.span(), true));
-            }
-            [TokenTree::Ident(key), TokenTree::Punct(eq), output @ ..]
-                if eq.as_char() == '=' && key.to_string() == "tool_output" =>
-            {
-                if serves.tool_output.is_some() {
-                    return err(key.span(), "tool_output is named twice");
-                }
-                if output.is_empty() || !is_path(output) {
-                    return err(output.first().map_or(key.span(), TokenTree::span), "tool_output names the tool's output type: tool_output = AlertSet");
-                }
-                serves.tool_output = Some(stream(output.iter().cloned()));
-            }
-            [TokenTree::Ident(key), TokenTree::Punct(eq), text @ ..]
-                if eq.as_char() == '=' && key.to_string() == "tool_description" =>
-            {
-                if serves.tool_description.is_some() {
-                    return err(key.span(), "tool_description is named twice");
-                }
-                let [TokenTree::Literal(literal)] = text else {
-                    return err(text.first().map_or(key.span(), TokenTree::span), "tool_description is a string: tool_description = \"Sets a price alert.\"");
-                };
-                let written = literal.to_string();
-                if !(written.starts_with('"') || written.starts_with("r\"") || written.starts_with("r#")) {
-                    return err(literal.span(), "tool_description is a string: tool_description = \"Sets a price alert.\"");
-                }
-                if written.trim_start_matches('r').trim_matches('#') == "\"\"" {
-                    return err(literal.span(), "tool_description is not empty: leave it out and the route's doc comment is the tool's description");
-                }
-                serves.tool_description = Some(text[0].clone());
+                tool_key(&mut serves, key, rest)?;
             }
             // `unstaged`: the route is served outside the app's stages.
             [TokenTree::Ident(key), ..] if key.to_string() == "unstaged" => {
@@ -1595,6 +1806,22 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
             [TokenTree::Ident(key), ..] if key.to_string() == "without" => {
                 return err(key.span(), format!("without names the stages the route goes without in parentheses: #[route(\"{path}\", get = show, without(compression))]"));
             }
+            // `unchecked_origin`: the server the route's handler passes requests on to makes the check.
+            [TokenTree::Ident(key), ..] if key.to_string() == "unchecked_origin" => {
+                if part.len() > 1 {
+                    return err(part[1].span(), format!("unchecked_origin takes no value: #[route(\"{path}\", any = pass_on, unchecked_origin)]"));
+                }
+                if serves.unchecked.is_some() {
+                    return err(key.span(), "unchecked_origin is named twice");
+                }
+                serves.unchecked = Some(key.span());
+            }
+            [TokenTree::Ident(key), TokenTree::Punct(eq), ..] if eq.as_char() == '=' && key.to_string() == "relay" => {
+                return err(
+                    key.span(),
+                    "write any = pass_on, where Corten refuses other sites' writes, or any = pass_on, unchecked_origin, where the server behind the route must check them itself",
+                );
+            }
             // `patches`: the route's `get` answers a patch whenever the runtime asks.
             [TokenTree::Ident(key), ..] if key.to_string() == "patches" => {
                 if part.len() > 1 {
@@ -1642,17 +1869,8 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
                     return err(named.span(), format!("post(..) names one action, a word: #[route(\"{path}\", get = show, post(sku) = set_sku)]"));
                 };
                 let text = action.to_string();
-                if text.starts_with("r#") || RESERVED_ACTIONS.contains(&text.as_str()) {
-                    return err(
-                        action.span(),
-                        format!("{text} cannot name an action: the route's {text}() would be the action's address, not what a route's {text}() is; name it for what it does, post(save_draft) = .."),
-                    );
-                }
-                if !text.is_ascii() {
-                    return err(
-                        action.span(),
-                        format!("{text} cannot name an action: its address carries the name as written, which a browser sends percent-encoded; name it in ASCII"),
-                    );
+                if let Some(why) = refused_action(&text) {
+                    return err(action.span(), why);
                 }
                 if serves.actions.iter().any(|(a, _)| a.to_string() == text) {
                     return err(action.span(), format!("post({text}) is named twice: a page has one handler per action"));
@@ -1703,7 +1921,7 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
             _ => {
                 return err(
                     part[0].span(),
-                    "expected a handler (get = show, post(sku) = set_sku), rows = .., data = .., prefetch = .., no_store, no_store(post), gives(CartCount), unstaged, patches or without(compression)",
+                    "expected a handler (get = show, post(sku) = set_sku), rows = .., data = .., prefetch = .., no_store, no_store(post), gives(CartCount), unstaged, patches, without(compression) or unchecked_origin",
                 )
             }
         }
@@ -1718,46 +1936,8 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
             }
         }
     }
-    if let Some((_, at, _)) = &serves.tool {
-        // An unstaged route reads no caller and no body; a tool's call goes through the stages.
-        if serves.unstaged.is_some() {
-            return err(
-                *at,
-                "an unstaged route cannot be a tool: its handler reads no caller and no body, which a tool's call sends",
-            );
-        }
-        if let Some((method, _)) = serves
-            .handlers
-            .iter()
-            .find(|(method, _)| !matches!(method.to_string().as_str(), "get" | "post" | "put" | "patch" | "delete"))
-        {
-            return err(method.span(), format!("a route tool calls a get, post, put, patch or delete handler, not {method}"));
-        }
-        let writes: Vec<_> = serves.handlers.iter().filter(|(method, _)| method.to_string() != "get").collect();
-        if writes.len() > 1 {
-            return err(*at, "a route tool calls one handler: give a route with several writes no tool, or split it");
-        }
-        if writes.len() == 1 {
-            if serves.tool_output.is_none() {
-                return err(*at, "a route tool that writes names its output: tool_output = T");
-            }
-        } else if !serves.handlers.iter().any(|(method, _)| method.to_string() == "get") {
-            return err(*at, "a route tool calls the route's get or its one write, and this route has neither");
-        } else if serves.data.is_none() && serves.tool_output.is_none() {
-            return err(*at, "a get route tool names its output: data = T, or tool_output = T");
-        }
-    } else if serves.tool_output.is_some() {
-        return err(
-            serves
-                .tool_output
-                .clone()
-                .and_then(|output| output.into_iter().next())
-                .map_or(Span::call_site(), |token| token.span()),
-            "tool_output belongs to a route with tool = \"name\"",
-        );
-    } else if let Some(description) = &serves.tool_description {
-        return err(description.span(), "tool_description belongs to a route with tool = \"name\"");
-    }
+    check_unchecked_origin(&serves, path)?;
+    check_tools(&serves)?;
     // A screen's data is one answer of its `get`: `req.screen`'s, not a patch the runtime
     // applies nor a feed's rows, so a route says `data` alone of the three.
     if let Some(data) = &serves.data {
@@ -1803,7 +1983,7 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
     if serves.data.is_some() {
         marked.extend(q(", __data", &[]));
     }
-    if serves.tool.is_some() {
+    if serves.tool.name.is_some() || serves.read_tool.name.is_some() {
         marked.extend(q(", __tool", &[]));
     }
     marked.append(&mut keep);
@@ -1815,7 +1995,172 @@ fn route_attr(attr: &Group) -> Result<Option<(String, Span, Serves, Group)>, Err
     Ok(Some((path.to_string(), lit.span(), serves, cut)))
 }
 
-/// A handler as `key = ..` names it: a function's path, without type arguments.
+/// Reads `tool = ".."`, `tool_output = T` or `tool_description = ".."` into the route's own tool,
+/// or, written `tool(get) = ".."`, into its read's. `rest` is what follows `key`.
+fn tool_key(serves: &mut Serves, key: &Ident, rest: &[TokenTree]) -> Result<(), Error> {
+    let mut said = key.to_string();
+    let (words, rest) = match rest {
+        [TokenTree::Group(words), rest @ ..] if words.delimiter() == Delimiter::Parenthesis => (Some(words), rest),
+        _ => (None, rest),
+    };
+    let (mut read, mut idempotent) = (false, false);
+    if let Some(words) = words {
+        let inside: Vec<TokenTree> = words.stream().into_iter().collect();
+        match inside.as_slice() {
+            [word] if is_ident(Some(word), "get") => read = true,
+            [word] if said == "tool" && is_ident(Some(word), "idempotent") => idempotent = true,
+            _ => {
+                let at = inside.last().map_or(words.span(), TokenTree::span);
+                return err(at, match said.as_str() {
+                    "tool" => "tool(..) takes one word: get, for the tool of a get beside a write (always idempotent), or idempotent, for a write that a repeated call leaves as one call would; a write's tool is otherwise tool = \"name\"".to_owned(),
+                    _ => format!("{said}(..) takes only get, for the tool that tool(get) names; the route's own is {said} = .."),
+                });
+            }
+        }
+    }
+    let tool = if read { &mut serves.read_tool } else { &mut serves.tool };
+    if read {
+        said.push_str("(get)");
+    }
+    let value = match rest {
+        [eq, value @ ..] if is_punct(Some(eq), '=') => value,
+        _ => &[],
+    };
+    let at = value.first().map_or(key.span(), TokenTree::span);
+    let twice = match key.to_string().as_str() {
+        "tool" => {
+            let text = if let [TokenTree::Literal(name)] = value { name.to_string() } else { String::new() };
+            let Some(text) = text.strip_prefix('"').and_then(|text| text.strip_suffix('"')) else {
+                return err(at, format!("{said}'s name is a string: {said} = \"items.get\""));
+            };
+            if text.is_empty() {
+                return err(at, format!("{said}'s name is not empty"));
+            }
+            tool.idempotent = idempotent;
+            tool.name.replace((text.to_owned(), key.span())).is_some()
+        }
+        "tool_output" => {
+            if !is_path(value) {
+                return err(at, format!("{said} names the tool's output type: {said} = AlertSet"));
+            }
+            tool.output.replace(stream(value.iter().cloned())).is_some()
+        }
+        _ => {
+            let written = if let [TokenTree::Literal(text)] = value { text.to_string() } else { String::new() };
+            if !(written.starts_with('"') || written.starts_with("r\"") || written.starts_with("r#")) {
+                return err(at, format!("{said} is a string: {said} = \"Sets a price alert.\""));
+            }
+            if written.trim_start_matches('r').trim_matches('#') == "\"\"" {
+                return err(
+                    at,
+                    format!("{said} is not empty: leave it out and the route's doc comment is the tool's description"),
+                );
+            }
+            tool.description.replace(value[0].clone()).is_some()
+        }
+    };
+    if twice {
+        return err(key.span(), format!("{said} is named twice"));
+    }
+    Ok(())
+}
+
+/// Holds a route that says `unchecked_origin` to one handler for every method and to none of the
+/// words that say something of an answer of the app's own: a relay's answer is another server's, and
+/// it keeps every stage but the one check.
+fn check_unchecked_origin(serves: &Serves, path: &str) -> Result<(), Error> {
+    let Some(at) = serves.unchecked else { return Ok(()) };
+    if !matches!(serves.handlers.as_slice(), [(method, _)] if method.to_string() == "any") || !serves.actions.is_empty() {
+        return err(at, "unchecked_origin goes with any = .., the route's only handler: #[route(\"/auth/{*rest}\", any = pass_on, unchecked_origin)], and only where the server behind checks other sites' writes itself");
+    }
+    if let Some(without) = &serves.without {
+        return err(without.at, format!("unchecked_origin leaves the same-origin check of \"{path}\" to the server behind it, and the route keeps every other stage: leave without(..) out"));
+    }
+    if let Some(at) = serves.unstaged {
+        return err(at, format!("unchecked_origin leaves the same-origin check of \"{path}\" to the server behind it, and the route keeps every other stage: leave unstaged out"));
+    }
+    let tool = |tool: &NamedTool| {
+        let output = tool.output.clone().and_then(|output| output.into_iter().next()).map(|token| token.span());
+        tool.name.as_ref().map(|(_, at)| *at).or(output).or(tool.description.as_ref().map(TokenTree::span))
+    };
+    let of_an_answer =
+        |word: &Option<TokenStream>| word.clone().and_then(|word| word.into_iter().next()).map(|token| token.span());
+    for (word, said) in [
+        ("tool", tool(&serves.tool).or_else(|| tool(&serves.read_tool))),
+        ("data", of_an_answer(&serves.data)),
+        ("rows", of_an_answer(&serves.rows)),
+        ("patches", serves.patches),
+        ("gives(..)", serves.gives_at),
+        ("no_store", serves.no_store.at()),
+    ] {
+        if let Some(said) = said {
+            return err(said, format!("unchecked_origin says the answers of \"{path}\" are another server's, passed on as they come, and {word} says what an answer of the app's own is: leave {word} out"));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a tool the route's handlers cannot be, and what is said of a tool it does not name.
+fn check_tools(serves: &Serves) -> Result<(), Error> {
+    let get = serves.handlers.iter().any(|(method, _)| method.to_string() == "get");
+    let writes = serves.handlers.len() - usize::from(get);
+    for (tool, read, of) in [(&serves.read_tool, true, "(get)"), (&serves.tool, false, "")] {
+        let Some((_, at)) = &tool.name else {
+            if let Some(output) = &tool.output {
+                let at = output.clone().into_iter().next().map_or(Span::call_site(), |token| token.span());
+                return err(at, format!("tool_output{of} belongs to a route with tool{of} = \"name\""));
+            }
+            if let Some(description) = &tool.description {
+                return err(description.span(), format!("tool_description{of} belongs to a route with tool{of} = \"name\""));
+            }
+            continue;
+        };
+        // An unstaged route reads no caller and no body; a tool's call goes through the stages.
+        if serves.unstaged.is_some() {
+            return err(
+                *at,
+                "an unstaged route cannot be a tool: its handler reads no caller and no body, which a tool's call sends",
+            );
+        }
+        if let Some((method, _)) = serves
+            .handlers
+            .iter()
+            .find(|(method, _)| !matches!(method.to_string().as_str(), "get" | "post" | "put" | "patch" | "delete"))
+        {
+            return err(method.span(), format!("a route tool calls a get, post, put, patch or delete handler, not {method}"));
+        }
+        if read && !get {
+            return err(
+                *at,
+                "tool(get) names the tool of the route's get, and this route has no get: a write's tool is tool = \"name\"",
+            );
+        }
+        if read && writes == 0 {
+            return err(*at, "this get has no post, put, patch or delete beside it, so its tool is tool = \"name\": tool(get) is for a get beside a write");
+        }
+        if !read && writes > 1 {
+            return err(*at, "a route tool calls one handler, and this route has several writes: split it. Beside several writes only a get is a tool, tool(get) = \"name\"");
+        }
+        if !read && writes == 1 {
+            if tool.output.is_none() {
+                return err(*at, "a route tool that writes names its output: tool_output = T");
+            }
+        } else if !get {
+            return err(*at, "a route tool calls the route's get or its one write, and this route has neither");
+        } else if serves.data.is_none() && tool.output.is_none() {
+            return err(*at, format!("a get route tool names its output: data = T, or tool_output{of} = T"));
+        }
+    }
+    if let (Some((read, at)), Some((own, _))) = (&serves.read_tool.name, &serves.tool.name) {
+        if read == own {
+            return err(*at, format!("tool(get) and tool are both named \"{own}\": give each tool its own name"));
+        }
+    }
+    Ok(())
+}
+
+/// A handler as `key = ..` names it: a function's path, without type arguments, and not through
+/// `Self`, which where the macro writes the path would be a type of the macro's own.
 fn handler_path(key: &str, at: Span, handler: &[TokenTree]) -> Result<TokenStream, Error> {
     if handler.iter().any(|t| is_punct(Some(t), '<')) {
         return err(
@@ -1827,12 +2172,45 @@ fn handler_path(key: &str, at: Span, handler: &[TokenTree]) -> Result<TokenStrea
         let span = handler.first().map_or(at, TokenTree::span);
         return err(span, format!("name a handler function: {key} = show (a path, not a closure)"));
     }
+    if handler[0].to_string() == "Self" {
+        return err(
+            handler[0].span(),
+            format!("a module of routes has no Self, even inside an impl's function: name the handler's type itself, {key} = Shop::show"),
+        );
+    }
     Ok(stream(handler.iter().cloned()))
 }
 
 /// Names an action cannot have: the route's own methods (`Route`, `Render`, `AttrValue`,
 /// `Display`), which the action's method of the same name would hide.
 const RESERVED_ACTIONS: &[&str] = &["href", "at", "may_prefetch", "write_href", "render", "write_attr", "fmt", "to_string"];
+
+/// Why a post cannot be named `text`, if it cannot: `post(move)`, `post(r#type)`, `post(href)`.
+fn refused_action(text: &str) -> Option<String> {
+    let name = text.strip_prefix("r#").unwrap_or(text);
+    // `gen` is a keyword since edition 2024 alone, and a macro cannot see the edition: in an older one
+    // `post(gen)` is a name as any other.
+    let keyword = crate::names::KEYWORDS.contains(&name) && text != "gen";
+    if keyword || ["self", "Self", "super", "crate", "true", "false"].contains(&name) {
+        return Some(format!(
+            "{name} is a Rust keyword, so it cannot name a post: the post's address is a method of that name on the route; name the post with another word for what it does, post(save_draft) = .."
+        ));
+    }
+    if name != text {
+        return Some(format!("a post is named without r#: post({name}) = .."));
+    }
+    if RESERVED_ACTIONS.contains(&text) {
+        return Some(format!(
+            "{text} cannot name an action: the route's {text}() would be the action's address, not what a route's {text}() is; name it for what it does, post(save_draft) = .."
+        ));
+    }
+    if !text.is_ascii() {
+        return Some(format!(
+            "{text} cannot name an action: its address carries the name as written, which a browser sends percent-encoded; name it in ASCII"
+        ));
+    }
+    None
+}
 
 /// `show`, `items::show`, `crate::items::show`, `::items::show`: identifiers joined by `::`.
 pub(crate) fn is_path(tokens: &[TokenTree]) -> bool {
@@ -1963,7 +2341,26 @@ fn same_pattern(a: &str, b: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::beside_catch_all;
+    use super::{beside_catch_all, refused_action};
+
+    #[test]
+    fn a_post_s_name_is_refused_for_what_is_wrong_with_it() {
+        for (name, why) in [
+            ("move", "move is a Rust keyword, so it cannot name a post"),
+            ("r#move", "move is a Rust keyword, so it cannot name a post"),
+            ("true", "true is a Rust keyword"),
+            ("r#gen", "gen is a Rust keyword"),
+            ("r#save", "a post is named without r#: post(save) = .."),
+            ("href", "href cannot name an action: the route's href()"),
+            ("größe", "name it in ASCII"),
+        ] {
+            let said = refused_action(name).unwrap_or_default();
+            assert!(said.contains(why), "{name}: {said}");
+        }
+        for name in ["save", "place", "moved", "type_of", "gen"] {
+            assert_eq!(refused_action(name), None, "{name}");
+        }
+    }
 
     #[test]
     fn a_parameter_beside_a_catch_all_is_found() {

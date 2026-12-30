@@ -134,13 +134,9 @@ publication.
    with, not a newer compatible release already on the registry. CI checks the requirements
    before verifying the actual package tarballs. Update
    `Cargo.lock` and the benchmark app lockfiles that build from `crates/`: `bench/catalog/corten`
-   and `bench/marketplace/corten` (built with `--locked`), `bench/live/apps/corten` and
-   `bench/nodelay/app`. `cargo metadata --manifest-path <app>/Cargo.toml` rewrites an app's
-   lockfile. In `bench/http2/probe/Cargo.lock`, synchronize only the local `corten-run` and
-   `corten-macros` versions and verify with
-   `cargo tree --locked --manifest-path bench/http2/probe/Cargo.toml`. Leave the registry pins
-   unchanged. Update `crates/corten/tests/openapi.json` (the test that checks it rewrites it) and
-   the README's Status where the version shown there changes.
+   and `bench/marketplace/corten` (built with `--locked`) and `bench/live/apps/corten`.
+   `cargo metadata --manifest-path <app>/Cargo.toml` rewrites an app's lockfile. Update
+   `crates/corten/tests/openapi.json` (the test that checks it rewrites it) and the README's Status where the version shown there changes.
 3. Run `node scripts/changelog.mjs release X.Y.Z YYYY-MM-DD` with the release version and date.
    It puts fragments starting with `**Breaking:**` first, then the rest, in filename order within
    each group. It moves any inline Unreleased entries after them without reordering and keeps the
@@ -150,6 +146,8 @@ publication.
    instead of the blank lines that separated sections in the index.
    If archive creation succeeded but the index is unchanged after a failure, rerun the same
    command. It reuses byte-identical archives and refuses to overwrite a differing archive.
+   It names the notes that link no issue, pull request or advisory: where one is public, add the
+   link in the new section of `CHANGELOG.md`.
    Review the changelog diff and include the archive and fragment deletions in the preparation
    pull request. Repoint links that named the moved headings in `CHANGELOG.md`; `npm run check`
    checks anchors in both the current changelog and archives, accepting known anchors and skipping
@@ -215,11 +213,9 @@ branch for one patch, not a maintained release branch.
    under `## Release archive` in version order. Remove the
    fix's pending entry from `changelog.d/` (or from `## Unreleased` if it was an inline entry)
    so it is not released twice.
-6. Once step 5's pull request is merged, run the [Site drift workflow](.github/workflows/site-drift.yml)
-   (or run its `scripts/site-drift.sh` comparison by hand) and confirm the live site names the
-   patch version. Its served heat must be that merge to `main` or a later `main` commit; the patch
-   tag itself is not on `main`. Record the run and the live-site result on step 5's pull request.
-   Treat a missing or failing output as incomplete and use the recovery below.
+6. Confirm that the live site names the patch version, as step 4 of
+   [Verify what users received](#verify-what-users-received) describes. Its served heat is a commit
+   on `main`; the patch tag itself is not. Record the run and the live-site result on step 5's pull request.
 
 ### Patch candidate checks
 
@@ -323,13 +319,16 @@ substitute for checking the public outputs.
    Dockerfile's install line runs as written, since it names the release just published: the
    build fails if that release's `corten build` has no `--profile-from`, and its output names
    the four steps of a profiled build when it has.
-4. For a release prepared from `main`, run the [Site drift workflow](.github/workflows/site-drift.yml)
-   (or run its `scripts/site-drift.sh` comparison by hand) and confirm the live site names the new
-   version. Also confirm that its served heat is the candidate commit or a later commit on `main`.
-   Record the candidate SHA, run, version and live-site result in the release-preparation pull
-   request. Treat a missing or failing output as incomplete and use the recovery below. A patch
-   release is checked after its versioned section is added to `main`, in step 6 of
-   [Patch from a release tag](#patch-from-a-release-tag) above.
+4. The site names the last published release, from a deploy the [Site drift workflow](.github/workflows/site-drift.yml)
+   starts when the Release run ends. That deploy fails unless the live site names the release it was
+   built with. Once it is done, run the check again, since GitHub starts none after a deploy a
+   workflow started: `gh workflow run site-drift.yml`. Confirm that it passed and that the live site
+   names the new version; if a deploy already running at the publication kept the old one, this
+   check starts another.
+   For a release prepared from `main`, also confirm that its served heat is the candidate commit or
+   a later commit on `main`. Record the candidate SHA, run, version and live-site result in the
+   release-preparation pull request. Treat a missing or failing output as incomplete and use the
+   recovery below.
 
 ## Recover a failed release
 

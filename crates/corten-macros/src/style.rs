@@ -1684,6 +1684,18 @@ pub fn class_ident(class: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// The constant a component has for one of its classes. It is in scope in the whole component, so
+/// one named as a variant Rust's prelude has would be read in the place of `None` in a `match`.
+pub fn class_const(class: &str) -> Result<String, String> {
+    let ident = class_ident(class)?;
+    if ["None", "Some", "Ok", "Err"].contains(&ident.as_str()) {
+        return Err(format!(
+            ".{class} is {ident} in Rust, and would hide Rust's own {ident} in the component; rename it, to .is-{class} for one"
+        ));
+    }
+    Ok(ident)
+}
+
 /// The constant for a custom property: `bar-width` is `BAR_WIDTH`.
 pub fn var_ident(name: &str) -> Result<String, String> {
     let words: Vec<String> = name.split(['-', '_']).filter(|w| !w.is_empty()).map(str::to_ascii_uppercase).collect();
@@ -1764,7 +1776,7 @@ impl Css {
         let sheet = scope(&text, &prefix).map_err(|e| (span, format!("{file}, {e}")))?;
         let mut idents: Vec<String> = Vec::with_capacity(sheet.classes.len());
         for class in &sheet.classes {
-            let ident = class_ident(class).map_err(|e| (span, format!("{file}: {e}")))?;
+            let ident = class_const(class).map_err(|e| (span, format!("{file}: {e}")))?;
             if let Some(i) = idents.iter().position(|other| *other == ident) {
                 return err(span, format!("{file}: .{} and .{class} are both {ident} in Rust; rename one", sheet.classes[i]));
             }
@@ -1908,8 +1920,10 @@ impl Css {
 
     /// The component's markup with `class={Title}` and `class={[Title, Active]}` as static
     /// markup, after checking every class it names (and that no class of the file is written as
-    /// text). The names printed as text go in `used`.
-    pub fn rewrite(&self, tokens: TokenStream, markup: bool, used: &mut Vec<Ident>) -> Result<TokenStream, Error> {
+    /// text). The names printed as text go in `used`, and every mistake in `errors`: a class that
+    /// is not in the file is left out of the markup, so the compiler checks the rest of it in the
+    /// same build.
+    pub fn rewrite(&self, tokens: TokenStream, markup: bool, used: &mut Vec<Ident>, errors: &mut Vec<Error>) -> TokenStream {
         let tokens: Vec<TokenTree> = tokens.into_iter().collect();
         let mut out: Vec<TokenTree> = Vec::with_capacity(tokens.len());
         let mut tag = String::new();
@@ -1919,13 +1933,13 @@ impl Css {
                 TokenTree::Ident(id) if !markup && id.to_string() == "html" && is_punct(tokens.get(i + 1), '!') => {
                     if let Some(TokenTree::Group(g)) = tokens.get(i + 2) {
                         out.extend(tokens[i..i + 2].iter().cloned());
-                        out.push(regroup(g, self.rewrite(g.stream(), true, used)?));
+                        out.push(regroup(g, self.rewrite(g.stream(), true, used, errors)));
                         i += 3;
                         continue;
                     }
                 }
                 TokenTree::Group(g) => {
-                    out.push(regroup(g, self.rewrite(g.stream(), markup, used)?));
+                    out.push(regroup(g, self.rewrite(g.stream(), markup, used, errors)));
                     i += 1;
                     continue;
                 }
@@ -1952,7 +1966,7 @@ impl Css {
                 {
                     out.extend(tokens[i..i + 2].iter().cloned());
                     if let Some(value) = tokens.get(i + 2) {
-                        out.push(self.value(value, used)?);
+                        out.push(self.value(value, used, errors));
                     }
                     i += 3;
                     continue;
@@ -1962,14 +1976,17 @@ impl Css {
             out.push(tokens[i].clone());
             i += 1;
         }
-        Ok(out.into_iter().collect())
+        out.into_iter().collect()
     }
 
-    fn value(&self, value: &TokenTree, used: &mut Vec<Ident>) -> Result<TokenTree, Error> {
-        let mut names = |idents: &[&Ident]| -> Result<TokenTree, Error> {
+    fn value(&self, value: &TokenTree, used: &mut Vec<Ident>, errors: &mut Vec<Error>) -> TokenTree {
+        let mut names = |idents: &[&Ident], errors: &mut Vec<Error>| -> TokenTree {
             let mut text = String::new();
             for ident in idents {
-                let class = self.class_for(&ident.to_string()).ok_or_else(|| self.unknown(ident))?;
+                let Some(class) = self.class_for(&ident.to_string()) else {
+                    errors.push(self.unknown(ident));
+                    continue;
+                };
                 used.push((*ident).clone());
                 if !text.is_empty() {
                     text.push(' ');
@@ -1978,16 +1995,16 @@ impl Css {
             }
             let mut lit = Literal::string(&text);
             lit.set_span(idents[0].span());
-            Ok(TokenTree::Literal(lit))
+            TokenTree::Literal(lit)
         };
         let camel =
             |t: &TokenTree| matches!(t, TokenTree::Ident(id) if id.to_string().starts_with(|c: char| c.is_ascii_uppercase()));
         match value {
             TokenTree::Literal(lit) => {
-                self.not_text(lit)?;
-                Ok(value.clone())
+                errors.extend(self.not_text(lit).err());
+                value.clone()
             }
-            TokenTree::Ident(id) if camel(value) => names(&[id]),
+            TokenTree::Ident(id) if camel(value) => names(&[id], errors),
             TokenTree::Group(g) if g.delimiter() == Delimiter::Brace => {
                 let inner: Vec<TokenTree> = g.stream().into_iter().collect();
                 // `flag.then_some(Selected)`, as a view finds it: the sheet's constant, not
@@ -2001,14 +2018,14 @@ impl Css {
                         args.set_span(class.span());
                         let mut tokens: TokenStream = inner[..3].iter().cloned().collect();
                         tokens.extend([TokenTree::Group(args)]);
-                        return Ok(regroup(g, tokens));
+                        return regroup(g, tokens);
                     }
                 }
                 match inner.as_slice() {
-                    [TokenTree::Ident(id)] if camel(&inner[0]) => names(&[id]),
+                    [TokenTree::Ident(id)] if camel(&inner[0]) => names(&[id], errors),
                     [TokenTree::Literal(lit)] => {
-                        self.not_text(lit)?;
-                        Ok(value.clone())
+                        errors.extend(self.not_text(lit).err());
+                        value.clone()
                     }
                     [TokenTree::Group(list)] if list.delimiter() == Delimiter::Bracket => {
                         let items: Vec<TokenTree> = list.stream().into_iter().collect();
@@ -2023,15 +2040,15 @@ impl Css {
                         let plain = !items.is_empty()
                             && items.iter().enumerate().all(|(n, t)| if n % 2 == 0 { camel(t) } else { is_punct(Some(t), ',') });
                         if plain {
-                            names(&idents)
+                            names(&idents, errors)
                         } else {
-                            Ok(regroup(g, self.rewrite(g.stream(), false, used)?))
+                            regroup(g, self.rewrite(g.stream(), false, used, errors))
                         }
                     }
-                    _ => Ok(regroup(g, self.rewrite(g.stream(), false, used)?)),
+                    _ => regroup(g, self.rewrite(g.stream(), false, used, errors)),
                 }
             }
-            other => Ok(other.clone()),
+            other => other.clone(),
         }
     }
 
@@ -3439,5 +3456,10 @@ mod tests {
         assert_eq!(class_ident("img").unwrap(), "Img");
         assert_eq!(class_ident("is_on").unwrap(), "IsOn");
         assert!(class_ident("self").is_err());
+        assert_eq!(class_const("is-none").unwrap(), "IsNone");
+        assert_eq!(class_const("box").unwrap(), "Box");
+        for class in ["none", "some", "ok", "err", "_none"] {
+            assert!(class_const(class).unwrap_err().contains("hide Rust's own"), "{class}");
+        }
     }
 }

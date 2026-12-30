@@ -11,11 +11,12 @@
 export const WHOLE_ONLY = "corten-live,[data-corten-read-again],template[data-corten-read-now],[data-corten-part],[data-corten-read-failed]";
 
 // The marks only navigation, prefetch and scroll keeping read: the parts of a page a swap puts in
-// place, the shell's key, the current link's ranking among others (the server marks the current
-// link on a whole page), and a link's or form's way of being followed. A page with the handlers
-// runtime loads each page whole, as without JavaScript, which needs none of them.
+// place, the shell's key and who its layout's reads found, the current link's ranking among others
+// (the server marks the current link on a whole page), and a link's or form's way of being
+// followed. A page with the handlers runtime loads each page whole, as without JavaScript, which
+// needs none of them.
 export const NAVIGATION_ONLY = [
-  "data-corten-page", "data-corten-head", "data-corten-style", "corten-shell",
+  "data-corten-page", "data-corten-head", "data-corten-style", "corten-shell", "corten-callers",
   "data-nav", "data-nav-group", "data-nav-order", "data-nav-also", "data-no-prefetch", "data-reload", "data-keep-place",
 ];
 

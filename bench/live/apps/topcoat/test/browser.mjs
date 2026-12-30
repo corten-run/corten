@@ -7,19 +7,18 @@ import { liveCaptureSchema, liveContracts, validateLiveCapture } from '../../../
 import { scenarios, settingsFor, workloadFor } from '../../../native.mjs';
 import { wireEvents, wireSnapshots } from '../wire.mjs';
 
-const [base, profile = 'bounded', selection, group = 'recoverable-live'] = process.argv.slice(2);
+const [base, profile = 'bounded', selection] = process.argv.slice(2);
 assert.ok(base, 'native application URL required');
-assert.ok(Object.hasOwn(liveContracts, group), 'unknown live contract');
 const workload = workloadFor(profile), browser = await chromium.launch({ headless: true });
 async function save(name, data) {
   if (!process.env.LIVE_EVIDENCE) return;
   await mkdir(process.env.LIVE_EVIDENCE, { recursive: true });
-  await writeFile(`${process.env.LIVE_EVIDENCE}/topcoat-${group}-${profile}-${name}.json.gz`, gzipSync(JSON.stringify(data)), { flag: 'wx' });
+  await writeFile(`${process.env.LIVE_EVIDENCE}/topcoat-${profile}-${name}.json.gz`, gzipSync(JSON.stringify(data)), { flag: 'wx' });
 }
 try {
   const plain = await browser.newContext({ javaScriptEnabled: false });
   try {
-    const settings = settingsFor(group, 'normal', profile);
+    const settings = settingsFor('recoverable-live', 'normal', profile);
     assert.equal((await plain.request.post(base + '/parity/configure', { data: {
       initial: workload.initial, queueLimit: settings.queueLimit, historyLimit: settings.historyLimit,
     } })).status(), 200);
@@ -28,9 +27,9 @@ try {
     assert.equal(await page.locator('#effect-count').textContent(), '0');
     console.log(`Topcoat native ${profile}: keyed initial HTML works without JavaScript`);
   } finally { await plain.close(); }
-  for (const scenario of selection?.split(',') ?? scenarios(group)) {
-    assert.ok(scenarios(group).includes(scenario));
-    const settings = settingsFor(group, scenario, profile);
+  for (const scenario of selection?.split(',') ?? scenarios) {
+    assert.ok(scenarios.includes(scenario));
+    const settings = settingsFor('recoverable-live', scenario, profile);
     const context = await browser.newContext(), page = await context.newPage();
     await page.addInitScript(() => { window.originalNativeWebSocket = window.WebSocket; });
     const deadline = setTimeout(() => context.close().catch(() => {}), profile === 'native-feed' ? 300000 : 45000);
@@ -131,7 +130,7 @@ try {
       assert.ok(network.some(r => r.kind === 'native-websocket-created'));
       assert.equal(network.filter(r => r.kind === 'native-websocket-created').length, network.filter(r => r.kind === 'native-websocket-closed').length);
       await save(scenario, { configuration, controls, capture, summary, network, failures, html: await page.content(), browser: browser.version() });
-      console.log(`Topcoat native ${group}/${profile}/${scenario}: actual DOM, native frames, HTTP writes/acks, effects, recovery and cleanup passed`);
+      console.log(`Topcoat native ${profile}/${scenario}: actual DOM, native frames, HTTP writes/acks, effects, recovery and cleanup passed`);
     } catch (error) {
       const capture = { records: await page.evaluate(() => window.liveApp?.records ?? []).catch(() => []) };
       console.error('Native browser errors:', failures); console.error('Last records:', JSON.stringify(capture.records.slice(-6)));

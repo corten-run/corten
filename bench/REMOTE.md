@@ -27,7 +27,7 @@ runner arguments.
 | `fullstack-browser` | `fullstack-browser/run.mjs` | c-8 | 8 h |
 | `mixed-production` | `mixed-production/run.mjs` | c-8 | 8 h |
 | `hardening` | `hardening/run.mjs` | c-8 | 6 h |
-| `live-delivery` | `live/run.mjs` (native mode) | c-8 | 4 h |
+| `live-delivery` | `live/run.mjs` | c-8 | 4 h |
 | `recoverable-live` | `recoverable-live/run.mjs` | c-8 | 4 h |
 | `client-heavy` | `client-heavy/run.mjs` | c-8 | 3 h |
 
@@ -41,9 +41,8 @@ For Catalog commits predating `c32-generator-v1` support, pass `--size c-16`.
 The script uploads committed files and a shallow Git directory so the native
 runners see the real commit, not a synthetic commit. Use only source and runner
 arguments you trust: the job runs as root on a disposable host. Arguments after
-`--` go to the native runner. Every group runs its full timed comparison:
-Mixed and both Live groups get `--measure`, and Live Delivery uses the
-`native-feed` profile so the Corten port is included. Client Heavy uses the
+`--` go to the native runner. Every group runs its full comparison:
+Mixed gets `--measure`, and Client Heavy uses the
 `client-heavy-comparison-v1` profile.
 
 Mixed pins the app to CPU 1, the upstream to CPUs 2–3, and the load generator
@@ -57,7 +56,7 @@ connections. After cloud-init the
 guest reloads SSH with keepalives so it can close connections whose clients
 stop responding. This applies to connections accepted after the reload, not
 to those already open during startup. Before installing Docker, Fullstack Browser,
-Live Delivery, Recoverable Live and Client Heavy hosts set
+Recoverable Live and Client Heavy hosts set
 `net.ipv6.conf.default.disable_ipv6=1`, so container network interfaces get no
 IPv6 link-local address. Removing a container deletes its address, and Chromium
 can treat that as a network change and abort requests in flight about two
@@ -85,8 +84,8 @@ If the droplet is already gone, collection removes `.upload/` and returns the
 saved exit code when the results were unpacked. Otherwise it reports the lost
 results and exits non-zero.
 
-`remote.json` records the runner's exit code; Client Heavy's runner exits 2
-even on a pass. [Fullstack Browser](fullstack-browser/README.md) exits zero only for a full
+`remote.json` records the runner's exit code.
+[Fullstack Browser](fullstack-browser/README.md) exits zero only for a full
 pass. Its `summary.json` lists the outcome of each case. A failure may leave only partial results or a
 log; an unobserved exit has a null exit code. On the launcher, Ctrl-C requests cleanup, not
 collection. If create is not acknowledged, the launcher checks the exact name

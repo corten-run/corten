@@ -2,11 +2,11 @@
 //! changes the app's rows, takes the feed's next sequence number and stores the patch in the
 //! outbox in one transaction, so a patch exists if and only if its change committed.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use corten::feed::{Change, Row};
 use serde::Serialize;
-use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgExecutor, PgPool, Postgres, Transaction};
 
 use crate::{check_key, now_ms, Error, Source};
 
@@ -244,12 +244,12 @@ pub(crate) struct Pending {
     pub body: String,
 }
 
-pub(crate) async fn pending(pool: &PgPool, limit: i64) -> Result<Vec<Pending>, Error> {
+pub(crate) async fn pending(db: impl PgExecutor<'_>, limit: i64) -> Result<Vec<Pending>, Error> {
     let rows: Vec<(i64, String, String, i64, String)> = sqlx::query_as(
         "SELECT id, feed, generation, seq, body FROM corten_outbox WHERE published_at IS NULL ORDER BY id LIMIT $1",
     )
     .bind(limit)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await?;
     Ok(rows.into_iter().map(|(id, feed, generation, seq, body)| Pending { id, feed, generation, seq, body }).collect())
 }
@@ -258,43 +258,155 @@ const MARK_PUBLISHED: &str = "UPDATE corten_outbox SET published_at = clock_time
           WHERE id = ANY($1) AND published_at IS NULL";
 
 /// Marks acknowledged patches done. True if any were still pending.
-pub(crate) async fn mark_published(pool: &PgPool, ids: &[i64]) -> Result<bool, Error> {
-    let updated = sqlx::query(MARK_PUBLISHED).bind(ids).execute(pool).await?.rows_affected();
+pub(crate) async fn mark_published(db: impl PgExecutor<'_>, ids: &[i64]) -> Result<bool, Error> {
+    let updated = sqlx::query(MARK_PUBLISHED).bind(ids).execute(db).await?.rows_affected();
     Ok(updated != 0)
 }
 
 /// Marks a batch with exceptional rows done, returning their IDs for one-time diagnostics.
-pub(crate) async fn mark_published_returning(pool: &PgPool, ids: &[i64]) -> Result<Vec<i64>, Error> {
+pub(crate) async fn mark_published_returning(db: impl PgExecutor<'_>, ids: &[i64]) -> Result<Vec<i64>, Error> {
     let sql = format!("{MARK_PUBLISHED} RETURNING id");
-    Ok(sqlx::query_scalar(&sql).bind(ids).fetch_all(pool).await?)
+    Ok(sqlx::query_scalar(&sql).bind(ids).fetch_all(db).await?)
 }
 
-/// Takes or renews the relay lease on `conn` (a dedicated connection). The lease is free when it
-/// expired or when the connection that holds it is gone, so a crashed relay is replaced as soon
-/// as Postgres notices, and a frozen one (connection open, process stalled) after `lease`.
-pub(crate) async fn lease(conn: &mut PgConnection, holder: &str, lease: Duration) -> Result<bool, Error> {
-    let got = sqlx::query(
-        "UPDATE corten_relay_lease
-            SET holder = $1, holder_pid = pg_backend_pid(), expires_at = clock_timestamp() + make_interval(secs => $2)
+/// What a relay's last release left in the lease row, to tell whether anything happened since.
+pub(crate) struct Released {
+    term: String,
+    /// The release's `expires_at`, in seconds since 1970.
+    at: f64,
+}
+
+/// Takes the relay lease on `conn` (a dedicated connection) and returns the term to send under
+/// ([`crate::term`]), or `None` while another holds it. The lease is free when it expired or when
+/// the connection that holds it is gone, so a crashed relay is replaced as soon as Postgres
+/// notices, and a frozen one (connection open, process stalled) after `lease`.
+///
+/// The term is a new random one, unless the row is still as this relay's last release left it.
+/// Then the relay keeps its term, so its retries keep their message ids. Whatever it published
+/// was committed before that release, so a database that has the release has those rows too: after
+/// a failover that lost a commit, or a restore, the term is new and no id is used for two rows.
+///
+/// The statement that takes the row also takes the term's lock, on the same server connection, and
+/// never waits for it. An error means that another session has it: the row is given up again.
+pub(crate) async fn lease(
+    conn: &mut PgConnection,
+    holder: &str,
+    lease: Duration,
+    last: Option<&Released>,
+) -> Result<Option<String>, Error> {
+    let taken: Option<(String, bool)> = sqlx::query_as(&format!(
+        "WITH taken AS (UPDATE corten_relay_lease
+            SET holder = $1 || '#' || CASE
+                    WHEN holder = $1 || '#' || $3 AND holder_pid IS NULL AND extract(epoch FROM expires_at)::float8 = $4
+                    THEN $3 ELSE left(replace(gen_random_uuid()::text, '-', ''), 16) END,
+                holder_pid = pg_backend_pid(), expires_at = clock_timestamp() + make_interval(secs => $2)
           WHERE id = 1 AND (
                 holder_pid = pg_backend_pid()
              OR expires_at < clock_timestamp()
-             OR NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = corten_relay_lease.holder_pid))",
-    )
+             OR NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = corten_relay_lease.holder_pid))
+          RETURNING right(holder, 16) AS term)
+         SELECT term, pg_try_advisory_lock({}) FROM taken",
+        TERM_LOCK.replace("$1", "('x' || term)::bit(64)")
+    ))
     .bind(holder)
+    .bind(lease.as_secs_f64())
+    .bind(last.map(|last| &*last.term))
+    .bind(last.map(|last| last.at))
+    .fetch_optional(&mut *conn)
+    .await?;
+    match taken {
+        Some((term, false)) => {
+            // If this fails too, the row expires as a crashed relay's does.
+            let _ = tokio::time::timeout(lease, release(conn, &term)).await;
+            Err("another session holds the lock of this relay's term".into())
+        }
+        taken => Ok(taken.map(|(term, _)| term)),
+    }
+}
+
+/// The advisory lock of a term: the term and the lease table's OID, because a schema can be copied
+/// inside one database.
+const TERM_LOCK: &str = "$1::bigint # 'corten_relay_lease'::regclass::oid::bigint";
+
+/// A term as a number; `None` when it is not one that [`lease`] made.
+fn term_number(term: &str) -> Option<i64> {
+    let digits = term.len() == 16 && term.bytes().all(|b| b.is_ascii_hexdigit());
+    u64::from_str_radix(term, 16).ok().filter(|_| digits).map(|n| n as i64)
+}
+
+/// Whether a relay connected to this database holds `term`. The exclusive lock is the relay's;
+/// followers ask with a shared one, which ends with the statement, so they do not see each other.
+pub(crate) async fn holds(pool: &PgPool, term: &str) -> Result<bool, Error> {
+    let Some(term) = term_number(term) else { return Ok(false) };
+    let free: bool =
+        sqlx::query_scalar(&format!("SELECT pg_try_advisory_xact_lock_shared({TERM_LOCK})")).bind(term).fetch_one(pool).await?;
+    Ok(!free)
+}
+
+/// Renews the lease `conn` holds under `term`. False when another has taken it.
+pub(crate) async fn renew(conn: &mut PgConnection, term: &str, lease: Duration) -> Result<bool, Error> {
+    let renewed = sqlx::query(
+        "UPDATE corten_relay_lease SET expires_at = clock_timestamp() + make_interval(secs => $2)
+          WHERE id = 1 AND holder_pid = pg_backend_pid() AND right(holder, 17) = '#' || $1",
+    )
+    .bind(term)
     .bind(lease.as_secs_f64())
     .execute(conn)
     .await?
     .rows_affected();
-    Ok(got == 1)
+    Ok(renewed == 1)
 }
 
-/// Releases the lease if `conn` holds it, so a clean shutdown hands over at once.
-pub(crate) async fn release(conn: &mut PgConnection) -> Result<(), Error> {
-    sqlx::query("UPDATE corten_relay_lease SET expires_at = '-infinity', holder_pid = NULL WHERE id = 1 AND holder_pid = pg_backend_pid()")
-        .execute(conn)
-        .await?;
-    Ok(())
+/// Releases the lease if it is held under `term`, so a clean shutdown hands over at once. `None`
+/// when it was not, or when this session did not have the term's lock: behind a pooler that shares
+/// server connections the lock can stay on another one, and the term cannot be taken again.
+pub(crate) async fn release(conn: &mut PgConnection, term: &str) -> Result<Option<Released>, Error> {
+    let at: Option<f64> = sqlx::query_scalar(
+        "UPDATE corten_relay_lease SET expires_at = clock_timestamp(), holder_pid = NULL
+          WHERE id = 1 AND right(holder, 17) = '#' || $1
+          RETURNING extract(epoch FROM expires_at)::float8",
+    )
+    .bind(term)
+    .fetch_optional(&mut *conn)
+    .await?;
+    let unlocked: bool =
+        sqlx::query_scalar(&format!("SELECT pg_advisory_unlock({TERM_LOCK})")).bind(term_number(term)).fetch_one(conn).await?;
+    Ok(at.filter(|_| unlocked).map(|at| Released { term: term.into(), at }))
+}
+
+/// The lease while a relay of 0.7.0 or older holds it: such a relay writes its name without a term.
+#[derive(Debug)]
+pub(crate) struct Unmarked {
+    pub holder: String,
+    pub pid: i32,
+    /// When the lease expires, in seconds since 1970, and how long that is from now.
+    pub expires: f64,
+    pub left: Duration,
+}
+
+pub(crate) async fn unmarked(pool: &PgPool) -> Result<Option<Unmarked>, Error> {
+    let lease: Option<(String, i32, f64, f64)> = sqlx::query_as(
+        "SELECT coalesce(holder, ''), holder_pid, extract(epoch FROM expires_at)::float8,
+                extract(epoch FROM expires_at - now())::float8
+           FROM corten_relay_lease WHERE holder_pid IS NOT NULL AND expires_at > now()",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(lease.filter(|(holder, ..)| holder.rsplit_once('#').and_then(|(_, term)| term_number(term)).is_none()).map(
+        |(holder, pid, expires, left)| Unmarked {
+            holder,
+            pid,
+            expires,
+            left: Duration::try_from_secs_f64(left).unwrap_or_default(),
+        },
+    ))
+}
+
+/// The generation and last committed sequence of each of `keys` that exists.
+pub(crate) async fn positions(pool: &PgPool, keys: &[String]) -> Result<HashMap<String, (String, u64)>, Error> {
+    let rows: Vec<(String, String, i64)> =
+        sqlx::query_as("SELECT key, generation, seq FROM corten_feeds WHERE key = ANY($1)").bind(keys).fetch_all(pool).await?;
+    Ok(rows.into_iter().map(|(key, generation, seq)| (key, (generation, seq as u64))).collect())
 }
 
 /// Deletes done outbox rows and idempotency keys older than `age`. Keeps every feed's last

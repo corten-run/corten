@@ -9,6 +9,7 @@ import { expectedPage, labels } from "./records.mjs";
 import { alertCases, alertReady, alertResponse, alignNumberSpaces, comparePage, compareStyles, liveViewAlertEvent, liveViewAlertReply, liveViewPollEvent, liveViewPollReply, liveViewPollSession, navigationFinished, numericFields, numericText, observeAlertTransport, snapshotPage, styleSnapshot, submitAlert, verifyNumberSpaces } from "./check.mjs";
 import { referenceHtml } from "./reference.mjs";
 import { probeAlertCase, profile as probeProfile } from "./alert-probe.mjs";
+import { steady } from "../../scripts/steady.mjs";
 
 test("LiveView form frames require the native root, origin, V2 types and exact unique fields", () => {
   const action = "https://localhost/marketplace/fr-FR/item_1", socket = "wss://localhost/live/websocket?vsn=2.0.0";
@@ -79,7 +80,7 @@ for (const unrelated of [false, true]) test(`native LiveView save ${unrelated ? 
     socket.send(reply(unrelated ? "unrelated" : ref));
   }));
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const browser = await chromium.launch({ headless: true });
+  const browser = steady(await chromium.launch({ headless: true }));
   try {
     const page = await browser.newPage();
     observeAlertTransport(page);
@@ -89,6 +90,7 @@ for (const unrelated of [false, true]) test(`native LiveView save ${unrelated ? 
     page.on("request", (req) => { if (req.method() === "POST") posts++; });
     await page.goto(`http://127.0.0.1:${server.address().port}/marketplace/fr-FR/item_1`);
     await page.waitForFunction(() => document.querySelector('[data-phx-session]').classList.contains('phx-connected'));
+    navigations = 0; // goto may have navigated twice: steady retries it when the machine's network changes
     if (unrelated) await assert.rejects(submitAlert(page, page.locator("form"), true), (error) => {
       assert.match(error.cause.message, /LiveView alert phx_reply: Timeout 15000ms exceeded/);
       assert.match(error.message, /Alert LiveView .*fields=.*native@example.test.*matching phx_reply not received/);
@@ -96,7 +98,7 @@ for (const unrelated of [false, true]) test(`native LiveView save ${unrelated ? 
     });
     else for (let i = 0; i < 2; i++) await submitAlert(page, page.locator("form"), true);
     assert.equal(await page.locator(".marketplace__message").textContent(), "saved");
-    assert.equal(navigations, 1); assert.equal(posts, 0);
+    assert.equal(navigations, 0); assert.equal(posts, 0);
   } finally {
     await browser.close();
     for (const socket of sockets.clients) socket.terminate();
@@ -106,7 +108,7 @@ for (const unrelated of [false, true]) test(`native LiveView save ${unrelated ? 
 });
 
 test("LiveView pre-fill readiness retains the intended case and original failure", async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = steady(await chromium.launch({ headless: true }));
   try {
     const page = await browser.newPage(); page.setDefaultTimeout(500);
     await page.route("http://localhost/**", (route) => route.fulfill({ contentType: "text/html", body:
@@ -181,7 +183,7 @@ for (const { wrongSession, continuous } of [
       };</script>`);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const browser = await chromium.launch({ headless: true });
+  const browser = steady(await chromium.launch({ headless: true }));
   try {
     const page = await browser.newPage(); observeAlertTransport(page);
     if (continuous) page.setDefaultTimeout(5000);
@@ -271,7 +273,7 @@ test("Livewire alert responses require the native component, save call and submi
 });
 
 test("native Leptos enhanced alert response is observed without changing the page action", async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = steady(await chromium.launch({ headless: true }));
   try {
     const page = await browser.newPage();
     await page.route("http://localhost/**", (route) => route.fulfill({ contentType: route.request().method() === "POST" ? "application/json" : "text/html",
@@ -289,7 +291,7 @@ test("native Leptos enhanced alert response is observed without changing the pag
 });
 
 test("native enhanced form posts to a generated endpoint without changing its plain form action", async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = steady(await chromium.launch({ headless: true }));
   try {
     const page = await browser.newPage();
     await page.route("http://localhost/**", (route) => route.fulfill({ contentType: route.request().method() === "POST" ? "application/json" : "text/html",
@@ -307,7 +309,7 @@ test("native enhanced form posts to a generated endpoint without changing its pl
 });
 
 test("script-free alert POST checks the new document at the same URL", async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = steady(await chromium.launch({ headless: true }));
   try {
     const context = await browser.newContext({ javaScriptEnabled: false });
     const page = await context.newPage();
@@ -364,7 +366,7 @@ async function heldMessageServer(t, { head, rest }) {
 const simpleForm = { head: () => '<form method="post"><input name="email" value="invalid"><button type="submit">Send</button></form>',
   rest: (message) => `<p class="marketplace__message">${message ? "Enter a valid email address." : ""}</p>` };
 async function scriptFreePage(t, base, timeout) {
-  const browser = await chromium.launch({ headless: true });
+  const browser = steady(await chromium.launch({ headless: true }));
   t.after(() => browser.close());
   const context = await browser.newContext({ javaScriptEnabled: false });
   context.setDefaultTimeout(timeout);
@@ -385,7 +387,7 @@ test("script-free alert POST waits for a message the parser reaches after its wa
 test("script-free alert readiness keeps the old predicate's DOM textContent semantics", { timeout: 30000 }, async (t) => {
   // Where Playwright's text engine and textContent differ, readiness follows textContent, as the old
   // in-page predicate did: an input's value is not text, and unexecuted script text is.
-  const browser = await chromium.launch({ headless: true });
+  const browser = steady(await chromium.launch({ headless: true }));
   t.after(() => browser.close());
   const submit = async (message, timeout) => {
     const context = await browser.newContext({ javaScriptEnabled: false });
@@ -416,7 +418,7 @@ test("the old in-page poll misses the same held message (#1251 negative control)
 });
 
 test("alert failure retains the exact form case, response and original timeout", async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = steady(await chromium.launch({ headless: true }));
   try {
     const context = await browser.newContext({ javaScriptEnabled: false });
     const page = await context.newPage();
@@ -443,7 +445,7 @@ test("unfinished alert response cannot hang failure diagnostics", { timeout: 100
     if (req.method === "POST") res.write(html); else res.end(html);
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const browser = await chromium.launch({ headless: true });
+  const browser = steady(await chromium.launch({ headless: true }));
   try {
     const page = await browser.newPage();
     await page.goto(`http://127.0.0.1:${server.address().port}/marketplace/en-US/item_1`);
@@ -460,7 +462,7 @@ test("unfinished alert response cannot hang failure diagnostics", { timeout: 100
   }
 });
 test("navigation waits for intercepted DOM work after URL commitment", async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = steady(await chromium.launch({ headless: true }));
   try {
     const page = await browser.newPage();
     await page.route("http://localhost/**", (route) => route.fulfill({ contentType: "text/html", body: '<a href="?filtered=1">Filter</a><p>old</p>' }));
@@ -479,7 +481,7 @@ test("navigation waits for intercepted DOM work after URL commitment", async () 
   } finally { await browser.close(); }
 });
 test("browser oracle rejects hidden work, missing sections, wrong control semantics and executed fixture HTML", { timeout: 60000 }, async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = steady(await chromium.launch({ headless: true }));
   const page = await browser.newPage(); const r = records().item_17;
   try {
     // A URL gives native form.action and location the same origin/path.
@@ -500,7 +502,7 @@ test("browser oracle rejects hidden work, missing sections, wrong control semant
   } finally { await browser.close(); }
 });
 test("geometry permits only verified numeric spaces, not different content, markup or CSS", { timeout: 60000 }, async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = steady(await chromium.launch({ headless: true }));
   const r = records().item_1, fields = numericFields(r, "fr-FR");
   const css = ["../fullstack/apps/axum-maud/static/style.css", "../fullstack/apps/axum-maud/static/components.css", "./marketplace.css"].map((p) => readFileSync(new URL(p, import.meta.url), "utf8")).join("\n");
   const html = referenceHtml(r, "fr-FR").replace("</head>", `<style>${css}</style></head>`);
@@ -558,7 +560,7 @@ async function probeCase(t, respond, { timeout = 15000, which = 2, misses = fals
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   t.after(async () => { server.closeAllConnections(); await new Promise((resolve) => server.close(resolve)); });
-  const browser = await chromium.launch({ headless: true });
+  const browser = steady(await chromium.launch({ headless: true }));
   t.after(() => browser.close());
   const context = await browser.newContext(probeProfile);
   context.setDefaultTimeout(timeout);

@@ -8,4 +8,5 @@ mod glyphs;
 mod integer_steps;
 mod number_prefills;
 mod orders;
+mod packing;
 pub mod ui;

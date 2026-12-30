@@ -1,6 +1,6 @@
 //! The hyper side of the HTTP/1.1 differential tests, never linked into the server.
 use super::*;
-use crate::{body::Body, watch::Answered};
+use crate::{body::Body, signal::ServerStop, watch::Answered};
 use bytes::Bytes;
 use http_body::Body as HttpBody;
 use std::{pin::Pin, task::Poll};
@@ -14,20 +14,20 @@ pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
     wrap: Arc<W>,
     io: Raw,
     connection: Connection<S>,
-    head: usize,
+    OwnHttp1 { head, closes: emptied, .. }: OwnHttp1,
     tunnels: bool,
     watch: Option<Arc<crate::watch::Watch>>,
     bound: Option<Arc<Bound>>,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
     alive: tokio::sync::mpsc::Sender<()>,
-    mut stop: tokio::sync::watch::Receiver<Option<Closing>>,
+    mut stop: ClosingWatch,
 ) where
     Raw: Send + 'static,
     W: Fn(Raw) -> F + Send + Sync + 'static,
     F: Future<Output = Result<(Io, D), E>> + Send + 'static,
     Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     D: ConnectionData,
-    S: HttpService,
+    S: TransportService,
 {
     let mut http = hyper::server::conn::http1::Builder::new();
     http.max_header_size(head);
@@ -39,7 +39,7 @@ pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
         // The step, until it is done, the clock expires the connection or shutdown begins.
         let (io, data) = {
             let mut step = std::pin::pin!(wrap(io));
-            let mut stopping = std::pin::pin!(stop.wait_for(Option::is_some));
+            let mut stopping = std::pin::pin!(stop.wait_for(Stop::is_begun));
             let stepped = std::future::poll_fn(|cx| {
                 if let std::task::Poll::Ready(done) = crate::watch::bounded(watch.as_deref(), step.as_mut(), cx) {
                     return std::task::Poll::Ready(done);
@@ -53,10 +53,14 @@ pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
         };
         // Clone the service and connection state at dispatch; the answer takes this clone's
         // watch and deadline instead of cloning them again.
+        // The server's stop for work a request hands the socket to, as the own connection's task
+        // gives its own (`OwnConnection::serve`).
+        let handoff = stop.clone();
         let service = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
             let connection = connection.clone();
+            let stop = if emptied { ServerStop::Begun } else { ServerStop::Watched(handoff.clone()) };
             data.insert(req.extensions_mut());
-            async move { connection.hyper_answer(req, tunnels).await }
+            async move { connection.hyper_answer(req, tunnels, stop).await }
         });
         let io = hyper_util::rt::TokioIo::new(crate::watch::Watched { io, watch, _open: permit });
         // With the timer its requests' deadlines wait on, kept from one to the next.
@@ -64,7 +68,7 @@ pub(super) fn spawn<W, Raw, F, Io, E, D, S>(
         #[cfg(test)]
         HYPER_CONNECTIONS.set(HYPER_CONNECTIONS.get() + 1);
         let stopped = {
-            let stopping = std::pin::pin!(stop.wait_for(Option::is_some));
+            let stopping = std::pin::pin!(stop.wait_for(Stop::is_begun));
             until_stopped(conn.as_mut(), stopping).await
         };
         let Err(closing) = stopped else { return };
@@ -104,6 +108,7 @@ pin_project_lite::pin_project! {
         connect: bool,
         offer: Option<crate::upgrade::oracle::HyperOffer>,
         version: http::Version,
+        stop: Option<ServerStop>,
     }
 }
 
@@ -126,10 +131,13 @@ where
             *res.version_mut() = crate::watch::said_as_http11(version);
         }
         let status = res.status();
+        let mut stop = || this.stop.take().expect("one final answer");
         let switched = if *this.connect {
-            crate::upgrade::oracle::finish_hyper_connect(this.offer.as_ref(), *this.version, &mut res)
+            crate::upgrade::oracle::finish_hyper_connect(this.offer.as_ref(), *this.version, &mut res, stop())
         } else if status == http::StatusCode::SWITCHING_PROTOCOLS {
-            crate::upgrade::oracle::finish_hyper(this.offer.as_ref(), &mut res, |body| *body = crate::body::Body::empty());
+            crate::upgrade::oracle::finish_hyper(this.offer.as_ref(), &mut res, stop(), |body| {
+                *body = crate::body::Body::empty()
+            });
             res.status() == status
         } else {
             false
@@ -139,12 +147,13 @@ where
     }
 }
 
-impl<S: HttpService> Connection<S> {
+impl<S: TransportService> Connection<S> {
     pub(super) fn hyper_answer(
         mut self,
         req: hyper::Request<hyper::body::Incoming>,
         tunnels: bool,
-    ) -> ReferenceAnswer<crate::client::WithPeer<S::Future>> {
+        stop: ServerStop,
+    ) -> ReferenceAnswer<crate::client::WithPeer<S::Reference>> {
         // Marks a read of the body that waits for the client, for the deadline (#1061).
         let mut req = req.map(arriving);
         // An HTTP/1.1 message with no `Host` line, which only its reader knows of a request.
@@ -164,9 +173,9 @@ impl<S: HttpService> Connection<S> {
         if let Some(bound) = &self.bound {
             bound.arrived();
         }
-        let call = self.service.call(req);
+        let call = self.service.reference(req);
         let inner = crate::client::WithPeer::new(self.peer, self.bound, call);
-        ReferenceAnswer { inner, watch, connect, offer, version }
+        ReferenceAnswer { inner, watch, connect, offer, version, stop: Some(stop) }
     }
 }
 

@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { runInNewContext } from "node:vm";
 import { failureClass, failureClasses, requestOutcome } from "./load-outcome.js";
+import * as lead from "../load-lead.js";
 import { timedFailureClasses } from "./timed.mjs";
 
 const names = ["successes", "timeouts", "http_errors", "invalid_responses"];
@@ -16,12 +17,14 @@ function producer(responses, env = {}, { classify = failureClass } = {}) {
     .replace('import { check } from "k6";', "")
     .replace('import { Counter } from "k6/metrics";', "")
     .replace('import { failureClass, failureClasses, requestOutcome } from "./load-outcome.js";', "")
+    .replace('import { connectScenario, leadSeconds, openConnection, seriesOf, timedThresholds } from "../load-lead.js";', "")
+    .replace("export function connect", "function connect")
     .replace("export const options", "const options")
     .replace("export default function ()", "function iteration()");
-  const result = runInNewContext(`${source}\n({ iteration, options });`, {
+  const result = runInNewContext(`${source}\n({ iteration, connect, options });`, {
     __ENV: { CATALOG_TIMED_EVIDENCE: "1", TARGET: "page", MODE: "closed", VUS: "64", RATE: "150", DURATION: "60s", BASE: "http://app:8080", ...env },
     Math: Object.assign(Object.create(Math), { random: () => 0.5 }),
-    requestOutcome, failureClasses, failureClass: classify,
+    requestOutcome, failureClasses, failureClass: classify, ...lead,
     // `counters` has a series once a sample is added to it, as k6 reports only observed metrics.
     Counter: class {
       constructor(name) { this.name = name; created.push(name); }
@@ -79,12 +82,24 @@ test("producer retains exhaustive outcome counts with one update per request aft
     assert.deepEqual(run.options, {
       discardResponseBodies: true,
       summaryTrendStats: ["avg", "p(50)", "p(95)", "p(99)", "max"],
-      thresholds: { http_req_failed: ["rate==0"], checks: ["rate==1"], dropped_iterations: ["count==0"] },
-      scenarios: { catalog: mode === "fixed"
-        ? { executor: "constant-arrival-rate", rate: 150, timeUnit: "1s", duration: "60s", preAllocatedVUs: 200, maxVUs: 1000, gracefulStop: "10s" }
-        : { executor: "constant-vus", vus: 64, duration: "60s", gracefulStop: "10s" } },
+      ...mode === "fixed" ? {
+        thresholds: { http_req_failed: ["rate==0"], checks: ["rate==1"], dropped_iterations: ["count==0"] },
+        scenarios: { catalog: { executor: "constant-arrival-rate", rate: 150, timeUnit: "1s", duration: "60s", preAllocatedVUs: 200, maxVUs: 1000, gracefulStop: "10s" } },
+      } : {
+        thresholds: { "http_reqs{scenario:catalog}": [], "http_req_duration{scenario:catalog}": [], "http_req_failed{scenario:catalog}": ["rate==0"],
+          "iterations{scenario:catalog}": [], "iteration_duration{scenario:catalog}": [], "dropped_iterations{scenario:catalog}": ["count==0"], checks: ["rate==1"] },
+        scenarios: { connect: { executor: "per-vu-iterations", exec: "connect", vus: 64, iterations: 1, maxDuration: "3s", gracefulStop: "0s" },
+          catalog: { executor: "constant-vus", vus: 64, duration: "60s", startTime: "3s", gracefulStop: "10s" } },
+      },
     });
   }
+});
+
+test("the lead-in opens a connection with one request that touches no counter or check, whatever it answers", () => {
+  const run = producer([{ status: 404, headers: {} }]);
+  run.connect();
+  assert.deepEqual(run.requests, [{ url: "http://app:8080/health/live", options: { redirects: 0, timeout: "3s" } }]);
+  assert.deepEqual([run.updates, run.checks], [[], []]);
 });
 
 test("a run without failures emits exactly the samples it did before failures were classified", () => {

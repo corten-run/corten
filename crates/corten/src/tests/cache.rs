@@ -470,6 +470,13 @@ async fn a_cache_control_counts_only_for_what_it_plainly_says() {
             }),
         )
         .route(
+            "/private-must-understand-valued",
+            get(|| async {
+                let lines = [(header::CACHE_CONTROL, "private, no-store, must-understand=1"), (header::SET_COOKIE, "seen=1")];
+                (appended(lines), "private")
+            }),
+        )
+        .route(
             "/private-valued-must-understand",
             get(|| async {
                 let lines = [(header::CACHE_CONTROL, "private, no-store=1, must-understand"), (header::SET_COOKIE, "seen=1")];
@@ -539,6 +546,7 @@ async fn a_cache_control_counts_only_for_what_it_plainly_says() {
         ("/must-understand-shared", "max-age=60, must-understand, no-store"),
         ("/must-understand-valued", "private, no-store"),
         ("/private-must-understand", "private, no-store"),
+        ("/private-must-understand-valued", "private, no-store"),
         ("/private-valued-must-understand", "private, no-store"),
         ("/upper-valued", "private, no-store"),
         ("/private-then-no-store", "private, max-age=600, no-store"),
@@ -1723,7 +1731,7 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for SwapsSignal {
 
 /// An extractor of the app's own that takes the request's signal away. A reader of the scope's
 /// context then fails.
-struct DropsSignal;
+pub(super) struct DropsSignal;
 
 impl<S: Send + Sync> crate::extract::FromRequestParts<S> for DropsSignal {
     type Rejection = std::convert::Infallible;
@@ -2774,6 +2782,26 @@ impl crate::Middleware for CdnRecaches {
     }
 }
 
+/// What is wrong with the error page in place of a handler's own failure that [`CdnRecaches`]`(cache)`
+/// wrote on: the page's own default and the middleware's CDN headers, except where that middleware
+/// said `no-store`. The page is then `private, no-store` with none of them, since a CDN that reads
+/// its own header first would keep the page in place of a failure that nothing may keep.
+fn not_an_own_failure_s_page(headers: &HeaderMap, cache: Option<&str>) -> Vec<String> {
+    if cache == Some("no-store") {
+        return kept_from_cdns(headers, "private, no-store");
+    }
+    let mut wrong = Vec::new();
+    if headers[header::CACHE_CONTROL] != "private, no-cache" {
+        wrong.push(format!("Cache-Control {:?}", headers[header::CACHE_CONTROL]));
+    }
+    for name in CDN_OVERRIDES {
+        if headers.get(name).is_none_or(|value| value != "public, max-age=60") {
+            wrong.push(format!("lost {name}"));
+        }
+    }
+    wrong
+}
+
 /// `uri`'s answer through `router`, asked with `asked`: its status and headers.
 async fn asked_for(router: &Router, uri: &str, asked: &[(&'static str, &'static str)]) -> (StatusCode, http::HeaderMap) {
     let mut req = Request::get(uri);
@@ -3443,10 +3471,12 @@ pub(super) async fn from_ann(
 /// The router's own answer for a request no route's handler takes (the `404` of an unknown URL, the
 /// `405` of a method the route lacks, the `501` of one no route has, and the PWA's offline page in
 /// place of its `404`) becomes the app's error page, which can greet Ann by her cookie without
-/// reading a caller. No handler said what it is, so it is never shared, as for a failure no handler
-/// answered: `private` whatever a staged middleware made of its `Cache-Control` (`private,
-/// no-store` where it names `no-store`), and none of the caching headers a CDN reads first. A
-/// handler's own `404` is the handler's answer, settled by the usual rules: it keeps them.
+/// reading a caller (but on the offline page, drawn for no one, which is given no cookie). No
+/// handler said what it is, so it is never shared, as for a failure no handler answered: `private`
+/// whatever a staged middleware made of its `Cache-Control` (`private, no-store` where it names
+/// `no-store`), and none of the caching headers a CDN reads first. A
+/// handler's own `404` is the handler's answer, settled by the usual rules: it keeps them, unless
+/// the middleware said `no-store` of it.
 #[tokio::test]
 async fn the_router_s_own_failure_page_is_not_shared() {
     let routes = || {
@@ -3456,32 +3486,29 @@ async fn the_router_s_own_failure_page_is_not_shared() {
             .route("/gone", get(|| async { StatusCode::NOT_FOUND }))
     };
     let mut wrong = Vec::new();
-    for (cache, sent, own) in [
-        (None, "private, no-cache", "private, no-cache"),
-        (Some("public, max-age=60"), "private, no-cache", "private, no-cache"),
-        (Some("no-store"), "private, no-store", "no-store"),
-    ] {
+    for (cache, sent) in
+        [(None, "private, no-cache"), (Some("public, max-age=60"), "private, no-cache"), (Some("no-store"), "private, no-store")]
+    {
         let pwa = crate::pwa::Pwa::new(crate::pwa::Manifest::new("A", "A"));
         let router =
             App::new(Routes::from(routes())).middleware(CdnRecaches(cache)).error_page(greeting_error_page, ()).pwa(pwa).router();
-        for (method, uri, status) in [
-            ("GET", "/nowhere", StatusCode::NOT_FOUND),
-            ("GET", "/form", StatusCode::METHOD_NOT_ALLOWED),
-            ("PATCH", "/", StatusCode::NOT_IMPLEMENTED),
-            ("GET", "/offline", StatusCode::OK),
+        for (method, uri, status, name) in [
+            ("GET", "/nowhere", StatusCode::NOT_FOUND, "ann"),
+            ("GET", "/form", StatusCode::METHOD_NOT_ALLOWED, "ann"),
+            ("PATCH", "/", StatusCode::NOT_IMPLEMENTED, "ann"),
+            ("GET", "/offline", StatusCode::OK, "stranger"),
         ] {
             let (got, headers, body) = from_ann(&router, method, uri, &[("accept", "text/html")]).await;
             assert_eq!(got, status, "{method} {uri} {cache:?}");
-            assert!(body.contains("Sorry, ann."), "{method} {uri} {cache:?}: {body}");
+            assert!(body.contains(&format!("Sorry, {name}.")), "{method} {uri} {cache:?}: {body}");
             for what in kept_from_cdns(&headers, sent) {
                 wrong.push(format!("{method} {uri}, {cache:?}: {what}"));
             }
         }
         let (status, headers) = asked_for(&router, "/gone", &[("accept", "text/html")]).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{cache:?}");
-        assert_eq!(headers[header::CACHE_CONTROL], own, "{cache:?}: a handler's own 404");
-        for name in CDN_OVERRIDES {
-            assert_eq!(headers[name], "public, max-age=60", "{cache:?}: a handler's own 404 keeps {name}");
+        for what in not_an_own_failure_s_page(&headers, cache) {
+            wrong.push(format!("a handler's own 404, {cache:?}: {what}"));
         }
     }
     assert!(wrong.is_empty(), "the router's own failure page, open to a CDN: {wrong:#?}");
@@ -3630,7 +3657,7 @@ impl crate::Middleware for AnswersShort {
 /// request's signal themselves, past the middleware, so the error page in its place is never
 /// shared, as [`the_router_s_own_failure_page_is_not_shared`] has it. A handler's own `404` is
 /// still its answer, and so is a middleware's own that never ran the route: both keep what the
-/// middleware wrote.
+/// middleware wrote, unless it said `no-store`.
 #[tokio::test]
 async fn the_router_s_own_failure_page_is_not_shared_when_a_middleware_rebuilds_the_request() {
     let routes = || {
@@ -3641,23 +3668,23 @@ async fn the_router_s_own_failure_page_is_not_shared_when_a_middleware_rebuilds_
     };
     let mut wrong = Vec::new();
     for how in [Rebuilds::Fresh, Rebuilds::Replaced] {
-        for (cache, sent, own) in [
-            (None, "private, no-cache", "private, no-cache"),
-            (Some("public, max-age=60"), "private, no-cache", "private, no-cache"),
-            (Some("no-store"), "private, no-store", "no-store"),
+        for (cache, sent) in [
+            (None, "private, no-cache"),
+            (Some("public, max-age=60"), "private, no-cache"),
+            (Some("no-store"), "private, no-store"),
         ] {
             let pwa = crate::pwa::Pwa::new(crate::pwa::Manifest::new("A", "A"));
             let steps = (CdnRecaches(cache), AnswersShort, how);
             let router = App::new(Routes::from(routes())).middleware(steps).error_page(greeting_error_page, ()).pwa(pwa).router();
-            for (method, uri, status) in [
-                ("GET", "/nowhere", StatusCode::NOT_FOUND),
-                ("GET", "/form", StatusCode::METHOD_NOT_ALLOWED),
-                ("PATCH", "/", StatusCode::NOT_IMPLEMENTED),
-                ("GET", "/offline", StatusCode::OK),
+            for (method, uri, status, name) in [
+                ("GET", "/nowhere", StatusCode::NOT_FOUND, "ann"),
+                ("GET", "/form", StatusCode::METHOD_NOT_ALLOWED, "ann"),
+                ("PATCH", "/", StatusCode::NOT_IMPLEMENTED, "ann"),
+                ("GET", "/offline", StatusCode::OK, "stranger"),
             ] {
                 let (got, headers, body) = from_ann(&router, method, uri, &[("accept", "text/html")]).await;
                 assert_eq!(got, status, "{how:?} {method} {uri} {cache:?}");
-                assert!(body.contains("Sorry, ann."), "{how:?} {method} {uri} {cache:?}: {body}");
+                assert!(body.contains(&format!("Sorry, {name}.")), "{how:?} {method} {uri} {cache:?}: {body}");
                 for what in kept_from_cdns(&headers, sent) {
                     wrong.push(format!("{how:?} {method} {uri}, {cache:?}: {what}"));
                 }
@@ -3665,9 +3692,8 @@ async fn the_router_s_own_failure_page_is_not_shared_when_a_middleware_rebuilds_
             for uri in ["/gone", "/short"] {
                 let (status, headers) = asked_for(&router, uri, &[("accept", "text/html")]).await;
                 assert_eq!(status, StatusCode::NOT_FOUND, "{how:?} {uri} {cache:?}");
-                assert_eq!(headers[header::CACHE_CONTROL], own, "{how:?} {uri} {cache:?}: not the router's 404");
-                for name in CDN_OVERRIDES {
-                    assert_eq!(headers[name], "public, max-age=60", "{how:?} {uri} {cache:?}: not the router's 404 keeps {name}");
+                for what in not_an_own_failure_s_page(&headers, cache) {
+                    wrong.push(format!("{how:?} {uri}, not the router's 404, {cache:?}: {what}"));
                 }
             }
         }
@@ -4320,6 +4346,553 @@ async fn another_app_s_unstaged_answer_that_sets_a_cookie_stays_personal_without
     );
 }
 
+/// Another Corten app's routes that fail as the query says ([`AnyFailure`]): each but the last is
+/// one visitor's for a reason of its own (it read a caller, in middleware as [`CdnWrites`] does; it
+/// sets a cookie; it is a `Public` answer to a request with credentials; it drew a form's new
+/// submit key), and the last is no one's.
+#[crate::routes]
+mod failing_url {
+    #[route("/caller", get = fails, without(error_pages))]
+    pub struct ByCaller;
+    #[route("/cookie", get = fails_with_a_cookie, without(error_pages))]
+    pub struct ByCookie;
+    #[route("/public", get = fails_marked_public, without(error_pages))]
+    pub struct ByCredentials;
+    #[route("/key", get = fails_with_a_key, without(error_pages))]
+    pub struct ByKey;
+    #[route("/nobody", get = fails, without(error_pages))]
+    pub struct NoOnes;
+}
+
+/// The ways a failure can be made that the error page replaces, as [`failing_url`]'s queries.
+const FAILURES: [&str; 4] = ["empty", "text", "error", "status"];
+
+/// A `404` as `uri`'s query says: with no body, as plain text, or an [`Error`] with a message or
+/// with its status alone.
+struct AnyFailure(crate::response::Response);
+
+impl AnyFailure {
+    fn of(uri: &http::Uri) -> Self {
+        let status = StatusCode::NOT_FOUND;
+        let mut res = match uri.query() {
+            Some("empty") => status.into_response(),
+            Some("text") => (status, "for ann").into_response(),
+            Some("error") => Error::new("for ann").with_status(status).into_response(),
+            Some("status") => Error::status(status).into_response(),
+            other => panic!("{other:?}"),
+        };
+        res.headers_mut().insert("x-request-id", HeaderValue::from_static("7"));
+        AnyFailure(res)
+    }
+}
+
+impl IntoResponse for AnyFailure {
+    fn into_response(self) -> crate::response::Response {
+        self.0
+    }
+}
+
+impl crate::answer::Answer for AnyFailure {
+    const FORMAT: crate::answer::Format = crate::answer::Format::Html;
+    const KEEPS_STAGES: bool = false;
+    type Inputs = crate::answer::AnyInputs;
+    type Rows = crate::answer::NotAFeed;
+    type Kind = crate::answer::AnyAnswer;
+}
+
+async fn fails(uri: http::Uri) -> AnyFailure {
+    AnyFailure::of(&uri)
+}
+
+async fn fails_with_a_cookie(uri: http::Uri) -> AnyFailure {
+    AnyFailure(([(header::SET_COOKIE, "session=ann")], AnyFailure::of(&uri)).into_response())
+}
+
+async fn fails_marked_public(uri: http::Uri) -> AnyFailure {
+    AnyFailure((Cache::public(Duration::from_secs(60)), AnyFailure::of(&uri)).into_response())
+}
+
+async fn fails_with_a_key(uri: http::Uri) -> AnyFailure {
+    let _ = crate::SubmitKey::field(KeyedWrite::FIELDS.submit).to_html();
+    AnyFailure::of(&uri)
+}
+
+/// The app whose failures [`FailsAsAnother`] relays.
+pub(super) fn failing_app() -> Router {
+    App::new(failing_url::router()).middleware(CdnWrites).router()
+}
+
+/// `other`'s failure for `req`, whose `x-fails` names the route that makes it, without the cookie it
+/// sets. The caller or the credentials that make it one visitor's are on the request to `other`
+/// alone, so nothing but the answer's own mark says so here.
+fn failure_of(other: &Router, req: &Request) -> impl std::future::Future<Output = Response> + Send + use<> {
+    let uri = req.headers()["x-fails"].to_str().unwrap();
+    let mut asked = Request::builder().method(req.method().clone()).uri(uri);
+    if uri.starts_with("/caller") {
+        asked = asked.header("viewer", "ann");
+    } else if uri.starts_with("/public") {
+        asked = asked.header(header::COOKIE, "session=ann");
+    }
+    let answer = other.clone().oneshot(asked.body(Body::empty()).unwrap());
+    async move {
+        let mut res = answer.await.unwrap();
+        res.headers_mut().remove(header::SET_COOKIE);
+        res
+    }
+}
+
+/// Staged middleware that answers with another Corten app's failure ([`failure_of`]), but for a
+/// request to `/handler`, whose route relays it itself.
+pub(super) struct FailsAsAnother(pub(super) Router);
+
+impl crate::Middleware for FailsAsAnother {
+    async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+        if req.uri().path() == "/handler" {
+            return next.run(req).await;
+        }
+        let answer = failure_of(&self.0, &req);
+        drop(req);
+        answer.await
+    }
+}
+
+/// An error page whose own `Cache-Control` is the state's.
+async fn error_page_that_says(
+    _: Failure,
+    req: Req,
+    crate::extract::State(says): crate::extract::State<Option<&'static str>>,
+) -> HtmlResult {
+    req.test_page("Sorry", html! { <p>"sorry"</p> }).map(|mut page| {
+        if let Some(says) = says {
+            page.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(says));
+        }
+        page
+    })
+}
+
+/// Another Corten app's failure that is one visitor's, relayed inline by a staged middleware or a
+/// route's handler, is that visitor's too once the relaying app's error page takes its place: the
+/// page (or the PWA's offline page, a `200`) goes out `private`, whatever it says of caching itself
+/// and with no default `Cache-Control` too, with none of the caching headers a CDN reads first,
+/// which a middleware wrote on the failure. In place of one that drew a form's new submit key it has
+/// no lifetime of its own either, as when no app relays it. A third app that relays the page inline
+/// settles it the same way. The page in place of a failure nothing made personal keeps what it says
+/// and what the middleware wrote (the controls).
+#[tokio::test]
+async fn the_error_page_in_place_of_another_app_s_personal_failure_is_not_shared() {
+    let other = failing_app();
+    let mut wrong = Vec::new();
+    for says in [None, Some("public, max-age=60"), Some("private, max-age=60"), Some("no-store")] {
+        for opted_out in [false, true] {
+            let policy = || match opted_out {
+                true => crate::security::Policy::new().without_default_cache_control(),
+                false => crate::security::Policy::new(),
+            };
+            let theirs = other.clone();
+            let handler = get(move |req: Request| failure_of(&theirs, &req));
+            let router = App::new(Routes::from(Table::new().route("/handler", handler)))
+                .policy(policy())
+                .pwa(crate::pwa::Pwa::new(crate::pwa::Manifest::new("A", "A")))
+                .error_page(error_page_that_says, says)
+                .middleware((CdnRecaches(None), FailsAsAnother(other.clone())))
+                .router();
+            let third = App::new(Routes::from(Table::new()))
+                .policy(policy())
+                .middleware((CdnRecaches(says), RelaysAnotherApp(router.clone())))
+                .router();
+            for (at, from) in ["/", "/handler", "/offline"]
+                .into_iter()
+                .flat_map(|at| ["/caller", "/cookie", "/public", "/key", "/nobody"].map(|from| (at, from)))
+            {
+                for asked in [("GET", "accept", "text/html"), ("HEAD", "accept", "text/html"), ("GET", "corten", "nav")] {
+                    for got in error_pages_open_to_a_cache(&router, at, from, asked, (says, false), opted_out).await {
+                        wrong.push(format!("{asked:?} {at}, saying {says:?}, opted out {opted_out}: {got}"));
+                    }
+                    // The page's own answer to a `HEAD` has no body, so the third app draws its page
+                    // in place of it, which keeps that it is `no-store` or `private` and nothing else
+                    // it said: a failure that says either itself is never replaced by a page that may
+                    // be shared, no one's included, nor keeps the CDN headers written beside it.
+                    let named = asked.0 == "HEAD" && matches!(says, Some("private, max-age=60" | "no-store"));
+                    let says = match says {
+                        Some("private, max-age=60") if asked.0 == "HEAD" => Some("private, no-cache"),
+                        Some("public, max-age=60") if asked.0 == "HEAD" => None,
+                        says => says,
+                    };
+                    for got in error_pages_open_to_a_cache(&third, at, from, asked, (says, named), opted_out).await {
+                        wrong.push(format!("{asked:?} {at}, saying {says:?}, opted out {opted_out}, relayed again: {got}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "error pages in place of another app's failures, open to a cache: {wrong:#?}");
+}
+
+/// What is wrong with the error page `router` sends at `at` in place of each kind of failure
+/// ([`FAILURES`]) that `from`, a route of [`failing_url`]'s, makes, when the page's own
+/// `Cache-Control` is `says`: one visitor's kept from every shared cache, and so is no one's where
+/// the failure `named` `private` or `no-store` itself, else sent as it was.
+async fn error_pages_open_to_a_cache(
+    router: &Router,
+    at: &str,
+    from: &str,
+    (method, name, value): (&str, &str, &str),
+    (says, named): (Option<&str>, bool),
+    opted_out: bool,
+) -> Vec<String> {
+    let mut wrong = Vec::new();
+    for kind in FAILURES {
+        let fails = format!("{from}?{kind}");
+        let req = Request::builder().method(method).uri(at).header("x-fails", &fails).header(name, value);
+        let (parts, body) = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap().into_parts();
+        let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+        let status = if at == "/offline" && method == "GET" { StatusCode::OK } else { StatusCode::NOT_FOUND };
+        assert_eq!(parts.status, status, "{method} {at} {fails}");
+        assert!(method == "HEAD" || body.contains("sorry"), "{method} {at} {fails}: the error page: {body}");
+        assert!(!body.contains("for ann"), "{method} {at} {fails}: none of the failure's text: {body}");
+        assert_eq!(parts.headers["x-request-id"], "7", "{method} {at} {fails}: the failure's own header");
+        let cache = parts.headers.get(header::CACHE_CONTROL).map(|cache| cache.to_str().unwrap());
+        if from == "/nobody" && !named {
+            let sent = says.or((!opted_out).then_some("private, no-cache"));
+            let kept = |name: &&str| parts.headers.get(*name).is_some_and(|value| value == "public, max-age=60");
+            if cache != sent || !CDN_OVERRIDES.iter().all(kept) {
+                wrong.push(format!("{fails}: nothing made it personal, and it was sent {:?}", parts.headers));
+            }
+        } else if cache.is_none() {
+            wrong.push(format!("{fails}: no Cache-Control"));
+        } else {
+            let sent = match says {
+                Some("no-store") => "private, no-store",
+                // The browser's own lifetime is no shared cache's.
+                Some("private, max-age=60") if from != "/key" => "private, max-age=60",
+                _ => "private, no-cache",
+            };
+            wrong.extend(kept_from_cdns(&parts.headers, sent).into_iter().map(|got| format!("{fails}: {got}")));
+        }
+    }
+    wrong
+}
+
+/// One app's failure whose `Cache-Control` lines are the query's number of [`SAID`]'s: with the
+/// error page in its place, and as made for an app that relays it.
+#[crate::routes]
+mod said_url {
+    #[route("/said", get = fails_saying)]
+    pub struct Said;
+    #[route("/said/plain", get = fails_saying, without(error_pages))]
+    pub struct SaidPlain;
+    #[route("/said/sign-in", get = refuses_saying)]
+    pub struct SaidSignIn;
+}
+
+/// The `Cache-Control` lines a failure may have, and what they say of it: `private` in any form a
+/// reader could take as that, `no-store` the same way, or neither.
+const SAID: &[(&[&[u8]], Says)] = &[
+    (&[b"private"], Says::Private),
+    (&[b"PRIVATE, max-age=600"], Says::Private),
+    // A shared cache may keep an answer but for the field this names; one that reads no value
+    // keeps none of it, so none may.
+    (&[b"private=\"set-cookie\""], Says::Private),
+    (&[b"public, max-age=60, private"], Says::Private),
+    (&[b"private, public"], Says::Private),
+    (&[b"public, max-age=60", b"Private"], Says::Private),
+    (&[b"s-maxage=60, note=\"a, private\""], Says::Private),
+    (&[b"max-age=60, note=\"open", b"private\""], Says::Private),
+    (&[b"private, note=\"\xff\""], Says::Private),
+    (&[b"private, no-store"], Says::PrivateNoStore),
+    (&[b"no-store", b"private"], Says::PrivateNoStore),
+    (&[b"must-understand, no-store, private=\"x\""], Says::PrivateNoStore),
+    (&[b"no-store"], Says::NoStore),
+    (&[], Says::Neither),
+    (&[b"no-cache"], Says::Neither),
+    (&[b"public, max-age=60"], Says::Neither),
+    (&[b"max-age=0, s-maxage=0"], Says::Neither),
+    // On an earlier line only.
+    (&[b"private", b"max-age=60"], Says::Private),
+    (&[b"no-store", b"max-age=60"], Says::NoStore),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Says {
+    Private,
+    PrivateNoStore,
+    NoStore,
+    Neither,
+}
+
+/// `res` with the `Cache-Control` lines `uri`'s query names.
+fn saying(uri: &http::Uri, mut res: crate::response::Response) -> AnyFailure {
+    let (lines, _) = SAID[uri.query().unwrap().parse::<usize>().unwrap()];
+    for line in lines {
+        res.headers_mut().append(header::CACHE_CONTROL, HeaderValue::from_bytes(line).unwrap());
+    }
+    res.headers_mut().insert("x-request-id", HeaderValue::from_static("7"));
+    AnyFailure(res)
+}
+
+async fn fails_saying(uri: http::Uri) -> AnyFailure {
+    saying(&uri, (StatusCode::NOT_FOUND, "for ann").into_response())
+}
+
+async fn refuses_saying(uri: http::Uri) -> AnyFailure {
+    saying(&uri, crate::Refused::sign_in(&super::caller::caller_url::SignIn).into_response())
+}
+
+/// An error page with the state's `Cache-Control` and `CDN-Cache-Control`.
+async fn error_page_with(
+    _: Failure,
+    req: Req,
+    crate::extract::State((says, cdn)): crate::extract::State<(Option<&'static str>, Option<&'static str>)>,
+) -> HtmlResult {
+    req.test_page("Sorry", html! { <p>"sorry"</p> }).map(|mut page| {
+        if let Some(says) = says {
+            page.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(says));
+        }
+        if let Some(cdn) = cdn {
+            page.headers_mut().insert("cdn-cache-control", HeaderValue::from_static(cdn));
+        }
+        page
+    })
+}
+
+/// A failure that says `private` or `no-store` itself, on any line and in any form a reader could
+/// take as that ([`SAID`]), is never replaced by an error page (or the PWA's offline page) a shared
+/// cache may keep: the page goes out `private, no-cache`, or `private, no-store` where either names
+/// that, whatever it says of caching itself (but for its own `no-transform`) and with no default
+/// `Cache-Control` too, whether this app's handler failed or another app's that a middleware or a
+/// handler here relays inline. No caching header a CDN reads first is sent, whether the page or the
+/// app's middleware wrote it and whichever of them is the stricter: a lifetime in either would open
+/// the page to that CDN, and one that keeps it out adds nothing to `private`. A failure that says
+/// neither gets the page as the page says (the controls).
+#[tokio::test]
+async fn the_error_page_in_place_of_a_failure_that_says_private_is_private() {
+    let other = App::new(said_url::router()).policy(crate::security::Policy::new().without_default_cache_control()).router();
+    let mut wrong = Vec::new();
+    for page in [None, Some("public, max-age=60"), Some("private, max-age=60"), Some("no-store"), Some("no-transform")] {
+        for (opted_out, page_cdn, written) in [
+            (false, None, false),
+            (false, Some("max-age=7"), false),
+            (false, Some("max-age=7"), true),
+            (false, Some("no-store"), true),
+            (true, None, false),
+            (true, Some("max-age=7"), false),
+            (true, None, true),
+            (true, Some("max-age=7"), true),
+            (true, Some("no-store"), true),
+        ] {
+            let app = |relays: bool| {
+                let policy = crate::security::Policy::new();
+                let theirs = other.clone();
+                let handler = Table::new().route("/handler", get(move |req: Request| failure_of(&theirs, &req)));
+                let app = App::new(if relays { Routes::from(handler) } else { said_url::router() })
+                    .policy(if opted_out { policy.without_default_cache_control() } else { policy })
+                    .pwa(crate::pwa::Pwa::new(crate::pwa::Manifest::new("A", "A")))
+                    .error_page(error_page_with, (page, page_cdn));
+                match (written, relays) {
+                    (true, true) => app.middleware((CdnWrites, FailsAsAnother(other.clone()))).router(),
+                    (true, false) => app.middleware(CdnWrites).router(),
+                    (false, true) => app.middleware(FailsAsAnother(other.clone())).router(),
+                    (false, false) => app.router(),
+                }
+            };
+            let (own, relaying) = (app(false), app(true));
+            for (at, (index, (_, said))) in ["/said", "/said/sign-in", "/", "/handler", "/offline"]
+                .into_iter()
+                .flat_map(|at| SAID.iter().enumerate().map(move |said| (at, said)))
+            {
+                for (method, name, value) in
+                    [("GET", "accept", "text/html"), ("HEAD", "accept", "text/html"), ("GET", "corten", "nav")]
+                {
+                    let what = format!(
+                        "{method} {name}: {value} {at}, failure {index} ({said:?}), page {page:?}, opted out {opted_out}, CDN header by the page {page_cdn:?}, by middleware {written}"
+                    );
+                    let (router, uri) =
+                        if at.starts_with("/said") { (&own, format!("{at}?{index}")) } else { (&relaying, at.into()) };
+                    let req = Request::builder()
+                        .method(method)
+                        .uri(uri)
+                        .header("x-fails", format!("/said/plain?{index}"))
+                        .header(name, value);
+                    let (parts, body) = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap().into_parts();
+                    let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+                    assert!(!body.contains("for ann"), "{what}: {body}");
+                    assert_eq!(parts.headers["x-request-id"], "7", "{what}");
+                    let cache: Vec<_> =
+                        parts.headers.get_all(header::CACHE_CONTROL).iter().map(|v| v.to_str().unwrap()).collect();
+                    let cdn = parts.headers.get("cdn-cache-control").map(|v| v.to_str().unwrap());
+                    let others = CDN_OVERRIDES.into_iter().filter(|name| parts.headers.contains_key(*name)).count();
+                    let never = matches!(said, Says::PrivateNoStore | Says::NoStore);
+                    let (sent, sent_cdn) = if at == "/said/sign-in" {
+                        // A refusal's redirect is never shared, whatever anything wrote on it.
+                        assert_ne!(parts.status, StatusCode::NOT_FOUND, "{what}");
+                        (Some(if never { "private, no-store" } else { "private, no-cache" }), None)
+                    } else {
+                        let offline = at == "/offline" && method == "GET";
+                        assert_eq!(parts.status, if offline { StatusCode::OK } else { StatusCode::NOT_FOUND }, "{what}");
+                        assert!(method == "HEAD" || body.contains("sorry"), "{what}: {body}");
+                        let of_failure = written.then_some("public, max-age=60");
+                        match (said, page) {
+                            (Says::Neither, _) => (page.or((!opted_out).then_some("private, no-cache")), page_cdn.or(of_failure)),
+                            (Says::Private, Some("no-transform")) => (Some("private, no-cache, no-transform"), None),
+                            (_, Some("no-transform")) => (Some("private, no-store, no-transform"), None),
+                            (Says::Private, page) if page != Some("no-store") => (Some("private, no-cache"), None),
+                            // `private` too for a bare `no-store`, which some CDNs ignore.
+                            _ => (Some("private, no-store"), None),
+                        }
+                    };
+                    let all_gone = sent_cdn.is_some() || others == 0;
+                    if cache != Vec::from_iter(sent) || cdn != sent_cdn || !all_gone {
+                        wrong.push(format!(
+                            "{what}: Cache-Control {cache:?}, not {sent:?}; CDN-Cache-Control {cdn:?}, not {sent_cdn:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} error pages not as the failure said: {wrong:#?}", wrong.len());
+}
+
+/// A caching header a CDN reads first that names `private` or `no-store` on a failure keeps the
+/// error page from every shared cache, whatever lifetime the page gives a CDN. It says nothing to
+/// the browser, whose cache only a `no-store` in the failure's or the page's `Cache-Control` closes:
+/// an app whose middleware writes `CDN-Cache-Control: no-store` on every answer keeps `no-cache` on
+/// its error pages. One that names neither is sent as it was, or as the page set it (the controls).
+#[tokio::test]
+async fn a_failure_whose_cdn_header_keeps_it_out_keeps_the_error_page_out() {
+    let mut wrong = Vec::new();
+    for name in CDN_OVERRIDES {
+        for (line, sent) in [
+            ("private", Some("private, no-cache")),
+            ("max-age=60, Private", Some("private, no-cache")),
+            ("no-store", Some("private, no-cache")),
+            ("max-age=60", None),
+        ] {
+            let fails = move || async move {
+                AnyFailure((StatusCode::NOT_FOUND, [(name, line), ("cache-control", "max-age=60")], "for ann").into_response())
+            };
+            let router = App::new(Routes::from(Table::new().route("/", get(fails))))
+                .policy(crate::security::Policy::new().without_default_cache_control())
+                .error_page(error_page_with, (Some("public, max-age=60"), Some("max-age=7")))
+                .router();
+            let (status, headers, body) = from_ann(&router, "GET", "/", &[("accept", "text/html")]).await;
+            assert!(status == StatusCode::NOT_FOUND && body.contains("sorry"), "{name}: {line}: {status} {body}");
+            match sent {
+                Some(sent) => {
+                    let left: Vec<_> = CDN_OVERRIDES.into_iter().filter(|name| headers.contains_key(*name)).collect();
+                    if headers[header::CACHE_CONTROL] != sent || !left.is_empty() {
+                        wrong.push(format!("{name}: {line}: {:?}, still with {left:?}", headers[header::CACHE_CONTROL]));
+                    }
+                }
+                None => {
+                    assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=60", "{name}: {line}");
+                    assert_eq!(headers["cdn-cache-control"], "max-age=7", "{name}: {line}");
+                    assert!(name == "cdn-cache-control" || headers[name] == line, "{name}: {line}: {headers:?}");
+                }
+            }
+        }
+    }
+    // A middleware that keeps every answer from a CDN, and says nothing else.
+    struct NoCdn;
+    impl crate::Middleware for NoCdn {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            let mut res = next.run(req).await;
+            res.headers_mut().insert("cdn-cache-control", HeaderValue::from_static("no-store"));
+            res
+        }
+    }
+    for opted_out in [false, true] {
+        for (failure, page, sent) in [
+            (None, None, "private, no-cache"),
+            (None, Some("public, max-age=60"), "private, no-cache"),
+            (None, Some("private, max-age=60"), "private, no-cache"),
+            (None, Some("no-store"), "private, no-store"),
+            (Some("private"), None, "private, no-cache"),
+            (Some("no-store"), None, "private, no-store"),
+        ] {
+            let fails = move || async move {
+                let mut res = (StatusCode::NOT_FOUND, "for ann").into_response();
+                if let Some(says) = failure {
+                    res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static(says));
+                }
+                AnyFailure(res)
+            };
+            let policy = crate::security::Policy::new();
+            let router = App::new(Routes::from(Table::new().route("/", get(fails))))
+                .policy(if opted_out { policy.without_default_cache_control() } else { policy })
+                .error_page(error_page_with, (page, None))
+                .middleware(NoCdn)
+                .router();
+            let (_, headers, body) = from_ann(&router, "GET", "/", &[("accept", "text/html")]).await;
+            assert!(body.contains("sorry"), "{body}");
+            if headers[header::CACHE_CONTROL] != sent || headers.contains_key("cdn-cache-control") {
+                wrong.push(format!("opted out {opted_out}, failure {failure:?}, page {page:?}: {headers:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// An error page that redirects, or fails and is sent as plain text, in place of a failure that is
+/// one visitor's (another Corten app's, relayed inline) or says `private` itself is as private as
+/// one that draws a page. The redirect in place of any other failure is sent as the page made it;
+/// the plain text is never shared, whatever it is in place of.
+#[tokio::test]
+async fn an_error_page_that_redirects_or_fails_is_private_where_the_failure_was() {
+    async fn goes_to_sign_in(_: Failure, req: Req) -> HtmlResult {
+        req.redirect(&super::caller::caller_url::SignIn)
+    }
+    async fn breaks(_: Failure, _: Req) -> HtmlResult {
+        Err(Error::new("the error page broke"))
+    }
+    let theirs = failing_app();
+    let said = App::new(said_url::router()).policy(crate::security::Policy::new().without_default_cache_control()).router();
+    let mut wrong = Vec::new();
+    for redirects in [true, false] {
+        let app = |other: &Router, says: Option<&'static str>| {
+            let app = App::new(Routes::from(Table::new())).policy(crate::security::Policy::new().without_default_cache_control());
+            let app = if redirects { app.error_page(goes_to_sign_in, ()) } else { app.error_page(breaks, ()) };
+            // What the relaying app's own middleware writes on the failure.
+            app.middleware((CdnRecaches(says), FailsAsAnother(other.clone()))).router()
+        };
+        for (other, from, says, personal) in [
+            (&theirs, "/caller?text", None, true),
+            (&theirs, "/cookie?text", None, true),
+            (&theirs, "/public?text", None, true),
+            (&theirs, "/key?text", None, true),
+            (&said, "/said/plain?13", Some("private"), true),
+            (&said, "/said/plain?13", None, false),
+        ] {
+            for (method, name, value) in
+                [("GET", "accept", "text/html"), ("HEAD", "accept", "text/html"), ("GET", "corten", "nav")]
+            {
+                let what = format!("redirects {redirects}, {from} saying {says:?}, {method} {name}: {value}");
+                let req = Request::builder().method(method).uri("/").header("x-fails", from).header(name, value);
+                let (parts, body) = app(other, says).oneshot(req.body(Body::empty()).unwrap()).await.unwrap().into_parts();
+                let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+                assert_eq!(parts.headers["x-request-id"], "7", "{what}");
+                assert!(!body.contains("for ann"), "{what}: {body}");
+                if redirects {
+                    assert!(
+                        parts.headers.contains_key("location") || parts.headers.contains_key("corten-location"),
+                        "{what}: {parts:?}"
+                    );
+                } else {
+                    assert_eq!(parts.status, StatusCode::NOT_FOUND, "{what}");
+                    assert!(method == "HEAD" || body.starts_with("The page could not be shown."), "{what}: {body}");
+                }
+                let cache = parts.headers.get(header::CACHE_CONTROL).map(|cache| cache.to_str().unwrap());
+                let cdn = CDN_OVERRIDES.into_iter().filter(|name| parts.headers.contains_key(*name)).count();
+                let sent = if personal || !redirects { (Some("private, no-cache"), 0) } else { (None, CDN_OVERRIDES.len()) };
+                if (cache, cdn) != sent {
+                    wrong.push(format!("{what}: Cache-Control {cache:?} and {cdn} CDN headers, not {sent:?}"));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Staged middleware that answers with a typed refusal turned into a `200`, made before the request's
 /// stages ran (when the app was built, held here) or, with `x-spawned`, on another thread.
 struct AnswersAMadeRefusal(std::sync::Mutex<Vec<crate::response::Response>>);
@@ -4382,7 +4955,8 @@ impl crate::Middleware for DropsTheRoute {
 
 /// A middleware that makes the route's future and drops it before it answers has not let the
 /// router answer, even where the router's own failure would have: its own empty `404`, and the
-/// error page in its place, keep what a staged middleware wrote, as a handler's own `404` does, for
+/// error page in its place, keep what a staged middleware wrote (the page, unless that is
+/// `no-store`), as a handler's own `404` does, for
 /// an unknown URL, a method the route lacks or no route has, a named post the page has none of, and
 /// a path under an API's prefix that a route outside it matched.
 #[tokio::test]
@@ -4393,24 +4967,18 @@ async fn a_route_a_middleware_drops_unpolled_has_not_answered() {
             .route("/form", crate::router::post(|| async { "saved" }))
     };
     let mut wrong = Vec::new();
-    for (cache, own) in
-        [(None, "private, no-cache"), (Some("public, max-age=60"), "private, no-cache"), (Some("no-store"), "no-store")]
-    {
+    for cache in [None, Some("public, max-age=60"), Some("no-store")] {
         let router = App::new(Routes::from(routes())).middleware((CdnRecaches(cache), DropsTheRoute)).router();
         for (method, uri) in [("GET", "/nowhere"), ("GET", "/form"), ("PATCH", "/"), ("POST", "/?do=sell")] {
             let asked = [("accept", "text/html"), ("sec-fetch-site", "same-origin"), ("x-drop", "1")];
             let (status, headers, _) = from_ann(&router, method, uri, &asked).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{method} {uri} {cache:?}");
-            if headers[header::CACHE_CONTROL] != own {
-                wrong.push(format!("{method} {uri}, {cache:?}: Cache-Control {:?}", headers[header::CACHE_CONTROL]));
-            }
-            for name in CDN_OVERRIDES {
-                if headers.get(name).is_none_or(|value| value != "public, max-age=60") {
-                    wrong.push(format!("{method} {uri}, {cache:?}: lost {name}"));
-                }
+            for what in not_an_own_failure_s_page(&headers, cache) {
+                wrong.push(format!("{method} {uri}, {cache:?}: {what}"));
             }
         }
     }
+    // As JSON it is the failure itself, not a page in its place, and goes out as it was written.
     #[cfg(feature = "json")]
     for (cache, own) in
         [(None, "private, no-cache"), (Some("public, max-age=60"), "public, max-age=60"), (Some("no-store"), "no-store")]
@@ -4556,7 +5124,8 @@ async fn welcoming_error_page(_: Failure, req: Req, _: WelcomesInstead) -> HtmlR
 /// whose error page otherwise keeps what a staged middleware wrote: a redirect to a place the
 /// visitor's cookie names, and the plain text a failed error page is replaced with, go out
 /// `private` (`private, no-store` where a middleware named `no-store`) with none of the caching
-/// headers a CDN reads first. An error page that does not refuse keeps them, as before.
+/// headers a CDN reads first. An error page that does not refuse keeps them, unless the middleware
+/// said `no-store`.
 #[tokio::test]
 async fn an_error_page_s_own_refusal_is_not_shared() {
     let routes = || {
@@ -4566,11 +5135,9 @@ async fn an_error_page_s_own_refusal_is_not_shared() {
     };
     let html = [("accept", "text/html")];
     let mut wrong = Vec::new();
-    for (cache, sent, own) in [
-        (None, "private, no-cache", "private, no-cache"),
-        (Some("public, max-age=60"), "private, no-cache", "private, no-cache"),
-        (Some("no-store"), "private, no-store", "no-store"),
-    ] {
+    for (cache, sent) in
+        [(None, "private, no-cache"), (Some("public, max-age=60"), "private, no-cache"), (Some("no-store"), "private, no-store")]
+    {
         let router =
             App::new(Routes::from(routes())).middleware(CdnRecaches(cache)).error_page(welcoming_error_page, ()).router();
         let (status, headers, _) = from_ann(&router, "GET", "/gone", &html).await;
@@ -4588,9 +5155,8 @@ async fn an_error_page_s_own_refusal_is_not_shared() {
             App::new(Routes::from(routes())).middleware(CdnRecaches(cache)).error_page(greeting_error_page, ()).router();
         let (status, headers, body) = from_ann(&greeting, "GET", "/gone", &html).await;
         assert!(status == StatusCode::NOT_FOUND && body.contains("Sorry, ann."), "{cache:?}: {status} {body}");
-        assert_eq!(headers[header::CACHE_CONTROL], own, "{cache:?}: the error page for a handler's own 404");
-        for name in CDN_OVERRIDES {
-            assert_eq!(headers[name], "public, max-age=60", "{cache:?}: the error page for a handler's own 404 keeps {name}");
+        for what in not_an_own_failure_s_page(&headers, cache) {
+            wrong.push(format!("the error page for a handler's own 404, {cache:?}: {what}"));
         }
     }
     assert!(wrong.is_empty(), "an error page's own refusal, open to a CDN: {wrong:#?}");
@@ -4600,7 +5166,8 @@ async fn an_error_page_s_own_refusal_is_not_shared() {
 /// a `403`, with and without a message for the client) drops the refusal's own form, not its
 /// privacy: to a browser and to a data client it goes out `private` (`private, no-store` where a
 /// middleware named `no-store`) with none of the caching headers a CDN reads first. A plain
-/// `Error::not_found()` is the handler's own failure and keeps them.
+/// `Error::not_found()` is the handler's own failure and keeps them, except on the error page in its
+/// place where the middleware said `no-store`.
 #[tokio::test]
 async fn a_refusal_sent_at_another_status_is_still_not_shared() {
     let hidden = |refused: crate::Refused| Err::<&'static str, Error>(Error::from(refused).with_status(StatusCode::NOT_FOUND));
@@ -4629,6 +5196,12 @@ async fn a_refusal_sent_at_another_status_is_still_not_shared() {
             }
             let (status, headers, _) = from_ann(&router, "GET", "/missing", &[("accept", accept)]).await;
             assert_eq!(status, StatusCode::NOT_FOUND, "{accept} {cache:?}");
+            if accept == "text/html" {
+                for what in not_an_own_failure_s_page(&headers, cache) {
+                    wrong.push(format!("a handler's own 404, {cache:?}: {what}"));
+                }
+                continue;
+            }
             for name in CDN_OVERRIDES {
                 assert_eq!(headers[name], "public, max-age=60", "{accept} {cache:?}: a handler's own 404 keeps {name}");
             }
@@ -4699,8 +5272,8 @@ async fn a_debug_build_s_error_in_place_of_a_no_store_answer_is_no_store() {
 }
 
 /// A handler's own failure in plain text is its answer, as its own empty `404` is: the error page a
-/// browser gets in its place keeps what a staged middleware wrote, from a route's handler and from
-/// a named post's.
+/// browser gets in its place keeps what a staged middleware wrote, unless that is `no-store`, from a
+/// route's handler and from a named post's.
 #[tokio::test]
 async fn a_handler_s_own_plain_text_failure_page_keeps_what_a_middleware_wrote() {
     let routes = || {
@@ -4709,22 +5282,15 @@ async fn a_handler_s_own_plain_text_failure_page_keeps_what_a_middleware_wrote()
             .route("/", get(|| async { "home" }).post(|| async { (StatusCode::BAD_REQUEST, "Not checked.") }).named("check"))
     };
     let mut wrong = Vec::new();
-    for (cache, own) in
-        [(None, "private, no-cache"), (Some("public, max-age=60"), "private, no-cache"), (Some("no-store"), "no-store")]
-    {
+    for cache in [None, Some("public, max-age=60"), Some("no-store")] {
         let router = App::new(Routes::from(routes())).middleware(CdnRecaches(cache)).router();
         for (method, uri) in [("GET", "/check"), ("POST", "/?do=check")] {
             let asked = [("accept", "text/html"), ("sec-fetch-site", "same-origin")];
             let (status, headers, body) = from_ann(&router, method, uri, &asked).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{method} {uri} {cache:?}: {body}");
             assert!(headers[header::CONTENT_TYPE].to_str().unwrap().starts_with("text/html"), "{method} {uri}: the error page");
-            if headers[header::CACHE_CONTROL] != own {
-                wrong.push(format!("{method} {uri}, {cache:?}: Cache-Control {:?}", headers[header::CACHE_CONTROL]));
-            }
-            for name in CDN_OVERRIDES {
-                if headers.get(name).is_none_or(|value| value != "public, max-age=60") {
-                    wrong.push(format!("{method} {uri}, {cache:?}: lost {name}"));
-                }
+            for what in not_an_own_failure_s_page(&headers, cache) {
+                wrong.push(format!("{method} {uri}, {cache:?}: {what}"));
             }
         }
     }
@@ -4992,8 +5558,13 @@ async fn cache_stages_keep_incoming_headers_while_the_handler_sees_middleware_ed
     let send = |req: http::request::Builder| router.clone().oneshot(req.body(Body::empty()).unwrap());
     let first = send(Request::head("/")).await.unwrap();
     assert_eq!(first.headers()[header::CACHE_CONTROL], "public, max-age=60", "the incoming mode was a document");
-    let tag = first.headers()[header::ETAG].clone();
-    let cached = send(Request::get("/").header(header::COOKIE, "session=abc").header(header::IF_NONE_MATCH, tag)).await.unwrap();
+    let everyone = first.headers()[header::ETAG].clone();
+    let signed_in = || Request::get("/").header(header::COOKIE, "session=abc");
+    let whole = send(signed_in().header(header::IF_NONE_MATCH, &everyone)).await.unwrap();
+    assert_eq!(whole.status(), StatusCode::OK, "everyone's copy is not this visitor's");
+    let tag = whole.headers()[header::ETAG].clone();
+    assert_ne!(tag, everyone);
+    let cached = send(signed_in().header(header::IF_NONE_MATCH, tag)).await.unwrap();
     assert_eq!(cached.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(cached.headers()[header::CACHE_CONTROL], "private, no-cache", "the incoming request carried a cookie");
     assert_eq!(cached.headers()["x-saw-answer"], "yes");
@@ -5205,6 +5776,7 @@ async fn a_page_s_get_is_tagged_and_a_tag_the_client_has_is_answered_not_modifie
         .route("/plain-patch", get(plain_patch))
         .route("/same", get(|| async { html(&[]) }))
         .route("/noticed", get(|| async { html(&[("corten-notice", "m=Saved")]) }))
+        .route("/measured", get(|| async { html(&[("content-length", "11")]) }))
         .route("/own-tag", get(|| async { html(&[("etag", "\"own\"")]) }))
         .route("/encoded", get(|| async { html(&[("content-encoding", "gzip")]) }))
         .route("/whole", get(|| async { html(&[("cache-control", "no-transform")]) }))
@@ -5263,6 +5835,14 @@ async fn a_page_s_get_is_tagged_and_a_tag_the_client_has_is_answered_not_modifie
     let (_, first, _) = send(router(), "GET", "/cookie", &[]).await;
     let (status, headers, _) = send(router(), "GET", "/cookie", &[("if-none-match", &tag_of(&first).unwrap())]).await;
     assert_eq!((status, &headers["set-cookie"]), (StatusCode::NOT_MODIFIED, &first["set-cookie"]));
+
+    // A length the handler wrote is not in the `304`: it could only be the `200`'s, which
+    // compression has not decided there.
+    let (_, first, _) = send(router(), "GET", "/measured", &[]).await;
+    assert_eq!(first["content-length"], "11");
+    let (status, headers, _) = send(router(), "GET", "/measured", &[("if-none-match", &tag_of(&first).unwrap())]).await;
+    assert_eq!(status, StatusCode::NOT_MODIFIED);
+    assert!(!headers.contains_key("content-length"), "{headers:?}");
 
     // A navigation is another body, so another tag; the document's does not match it.
     let (_, nav, _) = send(router(), "GET", "/", &[("corten", "nav")]).await;
@@ -6834,8 +7414,9 @@ impl crate::answer::Anonymous for Device {}
 /// What is not kept: an answer that is not for everyone, sets a cookie, drew this request's
 /// nonce, failed, is not a page or a whole body (a status alone), is a body the app does not
 /// compress (a picture, a short text), has no lifetime or is
-/// too large for the bound; one whose handler takes an input of the app's own; and nothing in an
-/// app that keeps none, or under `corten dev`.
+/// too large for the bound; one whose handler takes an input of the app's own, or one of Corten's
+/// that reads what the key does not have (`LiveSince`); and nothing in an app that keeps none, or
+/// under `corten dev`.
 #[tokio::test]
 async fn an_answer_is_kept_only_when_it_is_the_same_for_everyone_for_a_while() {
     use crate::route::get as typed;
@@ -6906,6 +7487,13 @@ async fn an_answer_is_kept_only_when_it_is_the_same_for_everyone_for_a_while() {
                 .0,
             )
             .route(
+                "/since",
+                typed(
+                    move |_: crate::LiveSince, req: Req| async move { Public::new(minute, req.test_page_for("Since", home())) },
+                )
+                .0,
+            )
+            .route(
                 "/keyed",
                 typed(move |req: Req| async move {
                     let form = html! { <form method="post">{crate::SubmitKey::field(KeyedWrite::FIELDS.submit)}</form> };
@@ -6957,6 +7545,7 @@ async fn an_answer_is_kept_only_when_it_is_the_same_for_everyone_for_a_while() {
         ("/placed", "a submit key drawn before the page's render and placed in it as markup"),
         ("/recovered", "a submit key drawn before a page whose render failed, placed in the page given instead"),
         ("/device", "an input of the app's own, which may read a header no key covers"),
+        ("/since", "an input of Corten's that reads a header no key covers"),
         ("/missing", "no route"),
     ] {
         assert!(!kept(router.clone(), uri).await, "{uri}: {why}");
@@ -7035,6 +7624,15 @@ async fn corten_dev_says_whether_a_public_answer_is_kept_and_why_not() {
         Table::new()
             .route("/", typed(move |req: Req| async move { Public::new(minute, req.test_page_for("Home", home())) }).0)
             .route(
+                "/stale",
+                typed(move |req: Req| async move {
+                    Public::new(minute, req.test_page_for("Stale", home()))
+                        .stale_while_revalidate(minute)
+                        .stale_if_error(minute * 2)
+                })
+                .0,
+            )
+            .route(
                 "/flip",
                 typed(move |req: Req, uri: http::Uri| async move {
                     let cookie = uri.query() == Some("cookie");
@@ -7103,6 +7701,10 @@ async fn corten_dev_says_whether_a_public_answer_is_kept_and_why_not() {
     assert!(text.contains("INFO") && text.contains(&format!("corten: / {kept}")), "{text}");
     // Said once for the route: the same verdict again says nothing.
     assert!(logged(dev.clone(), "/", &[]).await.1.is_empty());
+    // How long past its lifetime it may be given too: the longer of its stale windows.
+    let (_, text) = logged(dev.clone(), "/stale", &[]).await;
+    let stale = "keep its answer for 60 s and up to 120 s past that, as its stale windows say, while its store has room";
+    assert!(text.contains("INFO") && text.contains(stale), "{text}");
     // Nor does a request a kept page would not answer (a cookie, a navigation): each asked of an
     // app of its own, whose route has said nothing yet, and says what it says next.
     for headers in [&[("cookie", "session=1")][..], &[("corten", "page")]] {
@@ -7195,8 +7797,10 @@ async fn corten_dev_says_whether_a_public_answer_is_kept_and_why_not() {
 }
 
 /// A body of a known size that fails when read.
+#[cfg(feature = "log")]
 struct Failing(u64);
 
+#[cfg(feature = "log")]
 impl http_body::Body for Failing {
     type Data = bytes::Bytes;
     type Error = std::io::Error;
@@ -7601,6 +8205,7 @@ const UNREAD: &str = "is Public, and its body, of a known size, failed as corten
 
 /// A body of a known size: `piece`, then `piece` again once `wait` ends, or, if `signal` is
 /// given, `piece` while it has not ended and a failure once it has.
+#[cfg(feature = "log")]
 struct Late {
     piece: Option<bytes::Bytes>,
     rest: u8,
@@ -7608,6 +8213,7 @@ struct Late {
     signal: Option<crate::Signal>,
 }
 
+#[cfg(feature = "log")]
 impl http_body::Body for Late {
     type Data = bytes::Bytes;
     type Error = std::io::Error;
@@ -7796,6 +8402,1818 @@ async fn a_kept_page_lasts_its_lifetime() {
     let (_, headers, _) = fetch(&router, "GET", "/slow", &[]).await;
     let age: u64 = headers[header::AGE].to_str().unwrap().parse().unwrap();
     assert!((1..60).contains(&age), "counted from before its handler ran: {age}");
+}
+
+/// What one run of a kept page's handler does, for the tests of a page past its lifetime: answers,
+/// fails (an `Error`, 500), fails with a status of its own, panics, waits past the app's deadline,
+/// redirects, draws the request's nonce or a submit key or reads who asks (pages that may not be
+/// kept), fails having read who asks, or answers with a status of its own after its one poll moved
+/// the paused clock a second on or began shutdown.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Does {
+    #[default]
+    Answers,
+    Fails,
+    Status(StatusCode),
+    Panics,
+    Waits,
+    Redirects,
+    DrawsNonce,
+    DrawsKey,
+    ReadsWho,
+    ReadsWhoAndFails,
+    LateStatus(StatusCode),
+    ShutdownStatus(StatusCode),
+}
+
+/// A gate a run of a handler or the reading of a body waits at until it has a permit.
+type Gate = std::sync::Arc<tokio::sync::Semaphore>;
+
+/// What a run does, and the gate it waits at first, if any.
+type Turn = (Does, Option<Gate>);
+
+/// A page's handler for the tests of a page past its lifetime, run by run: each run counts itself
+/// and takes the next step set for it (what it does, and a gate it waits at first), or answers
+/// when none is set. A run with a gate adds a permit to `started` as it starts, so a test knows
+/// the run is under way before it releases it, with no sleep. The page's text names the run that
+/// made it, and each run's signal is kept in `signals`, in order.
+#[derive(Clone)]
+struct Steps {
+    runs: Runs,
+    next: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<Turn>>>,
+    started: Gate,
+    signals: std::sync::Arc<std::sync::Mutex<Vec<crate::Signal>>>,
+}
+
+impl Steps {
+    fn new() -> Self {
+        Steps {
+            runs: Runs::default(),
+            next: Default::default(),
+            started: Gate::new(tokio::sync::Semaphore::new(0)),
+            signals: Default::default(),
+        }
+    }
+
+    /// The next run to start does `does`.
+    fn then(&self, does: Does) {
+        self.next.lock().unwrap().push_back((does, None));
+    }
+
+    /// The next run to start waits at the gate this gives, then does `does`.
+    fn held(&self, does: Does) -> Gate {
+        let gate = Gate::new(tokio::sync::Semaphore::new(0));
+        self.next.lock().unwrap().push_back((does, Some(gate.clone())));
+        gate
+    }
+
+    /// Until a run with a gate has started.
+    async fn started(&self) {
+        self.started.acquire().await.unwrap().forget();
+    }
+
+    /// The signal the last run was given.
+    fn last_signal(&self) -> crate::Signal {
+        self.signals.lock().unwrap().last().cloned().expect("a run")
+    }
+
+    /// `/` (at any query), `/written`, which takes a `POST`, and `/both`, which answers a `POST` with
+    /// the page too: a `Public` page for a second with the windows `windows` adds.
+    fn routes(&self, windows: fn(Public<HtmlResult>) -> Public<HtmlResult>) -> Table {
+        let steps = self.clone();
+        let page = move |req: Req| {
+            steps.runs.ran();
+            let run = steps.runs.count();
+            steps.signals.lock().unwrap().push(req.signal().clone());
+            let (does, gate) = steps.next.lock().unwrap().pop_front().unwrap_or_default();
+            if gate.is_some() {
+                steps.started.add_permits(1);
+            }
+            async move {
+                if let Some(gate) = gate {
+                    gate.acquire().await.unwrap().forget();
+                }
+                let page = match does {
+                    Does::Answers => {
+                        req.test_page_for("Stale", html! { <p>{format!("made by run {run} ")}{"stale ".repeat(400)}</p> })
+                    }
+                    Does::Fails => Err(Error::new("the page's store is down")),
+                    Does::Status(status) => Err(Error::status(status)),
+                    Does::Panics => panic!("the page's store is down"),
+                    Does::Waits => std::future::pending().await,
+                    Does::Redirects => req.redirect(&Root),
+                    Does::DrawsNonce => {
+                        let nonce = req.nonce().len();
+                        req.test_page_for("Stale", html! { <p>{format!("a nonce of {nonce}")}</p> })
+                    }
+                    Does::DrawsKey => {
+                        req.signal().mark_key_drawn();
+                        req.test_page_for("Stale", html! { <p>"a key"</p> })
+                    }
+                    Does::ReadsWho => {
+                        req.signal().mark_personal();
+                        req.test_page_for("Stale", html! { <p>"who asks"</p> })
+                    }
+                    Does::ReadsWhoAndFails => {
+                        req.signal().mark_personal();
+                        Err(Error::status(StatusCode::BAD_GATEWAY))
+                    }
+                    Does::LateStatus(status) => {
+                        advance_in_place(Duration::from_secs(1));
+                        Err(Error::status(status))
+                    }
+                    Does::ShutdownStatus(status) => {
+                        req.signal().shared().expect("an app's signal").finishing.signal().abort(crate::Abort::Shutdown);
+                        Err(Error::status(status))
+                    }
+                };
+                windows(Public::new(Duration::from_secs(1), page))
+            }
+        };
+        Table::new()
+            .route("/", crate::route::get(page.clone()).0)
+            .route("/both", crate::route::get(page.clone()).post(page.clone()).0)
+            .route("/written", crate::route::get(page).0.post(|| async { StatusCode::NO_CONTENT }))
+    }
+}
+
+/// The age a kept answer was given with, if it was one.
+fn age_of(headers: &HeaderMap) -> Option<u64> {
+    headers.get(header::AGE).map(|age| age.to_str().unwrap().parse().unwrap())
+}
+
+/// The run of its handler that made a page, as its text names it.
+fn made_by(body: &[u8]) -> usize {
+    let text = String::from_utf8_lossy(body);
+    let from = text.find("made by run ").unwrap_or_else(|| panic!("a page a run made: {text}")) + "made by run ".len();
+    text[from..].split(' ').next().unwrap().parse().unwrap()
+}
+
+/// Waits until no work shutdown waits for is running (a page past its lifetime being made again
+/// among it), and says how many are: one left waiting on something is still counted, and the
+/// paused clock then runs on to the end of this wait.
+async fn settled(finishing: &crate::task::Finishing) -> usize {
+    let hour = Duration::from_secs(3600);
+    finishing.wait(tokio::time::Instant::now() + hour, hour).await;
+    finishing.running()
+}
+
+/// Moves the paused clock on without yielding, so a task woken meanwhile has not run again.
+fn advance_in_place(by: Duration) {
+    let mut advance = std::pin::pin!(tokio::time::advance(by));
+    let _ = std::future::Future::poll(advance.as_mut(), &mut std::task::Context::from_waker(std::task::Waker::noop()));
+}
+
+/// Past its lifetime, a page whose answer says `stale-if-error` is held for that long: a request
+/// for it runs the handler, and when the handler answers 500, 502, 503 or 504, panics or passes its
+/// deadline, the held page is sent in its place, with its age. Any other answer is the handler's
+/// and ends the page: a `501` (which RFC 5861 does not name), a `404`, a redirect, a page that may
+/// not be kept. Nothing is held after a write to its path or past the window, and a success there
+/// is kept as a miss's would be. The clock is paused, so the page's age is what the test moves it
+/// by.
+#[tokio::test(start_paused = true)]
+async fn a_kept_page_stands_in_for_a_failure_within_stale_if_error() {
+    let steps = Steps::new();
+    let routes = steps.routes(|page| page.stale_if_error(Duration::from_secs(2)));
+    let router = App::new(Routes::from(routes)).deadline(Duration::from_millis(300)).router();
+    let ends = [
+        Does::Status(StatusCode::NOT_IMPLEMENTED),
+        Does::Status(StatusCode::NOT_FOUND),
+        Does::Redirects,
+        Does::DrawsNonce,
+        Does::DrawsKey,
+        Does::ReadsWho,
+    ];
+    let urls = ["/", "/written", "/?late"].map(String::from).into_iter().chain((0..ends.len()).map(|n| format!("/?ends={n}")));
+    let mut made = std::collections::HashMap::new();
+    for at in urls {
+        let (status, headers, body) = fetch(&router, "GET", &at, &[]).await;
+        assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=1, stale-if-error=2");
+        assert!(status == StatusCode::OK && age_of(&headers).is_none(), "{at}: {headers:?}");
+        made.insert(at, body);
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+
+    // Past its lifetime and within the window: each failure the window covers gets the kept page.
+    let failures = [
+        Does::Fails,
+        Does::Status(StatusCode::BAD_GATEWAY),
+        Does::Status(StatusCode::SERVICE_UNAVAILABLE),
+        Does::Status(StatusCode::GATEWAY_TIMEOUT),
+        Does::Panics,
+        Does::Waits,
+    ];
+    for failure in failures {
+        let ran = steps.runs.count();
+        steps.then(failure);
+        let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+        assert_eq!(steps.runs.count(), ran + 1, "{failure:?}: the handler ran");
+        assert_eq!((status, age_of(&headers)), (StatusCode::OK, Some(1)), "{failure:?}: {headers:?}");
+        assert_eq!(body, made["/"], "{failure:?}: the page held");
+    }
+
+    // Any other answer is the handler's, and the page is not held after it.
+    for (n, end) in ends.into_iter().enumerate() {
+        let at = format!("/?ends={n}");
+        steps.then(end);
+        let (status, headers, body) = fetch(&router, "GET", &at, &[]).await;
+        assert!(age_of(&headers).is_none() && body != made[&at], "{end:?}: the handler's {status}: {headers:?}");
+        steps.then(Does::Fails);
+        let (status, headers, _) = fetch(&router, "GET", &at, &[]).await;
+        assert_eq!((status, age_of(&headers)), (StatusCode::INTERNAL_SERVER_ERROR, None), "{end:?}: no longer held");
+    }
+
+    // A write to its path: the page it held may show what was there before.
+    let (status, _, _) = fetch(&router, "POST", "/written", &[("sec-fetch-site", "same-origin")]).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    steps.then(Does::Fails);
+    assert_eq!(fetch(&router, "GET", "/written", &[]).await.0, StatusCode::INTERNAL_SERVER_ERROR, "after a write");
+
+    // Past the window, a failure is the handler's, and an answer is kept as a miss's would be.
+    tokio::time::advance(Duration::from_secs(2)).await;
+    steps.then(Does::Fails);
+    let (status, headers, _) = fetch(&router, "GET", "/?late", &[]).await;
+    assert_eq!((status, age_of(&headers)), (StatusCode::INTERNAL_SERVER_ERROR, None), "past the window");
+    let (_, headers, body) = fetch(&router, "GET", "/?late", &[]).await;
+    assert!(age_of(&headers).is_none() && body != made["/?late"], "{headers:?}");
+    assert_eq!(age_of(&fetch(&router, "GET", "/?late", &[]).await.1), Some(0), "and kept");
+}
+
+/// The kept page given for a handler that panicked or passed its deadline is for that request alone,
+/// whatever a middleware then makes of its caching headers; one given for a failure the handler
+/// answered with keeps what the middleware wrote, as the handler's answer would.
+#[tokio::test(start_paused = true)]
+async fn a_kept_page_given_for_a_panic_is_never_shared_whatever_a_middleware_writes() {
+    struct Shares;
+    impl crate::Middleware for Shares {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            let mut res = next.run(req).await;
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=600"));
+            res.headers_mut().insert("cdn-cache-control", HeaderValue::from_static("max-age=600"));
+            res
+        }
+    }
+    let steps = Steps::new();
+    let routes = steps.routes(|page| page.stale_if_error(Duration::from_secs(60)));
+    let router = App::new(Routes::from(routes)).deadline(Duration::from_millis(300)).middleware(Shares).router();
+    let (_, _, made) = fetch(&router, "GET", "/", &[]).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let (own, cdn) = ("public, max-age=600", Some("max-age=600"));
+    for (failure, says, cdn) in
+        [(Does::Fails, own, cdn), (Does::Panics, "private, no-store", None), (Does::Waits, "private, no-store", None)]
+    {
+        steps.then(failure);
+        let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+        assert!(status == StatusCode::OK && age_of(&headers).is_some() && body == made, "{failure:?}: {headers:?}");
+        let said =
+            (headers[header::CACHE_CONTROL].to_str().unwrap(), headers.get("cdn-cache-control").map(|v| v.to_str().unwrap()));
+        assert_eq!(said, (says, cdn), "{failure:?}");
+    }
+}
+
+/// A failure that drew a key for its request, as its answer's own mark says, or that read who asks
+/// is that request's: the kept page does not take its place, and stays for the next plain failure.
+#[tokio::test(start_paused = true)]
+async fn a_marked_failure_is_not_replaced_by_a_kept_page_within_stale_if_error() {
+    let runs = Runs::default();
+    let counted = runs.clone();
+    let page = move |req: Req| {
+        counted.ran();
+        let run = counted.count();
+        async move {
+            let mut page = req.test_page_for("Stale", html! { <p>{"kept ".repeat(400)}</p> });
+            if run != 1 {
+                let page = page.as_mut().unwrap();
+                *page.status_mut() = StatusCode::BAD_GATEWAY;
+                if run == 2 {
+                    // An explicit response mark, without a draw on this request's signal.
+                    crate::cache::unrepeatable(page);
+                }
+            }
+            Public::new(Duration::from_secs(1), page).stale_if_error(Duration::from_secs(2))
+        }
+    };
+    let router = App::new(Routes::from(Table::new().route("/", crate::route::get(page).0))).router();
+    let (status, _, original) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(0), "stored before expiry");
+    tokio::time::advance(Duration::from_secs(1)).await;
+
+    let (status, headers, _) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((status, age_of(&headers)), (StatusCode::BAD_GATEWAY, None), "the marked failure is its own answer");
+    let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((status, age_of(&headers)), (StatusCode::OK, Some(1)), "a plain failure can still use the copy");
+    assert_eq!(body, original);
+
+    let steps = Steps::new();
+    let router = App::new(Routes::from(steps.routes(|page| page.stale_if_error(Duration::from_secs(2))))).router();
+    fetch(&router, "GET", "/", &[]).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for (does, given) in [
+        (Does::ReadsWhoAndFails, (StatusCode::BAD_GATEWAY, None)),
+        (Does::Status(StatusCode::BAD_GATEWAY), (StatusCode::OK, Some(1))),
+    ] {
+        steps.then(does);
+        let (status, headers, _) = fetch(&router, "GET", "/", &[]).await;
+        assert_eq!((status, age_of(&headers)), given, "{does:?}");
+    }
+}
+
+/// On a route whose kept page is past its lifetime and within `stale-if-error`, a failure that names
+/// `private` or `no-store`, or was one visitor's in another Corten app it relays, gives that visitor
+/// the kept page, which is everyone's, or the error page for the failure, which is theirs alone:
+/// `private`, with no caching header a CDN reads first, though the error page and a middleware both
+/// write one. The kept page stands in for the statuses `stale-if-error` covers, as for any failure
+/// of the app's; the visitor's own is what a `404`, a navigation, or a failure that read who asks or
+/// drew a submit key gets (the app relayed inline does either in this request's run). Never the
+/// failure's text, nor a page made for it that a shared cache may keep.
+#[tokio::test(start_paused = true)]
+async fn a_private_failure_past_a_kept_page_s_lifetime_gives_that_page_or_a_private_one() {
+    #[derive(Clone, Copy)]
+    enum Fails {
+        Saying(&'static str),
+        /// As the route of [`failing_url`]'s it names.
+        Relaying(&'static str),
+    }
+    use Fails::{Relaying, Saying};
+    const KEPT: Option<&str> = None;
+    let covered = StatusCode::BAD_GATEWAY;
+    let other = failing_app();
+    let mut wrong = Vec::new();
+    // What the request gets: the kept page, or its own error page and the `Cache-Control` it has.
+    for (case, fails, status, nav, gets) in [
+        ("private", Saying("private"), covered, false, KEPT),
+        ("private beside public", Saying("public, max-age=60, private"), covered, false, KEPT),
+        ("no-store", Saying("no-store"), covered, false, KEPT),
+        ("one visitor's by a caller", Relaying("/caller?text"), covered, false, Some("private, no-cache")),
+        ("one visitor's by a cookie", Relaying("/cookie?text"), covered, false, KEPT),
+        ("one visitor's by a key", Relaying("/key?text"), covered, false, Some("private, no-cache")),
+        ("private, 404", Saying("private"), StatusCode::NOT_FOUND, false, Some("private, no-cache")),
+        ("no-store, 404", Saying("no-store"), StatusCode::NOT_FOUND, false, Some("private, no-store")),
+        ("one visitor's, 404", Relaying("/caller?text"), StatusCode::NOT_FOUND, false, Some("private, no-cache")),
+        ("private, navigation", Saying("private"), covered, true, Some("private, no-cache")),
+        ("one visitor's, navigation", Relaying("/caller?text"), covered, true, Some("private, no-cache")),
+    ] {
+        let runs = Runs::default();
+        let (counted, other) = (runs.clone(), other.clone());
+        let page = move |req: Req| {
+            counted.ran();
+            let (run, other) = (counted.count(), other.clone());
+            async move {
+                let mut page = req.test_page_for("Stale", html! { <p>{"kept ".repeat(400)}</p> });
+                if run != 1 {
+                    let mut failure = match fails {
+                        Saying(line) => (StatusCode::NOT_FOUND, [(header::CACHE_CONTROL, line)], "for ann").into_response(),
+                        Relaying(from) => {
+                            let asked = Request::get("/").header("x-fails", from).body(Body::empty()).unwrap();
+                            failure_of(&other, &asked).await
+                        }
+                    };
+                    *failure.status_mut() = status;
+                    **page.as_mut().unwrap() = failure;
+                }
+                Public::new(Duration::from_secs(1), page).stale_if_error(Duration::from_secs(2))
+            }
+        };
+        let router = App::new(Routes::from(Table::new().route("/", crate::route::get(page).0)))
+            .policy(crate::security::Policy::new().without_default_cache_control())
+            .error_page(error_page_with, (Some("public, max-age=60"), Some("max-age=7")))
+            .middleware(CdnWrites)
+            .router();
+        let (made, _, original) = fetch(&router, "GET", "/", &[]).await;
+        assert_eq!(made, StatusCode::OK, "{case}");
+        assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(0), "{case}: kept");
+        tokio::time::advance(Duration::from_secs(1)).await;
+
+        let asked: &[(&'static str, &str)] = if nav { &[("corten", "nav")] } else { &[("accept", "text/html")] };
+        let (got, headers, body) = fetch(&router, "GET", "/", asked).await;
+        assert_eq!(runs.count(), 2, "{case}: the handler ran");
+        let text = String::from_utf8_lossy(&body);
+        assert!(!text.contains("for ann"), "{case}: {text}");
+        match gets {
+            None => {
+                let public = headers[header::CACHE_CONTROL] == "public, max-age=1, stale-if-error=2";
+                if (got, age_of(&headers)) != (StatusCode::OK, Some(1)) || body != original || !public {
+                    wrong.push(format!("{case}: not the kept page: {got} {headers:?}"));
+                }
+            }
+            Some(sent) => {
+                if (got, age_of(&headers)) != (status, None) || !text.contains("sorry") {
+                    wrong.push(format!("{case}: not its own error page: {got} {headers:?}"));
+                }
+                wrong.extend(kept_from_cdns(&headers, sent).into_iter().map(|what| format!("{case}: {what}")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// A request whose handler fails within `stale-if-error` is not given the kept page once another
+/// request ended it while the first one's handler ran: one whose handler answered `404`, or made a
+/// page that may not be kept (it drew the request's nonce), or a write to the page's path. The first
+/// gets its own failure, also while an earlier answer from the page, not sent yet, has it in memory.
+#[tokio::test(start_paused = true)]
+async fn a_kept_page_another_request_ended_is_not_given_for_a_failure() {
+    let steps = Steps::new();
+    let router = App::new(Routes::from(steps.routes(|page| page.stale_if_error(Duration::from_secs(2))))).router();
+    let ends = [("/", Some(Does::Status(StatusCode::NOT_FOUND))), ("/?n", Some(Does::DrawsNonce)), ("/written", None)];
+    let mut unsent = Vec::new();
+    for (at, _) in ends {
+        fetch(&router, "GET", at, &[]).await;
+        let res = router.clone().oneshot(Request::get(at).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(age_of(res.headers()), Some(0), "{at}");
+        unsent.push(res);
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for (at, end) in ends {
+        let gate = steps.held(Does::Fails);
+        let failing = tokio::spawn({
+            let router = router.clone();
+            async move { fetch(&router, "GET", at, &[]).await }
+        });
+        steps.started().await;
+        if let Some(end) = end {
+            steps.then(end);
+            let (_, headers, _) = fetch(&router, "GET", at, &[]).await;
+            assert!(age_of(&headers).is_none(), "{end:?}: the handler's answer: {headers:?}");
+        } else {
+            let (status, _, _) = fetch(&router, "POST", at, &[("sec-fetch-site", "same-origin")]).await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+        }
+        gate.add_permits(1);
+        let (status, headers, _) = failing.await.unwrap();
+        assert_eq!((status, age_of(&headers)), (StatusCode::INTERNAL_SERVER_ERROR, None), "{end:?}: {headers:?}");
+    }
+}
+
+/// A handler that fails after the `stale-if-error` window ended while it ran is the request's
+/// answer: the page held for it is given only within the window.
+#[tokio::test(start_paused = true)]
+async fn a_failure_that_ends_past_stale_if_error_is_the_handler_s() {
+    let steps = Steps::new();
+    let router = App::new(Routes::from(steps.routes(|page| page.stale_if_error(Duration::from_secs(2))))).router();
+    fetch(&router, "GET", "/", &[]).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let gate = steps.held(Does::Fails);
+    let failing = tokio::spawn({
+        let router = router.clone();
+        async move { fetch(&router, "GET", "/", &[]).await }
+    });
+    steps.started().await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    gate.add_permits(1);
+    let (status, headers, _) = failing.await.unwrap();
+    assert_eq!((status, age_of(&headers)), (StatusCode::INTERNAL_SERVER_ERROR, None), "{headers:?}");
+}
+
+/// With `s-maxage` neither window is the app's, since RFC 9111 forbids a shared cache to give the
+/// answer stale then: past its shared lifetime a request waits for its handler, whose failure is
+/// its own.
+#[tokio::test(start_paused = true)]
+async fn s_maxage_leaves_a_kept_page_no_stale_window() {
+    let steps = Steps::new();
+    let both = |page: Public<HtmlResult>| {
+        page.shared(Duration::from_secs(1)).stale_while_revalidate(Duration::from_secs(2)).stale_if_error(Duration::from_secs(2))
+    };
+    let router = App::new(Routes::from(steps.routes(both))).router();
+    let (_, headers, _) = fetch(&router, "GET", "/", &[]).await;
+    let cache = headers[header::CACHE_CONTROL].to_str().unwrap();
+    assert!(["s-maxage=1", "stale-while-revalidate=2", "stale-if-error=2"].iter().all(|said| cache.contains(said)), "{cache}");
+    assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(0), "kept for its lifetime");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert!(status == StatusCode::OK && age_of(&headers).is_none(), "made by its handler: {headers:?}");
+    assert_eq!(made_by(&body), 2);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    steps.then(Does::Fails);
+    let (status, headers, _) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((status, age_of(&headers)), (StatusCode::INTERNAL_SERVER_ERROR, None), "its failure is its own");
+}
+
+/// Past its lifetime, a page whose answer says `stale-while-revalidate` is given at once for that
+/// long, and the request that finds it has its handler make it again apart from its answer, one
+/// such request at a time: the page made then takes the old one's place. A write while it is made
+/// again keeps it from being kept, a failure leaves the old page given and a request a second later
+/// has it made again, and past the window a request waits for its handler. Gates and the count of
+/// work shutdown waits for order each step, with the clock paused.
+#[tokio::test(start_paused = true)]
+async fn a_kept_page_is_given_at_once_within_stale_while_revalidate_and_made_again_once() {
+    let steps = Steps::new();
+    let app = App::new(Routes::from(steps.routes(|page| page.stale_while_revalidate(Duration::from_secs(2)))));
+    let finishing = app.finishing();
+    let router = app.router();
+    let mut made = std::collections::HashMap::new();
+    for at in ["/", "/written", "/?late"] {
+        let (_, headers, body) = fetch(&router, "GET", at, &[]).await;
+        assert_eq!(headers[header::CACHE_CONTROL], "public, max-age=1, stale-while-revalidate=2");
+        made.insert(at, body);
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+
+    // Given at once while its handler waits at the gate; asked for again meanwhile, it is not
+    // made a second time.
+    let gate = steps.held(Does::Answers);
+    for asked in 0..4 {
+        let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+        assert_eq!((status, age_of(&headers)), (StatusCode::OK, Some(1)), "{asked}: {headers:?}");
+        assert_eq!(body, made["/"]);
+        if asked == 0 {
+            steps.started().await;
+        }
+    }
+    assert_eq!((steps.runs.count(), finishing.running()), (4, 1), "made again once, on one task");
+    gate.add_permits(1);
+    assert_eq!(settled(&finishing).await, 0);
+    // The page it made takes the old one's place.
+    let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((age_of(&headers), made_by(&body), steps.runs.count()), (Some(0), 4, 4), "{headers:?}");
+
+    // A write while it is made again: what it made is not kept.
+    let gate = steps.held(Does::Answers);
+    assert_eq!(age_of(&fetch(&router, "GET", "/written", &[]).await.1), Some(1));
+    steps.started().await;
+    let (status, _, _) = fetch(&router, "POST", "/written", &[("sec-fetch-site", "same-origin")]).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    gate.add_permits(1);
+    assert_eq!(settled(&finishing).await, 0);
+    let (_, headers, body) = fetch(&router, "GET", "/written", &[]).await;
+    assert_eq!((age_of(&headers), made_by(&body)), (None, 6), "made by its handler: {headers:?}");
+    assert_eq!(age_of(&fetch(&router, "GET", "/written", &[]).await.1), Some(0), "and that one kept");
+
+    // Made again and failing: the old page is still given, and a request a second later has it made
+    // again.
+    for (age, ran) in [(1, 7), (2, 8)] {
+        steps.then(Does::Fails);
+        for _ in 0..2 {
+            let (status, headers, body) = fetch(&router, "GET", "/?late", &[]).await;
+            assert_eq!((status, age_of(&headers)), (StatusCode::OK, Some(age)), "{headers:?}");
+            assert_eq!(body, made["/?late"]);
+            assert_eq!(settled(&finishing).await, 0);
+            assert_eq!(steps.runs.count(), ran);
+        }
+        a_second_on().await;
+    }
+
+    // Past the window a request waits for its handler.
+    let (status, headers, body) = fetch(&router, "GET", "/?late", &[]).await;
+    assert_eq!((status, age_of(&headers), made_by(&body), steps.runs.count()), (StatusCode::OK, None, 9, 9), "{headers:?}");
+}
+
+/// Moves the paused clock a second on, and lets what waited for that run: the pause after a page
+/// could not be made again.
+async fn a_second_on() {
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for _ in 0..4 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// A page that could not be made again is not tried again for a second, however many requests are
+/// given it meanwhile, so a handler that keeps failing is not run by each of them. The run itself is
+/// over: its signal aborted, and nothing left that shutdown waits for. The second holds up neither a
+/// write, nor a request the window ended for, nor shutdown, which ends it.
+#[tokio::test(start_paused = true)]
+async fn a_page_that_could_not_be_made_again_is_not_tried_again_for_a_second() {
+    let steps = Steps::new();
+    let app = App::new(Routes::from(steps.routes(|page| page.stale_while_revalidate(Duration::from_secs(4)))));
+    let finishing = app.finishing();
+    let router = app.router();
+    for at in ["/", "/written", "/?window", "/?shutdown"] {
+        fetch(&router, "GET", at, &[]).await;
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let fails = |at: &'static str, age: u64, ran: usize| {
+        let (steps, router, finishing) = (&steps, &router, &finishing);
+        async move {
+            steps.then(Does::Fails);
+            assert_eq!(age_of(&fetch(router, "GET", at, &[]).await.1), Some(age), "{at}");
+            assert_eq!((settled(finishing).await, steps.runs.count()), (0, ran), "{at}: made again, and failed");
+            assert_eq!(steps.last_signal().reason(), Some(crate::Abort::Responded), "{at}: what it started stops");
+        }
+    };
+
+    fails("/", 1, 5).await;
+    for _ in 0..3 {
+        tokio::time::advance(Duration::from_millis(300)).await;
+        assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(1));
+        assert_eq!((settled(&finishing).await, steps.runs.count()), (0, 5), "not within a second of the failure");
+    }
+    a_second_on().await;
+    assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(2));
+    assert_eq!((settled(&finishing).await, steps.runs.count()), (0, 6), "but after it");
+    let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((age_of(&headers), made_by(&body)), (Some(0), 6), "{headers:?}");
+
+    // A write within the second: the next request has its handler's answer, and that is kept.
+    fails("/written", 2, 7).await;
+    let (status, _, _) = fetch(&router, "POST", "/written", &[("sec-fetch-site", "same-origin")]).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    for age in [None, Some(0)] {
+        let (_, headers, body) = fetch(&router, "GET", "/written", &[]).await;
+        assert_eq!((age_of(&headers), made_by(&body)), (age, 8), "{headers:?}");
+    }
+
+    // The window ends within the second: a request waits for its handler, as past any window.
+    tokio::time::advance(Duration::from_millis(1600)).await;
+    fails("/?window", 4, 9).await;
+    tokio::time::advance(Duration::from_millis(600)).await;
+    let (_, headers, body) = fetch(&router, "GET", "/?window", &[]).await;
+    assert_eq!((age_of(&headers), made_by(&body)), (None, 10), "{headers:?}");
+
+    // Shutdown within the second: the task that waits it out ends at once.
+    a_second_on().await;
+    fetch(&router, "GET", "/?shutdown", &[]).await;
+    a_second_on().await;
+    fails("/?shutdown", 1, 12).await;
+    let tasks = tokio::runtime::Handle::current().metrics();
+    assert_eq!(tasks.num_alive_tasks(), 1, "the second runs");
+    let began = tokio::time::Instant::now();
+    finishing.signal().abort(crate::Abort::Shutdown);
+    tokio::task::yield_now().await;
+    assert_eq!((tasks.num_alive_tasks(), began.elapsed()), (0, Duration::ZERO), "and ends at shutdown");
+}
+
+/// A page that takes as long to make as its lifetime, or longer, is kept for the window past it: it
+/// is given with the age it had when it was asked for, and made again by one run at a time, whether
+/// the first run is the slow one or a later one is. One whose windows are none (or not the app's,
+/// with `s-maxage`), or are over too by the time it is made, is not kept.
+#[tokio::test(start_paused = true)]
+async fn a_page_slower_to_make_than_its_lifetime_is_kept_for_its_stale_window() {
+    let minute = Duration::from_secs(60);
+    let slow = Duration::from_millis(1500);
+    // The request's own answer, its handler taking `slow`.
+    async fn slowly(steps: &Steps, router: &Router, slow: Duration) -> (Option<u64>, usize) {
+        let gate = steps.held(Does::Answers);
+        let asked = tokio::spawn({
+            let router = router.clone();
+            async move { fetch(&router, "GET", "/", &[]).await }
+        });
+        steps.started().await;
+        tokio::time::advance(slow).await;
+        gate.add_permits(1);
+        let (_, headers, body) = asked.await.unwrap();
+        (age_of(&headers), made_by(&body))
+    }
+    for first_is_slow in [true, false] {
+        let steps = Steps::new();
+        let app = App::new(Routes::from(steps.routes(|page| page.stale_while_revalidate(Duration::from_secs(60)))));
+        let finishing = app.finishing();
+        let router = app.router();
+        if first_is_slow {
+            assert_eq!(slowly(&steps, &router, slow).await, (None, 1), "its handler's");
+        } else {
+            fetch(&router, "GET", "/", &[]).await;
+            tokio::time::advance(slow).await;
+        }
+        // Given past its lifetime, and made again slowly, by one run.
+        let gate = steps.held(Does::Answers);
+        for asked in 0..3 {
+            let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+            assert_eq!((age_of(&headers), made_by(&body)), (Some(1), 1), "{first_is_slow} {asked}: {headers:?}");
+            if asked == 0 {
+                steps.started().await;
+            }
+        }
+        assert_eq!((steps.runs.count(), finishing.running()), (2, 1), "{first_is_slow}: one run");
+        tokio::time::advance(slow).await;
+        gate.add_permits(1);
+        assert_eq!(settled(&finishing).await, 0);
+        // What that run made took the old page's place, past its own lifetime already: it is given,
+        // and made again by one run.
+        let gate = steps.held(Does::Answers);
+        for asked in 0..3 {
+            let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+            assert_eq!((age_of(&headers), made_by(&body)), (Some(1), 2), "{first_is_slow} {asked}: {headers:?}");
+            if asked == 0 {
+                steps.started().await;
+            }
+        }
+        assert_eq!((steps.runs.count(), finishing.running()), (3, 1), "{first_is_slow}: one run");
+        gate.add_permits(1);
+        assert_eq!(settled(&finishing).await, 0);
+        let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+        assert_eq!((age_of(&headers), made_by(&body)), (Some(0), 3), "{first_is_slow}: {headers:?}");
+    }
+
+    // Held for a failure alone: kept for that.
+    let steps = Steps::new();
+    let router = App::new(Routes::from(steps.routes(|page| page.stale_if_error(Duration::from_secs(60))))).router();
+    assert_eq!(slowly(&steps, &router, slow).await, (None, 1));
+    steps.then(Does::Fails);
+    let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((status, age_of(&headers), made_by(&body)), (StatusCode::OK, Some(1), 1), "{headers:?}");
+
+    // Never given if it were kept.
+    let shared = |page: Public<HtmlResult>| page.shared(Duration::from_secs(1)).stale_while_revalidate(Duration::from_secs(60));
+    let window = |page: Public<HtmlResult>| page.stale_while_revalidate(Duration::from_secs(60));
+    type Windows = fn(Public<HtmlResult>) -> Public<HtmlResult>;
+    let cases: [(Windows, Duration); 3] = [(|page| page, slow), (shared, slow), (window, minute + Duration::from_secs(1))];
+    for (n, (windows, slow)) in cases.into_iter().enumerate() {
+        let steps = Steps::new();
+        let router = App::new(Routes::from(steps.routes(windows))).deadline(minute * 2).router();
+        assert_eq!(slowly(&steps, &router, slow).await, (None, 1), "case {n}");
+        let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+        assert_eq!((age_of(&headers), made_by(&body)), (None, 2), "case {n}: {headers:?}");
+    }
+}
+
+/// A page made again is not kept once the copy it was made for has gone: a page another request
+/// made and kept meanwhile, after the copy was turned out for room, is not replaced by it.
+#[tokio::test(start_paused = true)]
+async fn a_page_made_again_does_not_replace_one_kept_after_its_copy_went() {
+    let steps = Steps::new();
+    let app = App::new(Routes::from(steps.routes(|page| page.stale_while_revalidate(Duration::from_secs(60)))));
+    let app = app.kept_answers(128 * 1024);
+    let finishing = app.finishing();
+    let router = app.router();
+    fetch(&router, "GET", "/", &[]).await;
+    assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(0), "kept");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let gate = steps.held(Does::Answers);
+    assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(1));
+    steps.started().await;
+    // Other pages fill the store until the copy past its lifetime is turned out for room; then a
+    // request for its URL has the page made and kept.
+    let mut n = 0;
+    let kept = loop {
+        assert!(n < 64, "the copy past its lifetime goes when room is needed");
+        for _ in 0..2 {
+            fetch(&router, "GET", &format!("/?n={n}"), &[]).await;
+        }
+        n += 1;
+        let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+        if age_of(&headers).is_none() {
+            break made_by(&body);
+        }
+    };
+    // In a full store a URL is kept when it was asked for before.
+    let kept = match fetch(&router, "GET", "/", &[]).await {
+        (_, headers, _) if age_of(&headers) == Some(0) => kept,
+        (_, _, body) => made_by(&body),
+    };
+    assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(0), "kept");
+    gate.add_permits(1);
+    assert_eq!(settled(&finishing).await, 0);
+    let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((age_of(&headers), made_by(&body)), (Some(0), kept), "the page kept after the copy went stays");
+}
+
+/// A page made again is made in the locale the app's middleware chose for the request that found
+/// it (`Req::set_locale`, from its URL), not the one its `Accept-Language` asks for.
+#[tokio::test(start_paused = true)]
+async fn a_page_made_again_keeps_the_locale_a_middleware_chose() {
+    use crate::i18n::Messages as _;
+    crate::i18n::messages! { struct StaleMsg { "en" => "src/i18n/en.json", "fr" => "src/i18n/fr.json" } }
+    struct French;
+
+    impl crate::Middleware for French {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            use crate::extract::FromRequestParts;
+            let (mut parts, body) = req.into_parts();
+            let chosen = Req::from_request_parts(&mut parts, &()).await.unwrap();
+            chosen.set_locale(crate::i18n::Locale::of(StaleMsg::for_locale("fr")));
+            next.run(Request::from_parts(parts, body)).await
+        }
+    }
+
+    let runs = Runs::default();
+    let counted = runs.clone();
+    let page = move |req: Req| {
+        counted.ran();
+        async move {
+            let t: StaleMsg = req.t();
+            let listings = t.item_listings().to_string();
+            let page = req.test_page_for("Words", html! { <p>{listings}</p> });
+            Public::new(Duration::from_secs(1), page).stale_while_revalidate(Duration::from_secs(2))
+        }
+    };
+    let app =
+        App::new(Routes::from(Table::new().route("/", crate::route::get(page).0))).messages::<StaleMsg>().middleware(French);
+    let finishing = app.finishing();
+    let router = app.router();
+    let english = [("accept-language", "en")];
+    let (_, headers, body) = fetch(&router, "GET", "/", &english).await;
+    assert!(String::from_utf8_lossy(&body).contains("Annonces") && age_of(&headers).is_none(), "{headers:?}");
+    assert_eq!(age_of(&fetch(&router, "GET", "/", &english).await.1), Some(0), "kept");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(age_of(&fetch(&router, "GET", "/", &english).await.1), Some(1), "given past its lifetime");
+    assert_eq!((settled(&finishing).await, runs.count()), (0, 2), "and made again");
+    let (_, headers, body) = fetch(&router, "GET", "/", &english).await;
+    assert_eq!(age_of(&headers), Some(0), "{headers:?}");
+    assert!(String::from_utf8_lossy(&body).contains("Annonces"), "in the locale the middleware chose");
+}
+
+/// A page made again for a visitor whose locale a middleware read from `Accept-Language` and then
+/// set (`Req::set_locale`) is kept for that language alone, as the page the request itself would
+/// have made is: a visitor who asks for another is not given it.
+#[tokio::test(start_paused = true)]
+async fn a_page_made_again_is_kept_for_the_language_a_middleware_read() {
+    crate::i18n::messages! { struct AskedMsg { "en" => "src/i18n/en.json", "fr" => "src/i18n/fr.json" } }
+    struct Negotiates;
+
+    impl crate::Middleware for Negotiates {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            use crate::extract::FromRequestParts;
+            let (mut parts, body) = req.into_parts();
+            let asked = Req::from_request_parts(&mut parts, &()).await.unwrap();
+            let t: AskedMsg = asked.t();
+            asked.set_locale(crate::i18n::Locale::of(t));
+            next.run(Request::from_parts(parts, body)).await
+        }
+    }
+
+    let runs = Runs::default();
+    let counted = runs.clone();
+    let page = move |req: Req| {
+        counted.ran();
+        async move {
+            let t: AskedMsg = req.t();
+            let words = format!("{} ", t.item_listings()).repeat(200);
+            Public::new(Duration::from_secs(1), words).stale_while_revalidate(Duration::from_secs(60))
+        }
+    };
+    let app =
+        App::new(Routes::from(Table::new().route("/", crate::route::get(page).0))).messages::<AskedMsg>().middleware(Negotiates);
+    let finishing = app.finishing();
+    let router = app.router();
+    let (french, english) = ([("accept-language", "fr")], [("accept-language", "en")]);
+    let said = |body: &[u8]| String::from_utf8_lossy(body).split(' ').next().unwrap().to_owned();
+    let (_, headers, body) = fetch(&router, "GET", "/", &french).await;
+    assert_eq!((age_of(&headers), said(&body)), (None, "Annonces".to_owned()), "{headers:?}");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    assert_eq!(age_of(&fetch(&router, "GET", "/", &french).await.1), Some(1), "given past its lifetime");
+    assert_eq!((settled(&finishing).await, runs.count()), (0, 2), "and made again");
+    let (_, headers, body) = fetch(&router, "GET", "/", &english).await;
+    assert_eq!((age_of(&headers), runs.count()), (None, 3), "made for a visitor who asks for English: {headers:?}");
+    assert_ne!(said(&body), "Annonces");
+    let (_, headers, body) = fetch(&router, "GET", "/", &french).await;
+    assert_eq!((age_of(&headers), said(&body)), (Some(0), "Annonces".to_owned()), "and kept in French: {headers:?}");
+    assert!(headers[header::VARY].to_str().unwrap().to_ascii_lowercase().contains("accept-language"), "{headers:?}");
+}
+
+/// A page or a body made after a middleware chose a locale (`Req::set_locale`, here from the country a
+/// proxy names) is kept for the visitors it chooses that locale for: each locale has a copy of its
+/// own, which stands beside the others, is given to a `HEAD`, and is made again in its own locale.
+#[tokio::test(start_paused = true)]
+async fn a_locale_a_middleware_chose_has_a_kept_copy_of_its_own() {
+    use crate::i18n::Messages as _;
+    crate::i18n::messages! { struct CountryMsg { "en" => "src/i18n/en.json", "fr" => "src/i18n/fr.json" } }
+    struct ByCountry;
+
+    impl crate::Middleware for ByCountry {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            use crate::extract::FromRequestParts;
+            let (mut parts, body) = req.into_parts();
+            // A visitor of no country is negotiated with, as in an app with no such middleware.
+            let tag = parts.headers.get("x-country").map(|country| if country == "FR" { "fr" } else { "en" });
+            if let Some(tag) = tag {
+                let chosen = Req::from_request_parts(&mut parts, &()).await.unwrap();
+                chosen.set_locale(crate::i18n::Locale::of(CountryMsg::for_locale(tag)));
+            }
+            let mut res = next.run(Request::from_parts(parts, body)).await;
+            res.headers_mut().append(header::VARY, HeaderValue::from_static("x-country"));
+            res
+        }
+    }
+
+    let runs = Runs::default();
+    let (page, text) = (runs.clone(), runs.clone());
+    let page = move |req: Req| {
+        page.ran();
+        async move {
+            let listings = req.t::<CountryMsg>().item_listings().to_string();
+            let page = req.test_page_for("Words", html! { <p>{listings}</p> });
+            Public::new(Duration::from_secs(10), page).stale_while_revalidate(Duration::from_secs(60))
+        }
+    };
+    let text = move |req: Req| {
+        text.ran();
+        async move {
+            let words = format!("{} ", req.t::<CountryMsg>().item_listings()).repeat(200);
+            Public::new(Duration::from_secs(10), words).stale_while_revalidate(Duration::from_secs(60))
+        }
+    };
+    let routes = Table::new().route("/", crate::route::get(page).0).route("/text", crate::route::get(text).0);
+    let app = App::new(Routes::from(routes)).messages::<CountryMsg>().middleware(ByCountry);
+    let finishing = app.finishing();
+    let router = app.router();
+    let french = |body: &[u8]| String::from_utf8_lossy(body).contains("Annonces");
+    // Asked with one `Accept-Language`, so only the country tells the three apart.
+    let from = |country: &'static str| [("accept-language", "en"), ("x-country", country)];
+    let nowhere = [("accept-language", "en")];
+    for path in ["/", "/text"] {
+        let before = runs.count();
+        for age in [None, Some(0)] {
+            for (sent, expected) in [(&from("FR")[..], true), (&from("GB")[..], false), (&nowhere[..], false)] {
+                let (status, headers, body) = fetch(&router, "GET", path, sent).await;
+                assert_eq!((status, age_of(&headers), french(&body)), (StatusCode::OK, age, expected), "{path} {sent:?}");
+            }
+        }
+        assert_eq!(runs.count() - before, 3, "{path}: one run for each");
+        for (country, tag) in [("FR", "fr"), ("GB", "en")] {
+            let (_, head, _) = fetch(&router, "HEAD", path, &from(country)).await;
+            // A page says its language; a text answer says none.
+            let said = head.get(header::CONTENT_LANGUAGE).map(|tag| tag.to_str().unwrap());
+            assert_eq!((age_of(&head), said), (Some(0), (path == "/").then_some(tag)), "{path} {country}: a HEAD");
+        }
+        // Past its lifetime each is given to its own visitors, and made again for them.
+        tokio::time::advance(Duration::from_secs(10)).await;
+        for age in [Some(10), Some(0)] {
+            for (country, expected) in [("FR", true), ("GB", false)] {
+                let (_, headers, body) = fetch(&router, "GET", path, &from(country)).await;
+                assert_eq!((age_of(&headers), french(&body)), (age, expected), "{path} {country}");
+            }
+            assert_eq!(settled(&finishing).await, 0);
+        }
+    }
+}
+
+/// A page made again draws a nonce of its own: the request given the old page meanwhile, whose
+/// middleware still has it when the run draws one, says none in its policy.
+#[tokio::test(start_paused = true)]
+async fn a_page_made_again_draws_no_nonce_for_the_request_that_found_it() {
+    struct Lingers;
+
+    impl crate::Middleware for Lingers {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            let res = next.run(req).await;
+            for _ in 0..8 {
+                tokio::task::yield_now().await;
+            }
+            res
+        }
+    }
+
+    let steps = Steps::new();
+    let routes = steps.routes(|page| page.stale_while_revalidate(Duration::from_secs(60)));
+    let app = App::new(Routes::from(routes)).middleware(Lingers);
+    let finishing = app.finishing();
+    let router = app.router();
+    fetch(&router, "GET", "/", &[]).await;
+    let (_, fresh, _) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!(age_of(&fresh), Some(0), "kept");
+    let policy = &fresh[header::CONTENT_SECURITY_POLICY];
+    assert!(!policy.to_str().unwrap().contains("'nonce-"), "{policy:?}");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    steps.then(Does::DrawsNonce);
+    let (_, headers, _) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((steps.runs.count(), finishing.running()), (2, 0), "made again while the middleware had the page");
+    assert_eq!((age_of(&headers), &headers[header::CONTENT_SECURITY_POLICY]), (Some(1), policy), "{headers:?}");
+}
+
+/// A middleware's own `Cache-Control` after `next` (`private, no-store`) is for what leaves the
+/// app: the app's store stands where the handler does, inside the middleware, and keeps the
+/// handler's windows, so a page past its lifetime is still given within them.
+#[tokio::test(start_paused = true)]
+async fn a_middleware_s_no_store_leaves_a_kept_page_s_windows_as_the_handler_set_them() {
+    struct Unshared;
+
+    impl crate::Middleware for Unshared {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            let mut res = next.run(req).await;
+            res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("private, no-store"));
+            res
+        }
+    }
+
+    let steps = Steps::new();
+    let windows =
+        |page: Public<HtmlResult>| page.stale_while_revalidate(Duration::from_secs(2)).stale_if_error(Duration::from_secs(4));
+    let app = App::new(Routes::from(steps.routes(windows))).middleware(Unshared);
+    let finishing = app.finishing();
+    let router = app.router();
+    let (_, headers, made) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((age_of(&headers), &body), (Some(1), &made), "given past its lifetime: {headers:?}");
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
+    assert_eq!(settled(&finishing).await, 0);
+    let (_, headers, made) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((age_of(&headers), made_by(&made)), (Some(0), 2), "made again and kept");
+    tokio::time::advance(Duration::from_secs(3)).await;
+    steps.then(Does::Fails);
+    let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((status, age_of(&headers), body), (StatusCode::OK, Some(3), made), "held for a failure: {headers:?}");
+}
+
+/// A page made again whose copy goes from the store meanwhile (turned out for room as other pages
+/// are kept) stops at once, its signal aborted, though its handler is still at its gate and its
+/// window has a day to run: what it makes could not be kept, so a store of a bound never holds
+/// more pages being made again than copies, however many turns of new pages go through it.
+#[tokio::test(start_paused = true)]
+async fn a_page_made_again_stops_once_its_copy_goes_for_room() {
+    let steps = Steps::new();
+    let app = App::new(Routes::from(steps.routes(|page| page.stale_while_revalidate(Duration::from_secs(86_400)))));
+    let app = app.kept_answers(128 * 1024);
+    let finishing = app.finishing();
+    let router = app.router();
+    for turn in 0..3 {
+        // In a full store, a URL is kept the second time it is asked for.
+        let urls: Vec<String> = (0..8).map(|n| format!("/?turn={turn}&n={n}")).collect();
+        for at in &urls {
+            fetch(&router, "GET", at, &[]).await;
+            fetch(&router, "GET", at, &[]).await;
+            assert_eq!(age_of(&fetch(&router, "GET", at, &[]).await.1), Some(0), "{at}: kept");
+        }
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let mut made_again = Vec::new();
+        for at in &urls {
+            let gate = steps.held(Does::Answers);
+            assert_eq!(age_of(&fetch(&router, "GET", at, &[]).await.1), Some(1), "{at}: given past its lifetime");
+            steps.started().await;
+            made_again.push((gate, steps.last_signal()));
+        }
+        tokio::task::yield_now().await;
+        assert_eq!(finishing.running(), 8, "turn {turn}: each made again, still at its gate");
+        assert!(made_again.iter().all(|(_, signal)| signal.reason().is_none()), "turn {turn}: none stopped yet");
+        // Other pages are kept until every copy has been turned out for room; with the gates
+        // never opened and a day of window left, only the copies going can end the refreshes.
+        let mut n = 0;
+        while finishing.running() > 0 {
+            assert!(n < 1024, "turn {turn}: {} still made again after {n} other pages", finishing.running());
+            let at = format!("/?turn={turn}&other={n}");
+            fetch(&router, "GET", &at, &[]).await;
+            fetch(&router, "GET", &at, &[]).await;
+            tokio::task::yield_now().await;
+            n += 1;
+        }
+        assert_eq!(settled(&finishing).await, 0, "turn {turn}: each stopped as its copy went");
+        for (_, signal) in &made_again {
+            assert_eq!(signal.reason(), Some(crate::Abort::Responded), "turn {turn}");
+        }
+    }
+}
+
+/// A page made again whose handler answers a `404` in the poll that runs past its deadline, or in
+/// which shutdown begins, does not take the old page out: past its time or once shutdown has begun
+/// a refresh changes nothing kept, as it would keep nothing it made. The old page is still given.
+#[tokio::test(start_paused = true)]
+async fn a_page_made_again_that_ends_past_its_deadline_or_at_shutdown_leaves_the_old_page() {
+    for (at, does) in
+        [("/?deadline", Does::LateStatus(StatusCode::NOT_FOUND)), ("/?shutdown", Does::ShutdownStatus(StatusCode::NOT_FOUND))]
+    {
+        let steps = Steps::new();
+        let routes = steps.routes(|page| page.stale_while_revalidate(Duration::from_secs(60)));
+        let app = App::new(Routes::from(routes)).deadline(Duration::from_millis(500));
+        let finishing = app.finishing();
+        let router = app.router();
+        let (_, _, made) = fetch(&router, "GET", at, &[]).await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        steps.then(does);
+        assert_eq!(age_of(&fetch(&router, "GET", at, &[]).await.1), Some(1), "{at}: given past its lifetime");
+        assert_eq!((settled(&finishing).await, steps.runs.count()), (0, 2), "{at}: made again, and answered 404");
+        let (status, headers, body) = fetch(&router, "GET", at, &[]).await;
+        assert_eq!((status, &body), (StatusCode::OK, &made), "{at}: the old page stands: {headers:?}");
+        assert!(age_of(&headers).is_some_and(|age| age >= 1), "{at}: given from the store: {headers:?}");
+    }
+}
+
+/// How a page's body is read, for the tests of a page made again: whole at once, once its gate has
+/// a permit (which may never come), not at all, with an error (of an answer that also sets a
+/// cookie), or with a panic, its handler's signal kept in the slot first; or its handler panics
+/// before it answers, or its answer sets a cookie.
+#[derive(Clone)]
+enum ReadAs {
+    Whole,
+    Gated(Gate),
+    Fails,
+    SetsCookieAndFails,
+    Panics(Slot),
+    HandlerPanics,
+    SetsCookie,
+}
+
+/// Where a run of [`read_as_routes`]' handler whose body panics keeps its signal.
+type Slot = std::sync::Arc<std::sync::Mutex<Option<crate::Signal>>>;
+
+/// A page of an exact size whose body is read as its `ReadAs` says: an answer type of the app's own
+/// that says it is a page, as a `Public` route may answer. It sets a caching header a CDN
+/// reads before `Cache-Control`, which `Public::header` may not set but an answer type of the app's
+/// may.
+struct ReadAsPage {
+    text: bytes::Bytes,
+    read: ReadAs,
+}
+
+impl crate::response::IntoResponse for ReadAsPage {
+    fn into_response(self) -> crate::response::Response {
+        let wait: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>> = match self.read.clone() {
+            ReadAs::Gated(gate) => Some(Box::pin(async move { gate.acquire().await.unwrap().forget() })),
+            _ => None,
+        };
+        let length = self.text.len() as u64;
+        let cookie = matches!(self.read, ReadAs::SetsCookie | ReadAs::SetsCookieAndFails);
+        let fails = matches!(self.read, ReadAs::Fails | ReadAs::SetsCookieAndFails);
+        let panics = matches!(self.read, ReadAs::Panics(_));
+        let body = ReadAsBody { text: Some(self.text), length, wait, fails, panics };
+        let mut res = crate::response::Response::new(Body::new(body));
+        res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+        res.headers_mut().insert("cdn-cache-control", HeaderValue::from_static("public, max-age=60"));
+        if cookie {
+            res.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_static("seen=1"));
+        }
+        res
+    }
+}
+
+impl crate::Answer for ReadAsPage {
+    const FORMAT: crate::answer::Format = crate::answer::Format::Html;
+    const PAGE: bool = true;
+    type Inputs = crate::answer::AnyInputs;
+    type Rows = crate::answer::NotAFeed;
+    type Kind = crate::AnyAnswer;
+}
+
+impl crate::answer::Shareable for ReadAsPage {
+    type ForAll = Self;
+}
+
+impl crate::answer::ForEveryone for ReadAsPage {
+    type Named = Self;
+
+    fn for_all(self) -> Self {
+        self
+    }
+}
+
+/// [`ReadAsPage`]'s body: its length known before it is read.
+struct ReadAsBody {
+    text: Option<bytes::Bytes>,
+    length: u64,
+    wait: Option<std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>>,
+    fails: bool,
+    panics: bool,
+}
+
+impl http_body::Body for ReadAsBody {
+    type Data = bytes::Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<bytes::Bytes>, std::io::Error>>> {
+        if let Some(wait) = &mut self.wait {
+            std::task::ready!(wait.as_mut().poll(cx));
+            self.wait = None;
+        }
+        if self.fails {
+            return std::task::Poll::Ready(Some(Err(std::io::Error::other("the page's store went away"))));
+        }
+        if self.panics {
+            panic!("the page's body panicked as it was read");
+        }
+        std::task::Poll::Ready(self.text.take().map(|text| Ok(http_body::Frame::data(text))))
+    }
+
+    fn size_hint(&self) -> http_body::SizeHint {
+        http_body::SizeHint::with_exact(self.length)
+    }
+}
+
+/// `/` (at any query): a [`ReadAsPage`] page for a second with the windows `windows` adds, whose
+/// body is read as the next of `reads` says (whole once none is left), and whose handler counts
+/// its runs; its text names the run that made it.
+fn read_as_routes(
+    runs: &Runs,
+    reads: &std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<ReadAs>>>,
+    windows: fn(Public<ReadAsPage>) -> Public<ReadAsPage>,
+) -> Table {
+    let (runs, reads) = (runs.clone(), reads.clone());
+    let page = move |req: Req| {
+        runs.ran();
+        let run = runs.count();
+        let read = reads.lock().unwrap().pop_front().unwrap_or(ReadAs::Whole);
+        if let ReadAs::Panics(slot) = &read {
+            *slot.lock().unwrap() = Some(req.signal().clone());
+        }
+        async move {
+            if let ReadAs::HandlerPanics = read {
+                panic!("the page's handler panicked");
+            }
+            let text = format!("<!DOCTYPE html><html><head><title>Exact</title></head><body><main><p>made by run {run} </p></main></body></html>");
+            windows(Public::new(Duration::from_secs(1), ReadAsPage { text: text.into(), read }))
+        }
+    };
+    Table::new().route("/", crate::route::get(page).0)
+}
+
+/// A page made again whose body cannot be read failed, as a handler that answered 500 did: within
+/// `stale-while-revalidate` the old page is still given, and a request a second later has it made again;
+/// within `stale-if-error` the request is given the old page in its place.
+#[tokio::test(start_paused = true)]
+async fn a_body_that_cannot_be_read_past_a_page_s_lifetime_is_a_failure() {
+    let (runs, reads) = (Runs::default(), std::sync::Arc::default());
+    let windows =
+        |page: Public<ReadAsPage>| page.stale_while_revalidate(Duration::from_secs(2)).stale_if_error(Duration::from_secs(4));
+    let app = App::new(Routes::from(read_as_routes(&runs, &reads, windows)));
+    let finishing = app.finishing();
+    let router = app.router();
+    for at in ["/?revalidate", "/?if-error"] {
+        fetch(&router, "GET", at, &[]).await;
+        assert_eq!(age_of(&fetch(&router, "GET", at, &[]).await.1), Some(0), "{at}: kept");
+    }
+    let fails = || reads.lock().unwrap().push_back(ReadAs::Fails);
+
+    // Within `stale-while-revalidate`.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    fails();
+    let (status, headers, body) = fetch(&router, "GET", "/?revalidate", &[]).await;
+    assert_eq!((status, age_of(&headers), made_by(&body)), (StatusCode::OK, Some(1), 1), "{headers:?}");
+    assert_eq!((settled(&finishing).await, runs.count()), (0, 3), "made again, and its body failed");
+    a_second_on().await;
+    let (status, headers, body) = fetch(&router, "GET", "/?revalidate", &[]).await;
+    assert_eq!((status, age_of(&headers), made_by(&body)), (StatusCode::OK, Some(2), 1), "the old page stands: {headers:?}");
+    assert_eq!((settled(&finishing).await, runs.count()), (0, 4), "and is made again");
+    let (_, headers, body) = fetch(&router, "GET", "/?revalidate", &[]).await;
+    assert_eq!((age_of(&headers), made_by(&body)), (Some(0), 4), "{headers:?}");
+
+    // Within `stale-if-error`.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    fails();
+    let (status, headers, body) = fetch(&router, "GET", "/?if-error", &[]).await;
+    assert_eq!((status, age_of(&headers), made_by(&body)), (StatusCode::OK, Some(3), 2), "the old page: {headers:?}");
+    let (status, headers, body) = fetch(&router, "GET", "/?if-error", &[]).await;
+    assert_eq!((status, age_of(&headers), made_by(&body)), (StatusCode::OK, None, 6), "the handler's: {headers:?}");
+    assert_eq!(age_of(&fetch(&router, "GET", "/?if-error", &[]).await.1), Some(0), "kept");
+}
+
+/// Within `stale-if-error` the kept page stands in for a failure that comes while the handler's
+/// answer's body is read, as for one that comes before: the request's deadline passing as it
+/// waits for the body, or a panic as the body is read. Past the window each is the request's own.
+#[tokio::test(start_paused = true)]
+async fn a_kept_page_stands_in_for_a_failure_while_the_answer_s_body_is_read() {
+    let (runs, reads) = (Runs::default(), std::sync::Arc::default());
+    let windows = |page: Public<ReadAsPage>| page.stale_if_error(Duration::from_secs(2));
+    let app = App::new(Routes::from(read_as_routes(&runs, &reads, windows))).deadline(Duration::from_millis(500));
+    let router = app.router();
+    for at in ["/?deadline", "/?panic", "/?late"] {
+        fetch(&router, "GET", at, &[]).await;
+    }
+    let never = Gate::new(tokio::sync::Semaphore::new(0));
+    let read = |read: ReadAs| reads.lock().unwrap().push_back(read);
+    tokio::time::advance(Duration::from_secs(1)).await;
+    for (at, read_as, made) in [("/?deadline", ReadAs::Gated(never.clone()), 1), ("/?panic", ReadAs::Panics(Slot::default()), 2)]
+    {
+        read(read_as);
+        let (status, headers, body) = fetch(&router, "GET", at, &[]).await;
+        assert_eq!((status, age_of(&headers), made_by(&body)), (StatusCode::OK, Some(1), made), "{at}: {headers:?}");
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store", "{at}");
+    }
+
+    // Past the window.
+    tokio::time::advance(Duration::from_secs(2)).await;
+    read(ReadAs::Gated(never.clone()));
+    let (status, headers, _) = fetch(&router, "GET", "/?late", &[]).await;
+    assert_eq!((status, age_of(&headers)), (StatusCode::SERVICE_UNAVAILABLE, None), "its deadline: {headers:?}");
+    read(ReadAs::Panics(Slot::default()));
+    let (status, headers, _) = fetch(&router, "GET", "/?late", &[]).await;
+    assert_eq!((status, age_of(&headers)), (StatusCode::INTERNAL_SERVER_ERROR, None), "its panic: {headers:?}");
+}
+
+/// The kept page given for a handler that panicked or passed its deadline goes through the app's
+/// middleware as any answer does, and out for its request alone: `private, no-store`, with none of
+/// the caching headers a CDN reads first. A middleware that itself panics or passes the deadline,
+/// with the kept page in its hands, has not finished with it: the failure is sent, not the page.
+#[tokio::test(start_paused = true)]
+async fn a_kept_page_given_for_a_panic_or_a_passed_deadline_is_not_shared() {
+    struct Stamps;
+
+    impl crate::Middleware for Stamps {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            let breaks = req.headers().get("x-breaks").cloned();
+            let mut res = next.run(req).await;
+            match breaks.as_ref().map(|breaks| breaks.as_bytes()) {
+                Some(b"panics") => panic!("the middleware broke"),
+                Some(_) => std::future::pending().await,
+                None => {}
+            }
+            res.headers_mut().insert("x-stamped", HeaderValue::from_static("1"));
+            res
+        }
+    }
+
+    let never = Gate::new(tokio::sync::Semaphore::new(0));
+    for middleware in [true, false] {
+        let (runs, reads) = (Runs::default(), std::sync::Arc::default());
+        let windows = |page: Public<ReadAsPage>| page.stale_if_error(Duration::from_secs(2));
+        let app = App::new(Routes::from(read_as_routes(&runs, &reads, windows))).deadline(Duration::from_millis(300));
+        let router = if middleware { app.middleware(Stamps).router() } else { app.router() };
+        fetch(&router, "GET", "/", &[]).await;
+        let (_, headers, made) = fetch(&router, "GET", "/", &[]).await;
+        assert_eq!(age_of(&headers), Some(0), "kept");
+        assert!(headers.contains_key("cdn-cache-control"), "with a CDN's own caching header: {headers:?}");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let unshared = "private, no-store";
+        for (read, said) in [
+            (ReadAs::Fails, "public, max-age=1, stale-if-error=2"),
+            (ReadAs::HandlerPanics, unshared),
+            (ReadAs::Gated(never.clone()), unshared),
+        ] {
+            reads.lock().unwrap().push_back(read);
+            let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+            assert_eq!((status, age_of(&headers), &body), (StatusCode::OK, Some(1), &made), "{middleware} {said}: {headers:?}");
+            assert_eq!(headers[header::CACHE_CONTROL], said, "{middleware}: {headers:?}");
+            assert_eq!(headers.contains_key("cdn-cache-control"), said != unshared, "{middleware}: {headers:?}");
+            assert_eq!(headers.contains_key("x-stamped"), middleware, "through the middleware: {headers:?}");
+        }
+        if !middleware {
+            continue;
+        }
+        let breaks = [("panics", StatusCode::INTERNAL_SERVER_ERROR), ("waits", StatusCode::SERVICE_UNAVAILABLE)];
+        for (breaks, failure) in breaks {
+            reads.lock().unwrap().push_back(ReadAs::Fails);
+            let (status, headers, body) = fetch(&router, "GET", "/", &[("x-breaks", breaks)]).await;
+            assert_eq!((status, age_of(&headers)), (failure, None), "the middleware {breaks}: {headers:?}");
+            assert!(!String::from_utf8_lossy(&body).contains("made by run"), "the middleware {breaks}");
+        }
+    }
+}
+
+/// The time a request may take counts from its first wait, a middleware's before the handler too:
+/// when it is up while the handler waits, the kept page stands in for the handler then, not a full
+/// deadline after the handler began to wait, which would be past the end of the request.
+#[tokio::test(start_paused = true)]
+async fn a_kept_page_stands_in_for_a_passed_deadline_that_began_in_a_middleware() {
+    struct WaitsFirst(Duration);
+
+    impl crate::Middleware for WaitsFirst {
+        async fn call(&self, req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            tokio::time::sleep(self.0).await;
+            next.run(req).await
+        }
+    }
+
+    let deadline = Duration::from_millis(300);
+    for waits in [1, 100, 299].map(Duration::from_millis) {
+        let steps = Steps::new();
+        let app = App::new(Routes::from(steps.routes(|page| page.stale_if_error(Duration::from_secs(2)))));
+        let router = app.deadline(deadline).middleware(WaitsFirst(waits)).router();
+        let (_, _, made) = fetch(&router, "GET", "/", &[]).await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        steps.then(Does::Waits);
+        let began = tokio::time::Instant::now();
+        let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+        assert_eq!((status, age_of(&headers), &body), (StatusCode::OK, Some(1), &made), "{waits:?}: {headers:?}");
+        assert_eq!(headers[header::CACHE_CONTROL], "private, no-store", "{waits:?}");
+        assert_eq!(began.elapsed(), deadline, "{waits:?}");
+        assert_eq!(steps.last_signal().reason(), Some(crate::Abort::Deadline), "{waits:?}");
+        assert_eq!(steps.runs.count(), 2, "{waits:?}");
+        // With no page to give in its place, a passed deadline is what it is for any request.
+        tokio::time::advance(Duration::from_secs(2)).await;
+        steps.then(Does::Waits);
+        let began = tokio::time::Instant::now();
+        let (status, headers, _) = fetch(&router, "GET", "/", &[]).await;
+        assert_eq!((status, age_of(&headers)), (StatusCode::SERVICE_UNAVAILABLE, None), "{waits:?}: {headers:?}");
+        assert_eq!(began.elapsed(), deadline, "{waits:?}");
+    }
+}
+
+/// The deadline of a write whose page is filled late (a runtime's, in an app with layout reads) is
+/// kept apart from every other request's, and gives the kept page too, where a middleware made a
+/// `GET` of the write and the route answers both with the page.
+#[tokio::test(start_paused = true)]
+async fn a_kept_page_stands_in_for_a_passed_deadline_of_a_write_made_a_get() {
+    struct Count;
+
+    impl crate::LayoutRead for Count {
+        type Value = u32;
+
+        fn start(&self, _: &http::request::Parts) -> Option<impl std::future::Future<Output = u32> + Send + 'static> {
+            Some(std::future::ready(3))
+        }
+
+        fn view(count: &u32) -> impl Render + '_ {
+            html! { <span>{*count}</span> }
+        }
+    }
+
+    struct MadeAGet;
+
+    impl crate::Middleware for MadeAGet {
+        async fn call(&self, mut req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            *req.method_mut() = http::Method::GET;
+            req.headers_mut().remove("corten");
+            next.run(req).await
+        }
+    }
+
+    let deadline = Duration::from_millis(300);
+    let steps = Steps::new();
+    let app = App::new(Routes::from(steps.routes(|page| page.stale_if_error(Duration::from_secs(2)))));
+    let router = app.deadline(deadline).layout_read(Count).middleware(MadeAGet).router();
+    let (_, _, made) = fetch(&router, "GET", "/both", &[]).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    steps.then(Does::Waits);
+    let began = tokio::time::Instant::now();
+    let (status, headers, body) = fetch(&router, "POST", "/both", &[("corten", "action")]).await;
+    assert_eq!((status, age_of(&headers), &body), (StatusCode::OK, Some(1), &made), "{headers:?}");
+    assert_eq!((began.elapsed(), steps.runs.count()), (deadline, 2));
+}
+
+/// The poll a passed deadline makes for a kept page is the late write's own: where its middleware then
+/// uses up the task's budget and the write waits for another turn, a request that runs on the thread
+/// meanwhile still waits for its handler, and is not given its old page as if its time were up.
+#[tokio::test(start_paused = true)]
+async fn a_late_write_that_waits_again_after_its_deadline_cuts_no_other_request_short() {
+    struct NoRead;
+
+    impl crate::LayoutRead for NoRead {
+        type Value = u32;
+
+        fn start(&self, _: &http::request::Parts) -> Option<impl std::future::Future<Output = u32> + Send + 'static> {
+            Some(std::future::ready(3))
+        }
+
+        fn view(count: &u32) -> impl Render + '_ {
+            html! { <span>{*count}</span> }
+        }
+    }
+
+    /// Makes a `GET` of a `POST`, says when it has the answer, and then takes more turns than one
+    /// poll of a task may.
+    struct BusyAfter(Gate);
+
+    impl crate::Middleware for BusyAfter {
+        async fn call(&self, mut req: Request, next: impl crate::middleware::Next) -> crate::response::Response {
+            let write = req.method() == http::Method::POST;
+            *req.method_mut() = http::Method::GET;
+            req.headers_mut().remove("corten");
+            let res = next.run(req).await;
+            if write {
+                self.0.add_permits(1);
+                let ready = tokio::sync::Semaphore::new(1);
+                for _ in 0..300 {
+                    drop(ready.acquire().await.unwrap());
+                }
+            }
+            res
+        }
+    }
+
+    let answered = Gate::new(tokio::sync::Semaphore::new(0));
+    let steps = Steps::new();
+    let app = App::new(Routes::from(steps.routes(|page| page.stale_if_error(Duration::from_secs(2)))));
+    let app = app.deadline(Duration::from_millis(300)).layout_read(NoRead);
+    let router = app.middleware(BusyAfter(answered.clone())).router();
+    let (_, _, both) = fetch(&router, "GET", "/both", &[]).await;
+    fetch(&router, "GET", "/", &[]).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    steps.then(Does::Waits);
+    let write = {
+        let router = router.clone();
+        tokio::spawn(async move { fetch(&router, "POST", "/both", &[("corten", "action")]).await })
+    };
+    answered.acquire().await.unwrap().forget();
+    assert!(!write.is_finished(), "the write waits for another turn");
+    let gate = steps.held(Does::Answers);
+    let ((status, headers, body), ()) = tokio::join!(fetch(&router, "GET", "/", &[]), async {
+        steps.started().await;
+        gate.add_permits(1);
+    });
+    assert_eq!((status, age_of(&headers), made_by(&body)), (StatusCode::OK, None, 4), "{headers:?}");
+    assert_eq!(steps.last_signal().reason(), Some(crate::Abort::Responded), "its handler was not ended");
+    let (status, headers, body) = write.await.unwrap();
+    assert_eq!((status, age_of(&headers), &body), (StatusCode::OK, Some(1), &both), "{headers:?}");
+}
+
+/// The body a failure is stood in for as it is read is one the store reads to keep it. An answer
+/// it would not keep (here one that sets a cookie) is passed on unread, as a miss's
+/// is: the old page goes, and a failure as a later stage reads that body (the tag's, for a request
+/// that names one) is the answer's own. A body read to be kept that fails is stood in for.
+#[tokio::test(start_paused = true)]
+async fn only_a_body_read_to_be_kept_is_stood_in_for_when_it_cannot_be_read() {
+    let (runs, reads) = (Runs::default(), std::sync::Arc::default());
+    let windows = |page: Public<ReadAsPage>| page.stale_if_error(Duration::from_secs(10));
+    let app = App::new(Routes::from(read_as_routes(&runs, &reads, windows))).deadline(Duration::from_secs(5));
+    let router = app.router();
+    let tagged = [("if-none-match", "W/\"0\"")];
+    fetch(&router, "GET", "/", &[]).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    reads.lock().unwrap().push_back(ReadAs::Fails);
+    let (status, headers, body) = fetch(&router, "GET", "/", &tagged).await;
+    assert_eq!((status, age_of(&headers), made_by(&body)), (StatusCode::OK, Some(1), 1), "read to be kept: {headers:?}");
+    reads.lock().unwrap().push_back(ReadAs::SetsCookieAndFails);
+    let (status, headers, body) = fetch(&router, "GET", "/", &tagged).await;
+    assert_eq!((status, age_of(&headers), body.len()), (StatusCode::OK, None, 0), "the answer's own: {headers:?}");
+    assert_eq!(runs.count(), 3);
+    let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((age_of(&headers), made_by(&body)), (None, 4), "the old page went: {headers:?}");
+}
+
+/// A page made again whose body panics as it is read failed, as one whose handler panics did:
+/// the signal its handler was given aborts, so work the handler started on it ends, and the old
+/// page is still given, and made again by a request a second later.
+#[tokio::test(start_paused = true)]
+async fn a_page_made_again_whose_body_panics_aborts_its_signal_and_leaves_the_page() {
+    let (runs, reads) = (Runs::default(), std::sync::Arc::default());
+    let windows = |page: Public<ReadAsPage>| page.stale_while_revalidate(Duration::from_secs(2));
+    let app = App::new(Routes::from(read_as_routes(&runs, &reads, windows)));
+    let finishing = app.finishing();
+    let router = app.router();
+    fetch(&router, "GET", "/", &[]).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let slot = Slot::default();
+    reads.lock().unwrap().push_back(ReadAs::Panics(slot.clone()));
+    let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((status, age_of(&headers), made_by(&body)), (StatusCode::OK, Some(1), 1), "{headers:?}");
+    assert_eq!((settled(&finishing).await, runs.count()), (0, 2), "made again, and its body panicked");
+    let signal = slot.lock().unwrap().clone().expect("the run's signal");
+    assert_eq!(signal.reason(), Some(crate::Abort::Responded), "its signal aborted");
+    a_second_on().await;
+    let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((age_of(&headers), made_by(&body)), (Some(2), 1), "the old page stands: {headers:?}");
+    assert_eq!((settled(&finishing).await, runs.count()), (0, 3), "and is made again");
+    let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((age_of(&headers), made_by(&body)), (Some(0), 3), "{headers:?}");
+}
+
+/// A page made again stops, its whole work with it, at its deadline, at the end of the window or at
+/// shutdown, however long its body takes to read: shutdown is not kept waiting for it, the old page
+/// is not replaced, and a request a second later may have the page made again. Once shutdown has
+/// begun none is started.
+#[tokio::test(start_paused = true)]
+async fn a_page_made_again_ends_at_its_deadline_its_window_s_end_or_shutdown() {
+    let (runs, reads) = (Runs::default(), std::sync::Arc::default());
+    let windows = |page: Public<ReadAsPage>| page.stale_while_revalidate(Duration::from_secs(2));
+    let app = App::new(Routes::from(read_as_routes(&runs, &reads, windows))).deadline(Duration::from_millis(500));
+    let finishing = app.finishing();
+    let router = app.router();
+    for at in ["/?deadline", "/?shutdown", "/?after"] {
+        fetch(&router, "GET", at, &[]).await;
+    }
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let never = Gate::new(tokio::sync::Semaphore::new(0));
+
+    // Its deadline: the body it waits for never comes.
+    reads.lock().unwrap().push_back(ReadAs::Gated(never.clone()));
+    assert_eq!(age_of(&fetch(&router, "GET", "/?deadline", &[]).await.1), Some(1));
+    assert_eq!(finishing.running(), 1, "made again on a task of its own");
+    assert_eq!((settled(&finishing).await, runs.count()), (0, 4), "ended at its deadline");
+    a_second_on().await;
+    let (_, headers, body) = fetch(&router, "GET", "/?deadline", &[]).await;
+    assert_eq!((age_of(&headers), made_by(&body)), (Some(2), 1), "the old page stands: {headers:?}");
+    assert_eq!((settled(&finishing).await, runs.count()), (0, 5), "and is made again");
+    let (_, headers, body) = fetch(&router, "GET", "/?deadline", &[]).await;
+    assert_eq!((age_of(&headers), made_by(&body)), (Some(0), 5), "{headers:?}");
+
+    // Shutdown: the body never comes either.
+    reads.lock().unwrap().push_back(ReadAs::Gated(never.clone()));
+    assert_eq!(age_of(&fetch(&router, "GET", "/?shutdown", &[]).await.1), Some(2));
+    tokio::task::yield_now().await;
+    assert_eq!((runs.count(), finishing.running()), (6, 1), "its body awaited");
+    finishing.signal().abort(crate::Abort::Shutdown);
+    assert_eq!(settled(&finishing).await, 0, "ended at shutdown");
+
+    // Once shutdown has begun, the page is given and not made again.
+    for _ in 0..2 {
+        let (_, headers, body) = fetch(&router, "GET", "/?after", &[]).await;
+        assert_eq!((age_of(&headers), made_by(&body)), (Some(2), 3), "{headers:?}");
+        assert_eq!((settled(&finishing).await, runs.count()), (0, 6), "not made again");
+    }
+
+    // The window's end, before a deadline that is later: a second after it was asked for.
+    let app = App::new(Routes::from(read_as_routes(&runs, &reads, windows))).deadline(Duration::from_secs(600));
+    let finishing = app.finishing();
+    let router = app.router();
+    fetch(&router, "GET", "/", &[]).await;
+    tokio::time::advance(Duration::from_secs(2)).await;
+    reads.lock().unwrap().push_back(ReadAs::Gated(never.clone()));
+    assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(2));
+    let began = tokio::time::Instant::now();
+    assert_eq!((settled(&finishing).await, runs.count()), (0, 8), "ended with its window");
+    assert_eq!(began.elapsed().as_secs(), 1);
+}
+
+/// A whole-body route that keeps answering from the store has not stopped benefiting from it,
+/// even if the handler fails more times in a row than an unkept route would tolerate.
+#[tokio::test(start_paused = true)]
+async fn repeated_stale_fallbacks_keep_a_whole_body_route_asking_the_store() {
+    for waits in [false, true] {
+        let runs = Runs::default();
+        let ran = runs.clone();
+        let text = move || {
+            ran.ran();
+            let first = ran.count() == 1;
+            async move {
+                let result = if first {
+                    Ok("held ".repeat(400))
+                } else {
+                    if waits {
+                        std::future::pending::<()>().await;
+                    }
+                    Err(Error::status(StatusCode::BAD_GATEWAY))
+                };
+                Public::new(Duration::from_secs(1), result).stale_if_error(Duration::from_secs(60))
+            }
+        };
+        let router = App::new(Routes::from(Table::new().route("/", crate::route::get(text).0)))
+            .deadline(Duration::from_millis(5))
+            .router();
+        let (status, _, kept) = fetch(&router, "GET", "/", &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(0), "warm hit");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        crate::kept::Unkept::leaves_next(2);
+        for n in 1..=68 {
+            let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+            assert_eq!(status, StatusCode::OK, "failure {n}, deadline={waits}");
+            assert_eq!(age_of(&headers), Some(1), "failure {n}, deadline={waits}");
+            assert_eq!(body, kept, "failure {n}, deadline={waits}");
+        }
+        assert_eq!(runs.count(), 69, "each fallback still tries the handler");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stale_page_is_sent_even_if_cloning_its_refresh_handler_panics() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    struct PanicsOnClone(Arc<AtomicBool>);
+    impl Clone for PanicsOnClone {
+        fn clone(&self) -> Self {
+            assert!(!self.0.swap(false, Ordering::SeqCst), "clone the refresh handler");
+            Self(self.0.clone())
+        }
+    }
+    impl PanicsOnClone {
+        fn observed(&self) {
+            assert!(!self.0.load(Ordering::SeqCst), "the capture was cloned before the handler");
+        }
+    }
+
+    let armed = Arc::new(AtomicBool::new(false));
+    let can_panic = PanicsOnClone(armed.clone());
+    let page = move |req: Req| {
+        can_panic.observed();
+        async move {
+            Public::new(Duration::from_secs(1), req.test_page_for("Kept", html! { <p>"kept"</p> }))
+                .stale_while_revalidate(Duration::from_secs(60))
+        }
+    };
+    let router = App::new(Routes::from(Table::new().route("/", crate::route::get(page).0))).router();
+    let (status, _, original) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(0));
+    tokio::time::advance(Duration::from_secs(1)).await;
+
+    armed.store(true, Ordering::SeqCst);
+    let (status, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(age_of(&headers), Some(1));
+    assert_eq!(body, original);
+    tokio::task::yield_now().await;
+    assert!(!armed.load(Ordering::SeqCst), "the refresh actually tried to clone the handler");
+}
+
+/// A `HEAD` past the kept page's lifetime is given its head within `stale-while-revalidate`, and has
+/// nothing made again; within `stale-if-error` alone it is its handler's, a failure too.
+#[tokio::test(start_paused = true)]
+async fn a_head_past_a_kept_page_s_lifetime_has_nothing_made_again() {
+    let steps = Steps::new();
+    let windows =
+        |page: Public<HtmlResult>| page.stale_while_revalidate(Duration::from_secs(1)).stale_if_error(Duration::from_secs(2));
+    let app = App::new(Routes::from(steps.routes(windows)));
+    let finishing = app.finishing();
+    let router = app.router();
+    fetch(&router, "GET", "/", &[]).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let (status, headers, body) = fetch(&router, "HEAD", "/", &[]).await;
+    assert_eq!((status, age_of(&headers), body.len()), (StatusCode::OK, Some(1), 0), "{headers:?}");
+    assert_eq!((finishing.running(), steps.runs.count()), (0, 1), "nothing made again");
+    tokio::time::advance(Duration::from_secs(1)).await;
+    steps.then(Does::Fails);
+    let (status, headers, _) = fetch(&router, "HEAD", "/", &[]).await;
+    assert_eq!((status, age_of(&headers)), (StatusCode::INTERNAL_SERVER_ERROR, None), "{headers:?}");
+    steps.then(Does::Fails);
+    let (status, headers, _) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((status, age_of(&headers)), (StatusCode::OK, Some(2)), "and the page stays for a GET: {headers:?}");
+}
+
+/// What a page made again reads of who asks, or a key it draws, is not kept, and the page it was
+/// made for is no longer given: the next request waits for its handler. So does a redirect or a
+/// refusal; only a failure leaves the page.
+#[tokio::test(start_paused = true)]
+async fn a_page_made_again_that_may_not_be_kept_ends_the_old_one() {
+    let ends = [Does::ReadsWho, Does::DrawsKey, Does::DrawsNonce, Does::Redirects, Does::Status(StatusCode::NOT_FOUND)];
+    for end in ends {
+        let steps = Steps::new();
+        let app = App::new(Routes::from(steps.routes(|page| page.stale_while_revalidate(Duration::from_secs(60)))));
+        let finishing = app.finishing();
+        let router = app.router();
+        fetch(&router, "GET", "/", &[]).await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        steps.then(end);
+        assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(1), "{end:?}");
+        assert_eq!((settled(&finishing).await, steps.runs.count()), (0, 2), "{end:?}");
+        let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+        assert_eq!((age_of(&headers), made_by(&body)), (None, 3), "{end:?}: {headers:?}");
+    }
+}
+
+/// A page made again whose answer sets a cookie is not kept, and nobody is given the cookie: the page
+/// it was made for ends, and the next request waits for its handler.
+#[tokio::test(start_paused = true)]
+async fn a_page_made_again_that_sets_a_cookie_ends_the_old_one_and_is_given_to_nobody() {
+    let (runs, reads) = (Runs::default(), std::sync::Arc::default());
+    let windows = |page: Public<ReadAsPage>| page.stale_while_revalidate(Duration::from_secs(60));
+    let app = App::new(Routes::from(read_as_routes(&runs, &reads, windows)));
+    let finishing = app.finishing();
+    let router = app.router();
+    fetch(&router, "GET", "/", &[]).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    reads.lock().unwrap().push_back(ReadAs::SetsCookie);
+    assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(1));
+    assert_eq!((settled(&finishing).await, runs.count()), (0, 2));
+    for (age, run) in [(None, 3), (Some(0), 3)] {
+        let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+        assert_eq!((age_of(&headers), made_by(&body)), (age, run), "{headers:?}");
+        assert!(!headers.contains_key(header::SET_COOKIE), "{headers:?}");
+    }
+}
+
+/// A change the app names (`KeptAnswers::changed`) ends a page past its lifetime as it does a fresh
+/// one: it is neither given while it would be made again nor for a failure, and what a run begun
+/// before the change made is not kept.
+#[tokio::test(start_paused = true)]
+async fn a_named_change_ends_a_page_past_its_lifetime() {
+    let steps = Steps::new();
+    let mut change = None;
+    let page = steps.clone();
+    let app = App::with_kept_invalidation(|kept| {
+        change = Some(kept);
+        let both = |page: Public<HtmlResult>| {
+            page.stale_while_revalidate(Duration::from_secs(5)).stale_if_error(Duration::from_secs(60))
+        };
+        App::new(Routes::from(page.routes(both)))
+    });
+    let (change, finishing) = (change.expect("the handle"), app.finishing());
+    let router = app.router();
+    fetch(&router, "GET", "/", &[]).await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let gate = steps.held(Does::Answers);
+    assert_eq!(age_of(&fetch(&router, "GET", "/", &[]).await.1), Some(1));
+    steps.started().await;
+    change.changed(&Root);
+    gate.add_permits(1);
+    assert_eq!(settled(&finishing).await, 0);
+    let (_, headers, body) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((age_of(&headers), made_by(&body)), (None, 3), "made by its handler: {headers:?}");
+    tokio::time::advance(Duration::from_secs(7)).await;
+    change.changed(&Root);
+    steps.then(Does::Fails);
+    let (status, headers, _) = fetch(&router, "GET", "/", &[]).await;
+    assert_eq!((status, age_of(&headers)), (StatusCode::INTERNAL_SERVER_ERROR, None), "{headers:?}");
+}
+
+/// The gate and the runs of [`timeless_figure`].
+static TIMELESS: (tokio::sync::Semaphore, std::sync::atomic::AtomicUsize) =
+    (tokio::sync::Semaphore::const_new(1), std::sync::atomic::AtomicUsize::new(0));
+
+#[crate::routes]
+mod timeless_url {
+    #[route("/figure", get = timeless_figure, without(deadline, error_pages))]
+    pub struct Figure;
+}
+
+async fn timeless_figure() -> Public<String> {
+    TIMELESS.0.acquire().await.unwrap().forget();
+    let run = 1 + TIMELESS.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    Public::new(Duration::from_secs(20), format!("made by run {run} {}", "figure ".repeat(400)))
+        .stale_while_revalidate(Duration::from_secs(60))
+        .stale_if_error(Duration::from_secs(3600))
+}
+
+/// A route that says `without(deadline)` has none past its answer's lifetime either: made again, or
+/// waited for with the kept answer behind it, its handler takes the time it takes.
+#[tokio::test(start_paused = true)]
+async fn a_route_without_a_deadline_has_none_past_its_answer_s_lifetime() {
+    let app = App::new(timeless_url::router()).deadline(Duration::from_millis(300));
+    let finishing = app.finishing();
+    let router = app.router();
+    fetch(&router, "GET", "/figure", &[]).await;
+    assert_eq!(age_of(&fetch(&router, "GET", "/figure", &[]).await.1), Some(0), "kept");
+    tokio::time::advance(Duration::from_secs(20)).await;
+    assert_eq!(age_of(&fetch(&router, "GET", "/figure", &[]).await.1), Some(20));
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(finishing.running(), 1, "past the app's deadline");
+    TIMELESS.0.add_permits(1);
+    assert_eq!(settled(&finishing).await, 0);
+    let (_, headers, body) = fetch(&router, "GET", "/figure", &[]).await;
+    assert_eq!((age_of(&headers), made_by(&body)), (Some(10), 2), "{headers:?}");
+
+    tokio::time::advance(Duration::from_secs(100)).await;
+    let waited = tokio::spawn({
+        let router = router.clone();
+        async move { fetch(&router, "GET", "/figure", &[]).await }
+    });
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(!waited.is_finished(), "past the app's deadline");
+    TIMELESS.0.add_permits(1);
+    let (_, headers, body) = waited.await.unwrap();
+    assert_eq!((age_of(&headers), made_by(&body)), (None, 3), "the handler's: {headers:?}");
 }
 
 /// A page is kept for the `Host` it was asked with, and for the `Accept-Language` when its
@@ -9911,6 +12329,61 @@ fn what_a_route_call_costs() {
     });
 }
 
+/// What an ordinary `Json<T>` route costs a request: `JSON_ROUTE_REQUESTS` (200) `GET`s in
+/// process, one at a time, of a type with one field or, with `JSON_ROUTE_NESTED` set, one that
+/// holds three others. Counted like [`what_a_route_call_costs`].
+#[cfg(feature = "json")]
+#[test]
+#[ignore]
+fn what_a_json_route_call_costs() {
+    #[derive(crate::json::ToJson)]
+    struct CostJson {
+        id: &'static str,
+    }
+    #[derive(crate::json::ToJson)]
+    struct Price {
+        cents: u32,
+    }
+    #[derive(crate::json::ToJson)]
+    struct Seller {
+        name: &'static str,
+        asks: Vec<Price>,
+    }
+    #[derive(crate::json::ToJson)]
+    struct Nested {
+        item: CostJson,
+        best: Option<Price>,
+        seller: Seller,
+    }
+    let nested = || async {
+        let seller = Seller { name: "ada", asks: vec![Price { cents: 5 }] };
+        crate::Json(Nested { item: CostJson { id: "7" }, best: Some(Price { cents: 5 }), seller })
+    };
+
+    let requests: usize = std::env::var("JSON_ROUTE_REQUESTS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
+    let (path, body) = match std::env::var_os("JSON_ROUTE_NESTED") {
+        Some(_) => ("/nested", r#"{"item":{"id":"7"},"best":{"cents":5},"seller":{"name":"ada","asks":[{"cents":5}]}}"#),
+        None => ("/", r#"{"id":"7"}"#),
+    };
+    let table = Table::new().route("/", get(|| async { crate::Json(CostJson { id: "7" }) })).route("/nested", get(nested));
+    let router = App::new(Routes::from(table)).kept_answers(0).router();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        for index in 0..requests {
+            let response = router
+                .clone()
+                .oneshot(Request::get(path).header(header::ACCEPT, "application/json").body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            if index == 0 {
+                eprintln!("JSON_BODY_BOX_SIZE={}", response.body().boxed_size());
+            }
+            assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), body);
+        }
+    });
+}
+
 /// What a request costs on Corten's own connection after a step that gives a value
 /// (`serve_wrapped_with`, whose every request carries a `ConnectionInfo`): `WRAPPED_REQUESTS` (200)
 /// `GET`s of a route that answers text, one at a time on one kept-alive connection, its client in
@@ -9998,8 +12471,8 @@ async fn tag_canonicalizes_a_drained_whole_body() {
     assert!(body.held().unwrap().is_empty());
     assert_ne!(body.boxed_size(), 0);
 
-    let tagged = crate::cache::tag(Response::new(body), &[], None, crate::stage::Words::NONE).await;
-    let empty = crate::cache::tag(Response::new(Body::empty()), &[], None, crate::stage::Words::NONE).await;
+    let tagged = crate::cache::tag(Response::new(body), &[], None, crate::stage::Words::NONE, false).await;
+    let empty = crate::cache::tag(Response::new(Body::empty()), &[], None, crate::stage::Words::NONE, false).await;
     assert_eq!(tagged.headers()[header::ETAG], empty.headers()[header::ETAG]);
     assert_eq!(tagged.body().boxed_size(), 0);
 }
@@ -10010,13 +12483,13 @@ async fn tag_an_empty_body() {
 
     let fresh = || Response::new(Body::empty());
     assert!(fresh().body().held().unwrap().is_empty());
-    let tagged = crate::cache::tag(fresh(), &[], None, crate::stage::Words::NONE).await;
+    let tagged = crate::cache::tag(fresh(), &[], None, crate::stage::Words::NONE, false).await;
     assert_eq!(tagged.status(), StatusCode::OK);
     assert!(tagged.body().is_end_stream());
     assert_eq!(tagged.body().size_hint().exact(), Some(0));
     assert_eq!(tagged.body().boxed_size(), 0);
     let tag = tagged.headers()[header::ETAG].clone();
-    let again = crate::cache::tag(fresh(), std::slice::from_ref(&tag), None, crate::stage::Words::NONE).await;
+    let again = crate::cache::tag(fresh(), std::slice::from_ref(&tag), None, crate::stage::Words::NONE, false).await;
     assert_eq!(again.status(), StatusCode::NOT_MODIFIED);
     assert_eq!(again.headers()[header::ETAG], tag);
     assert_eq!(again.body().size_hint().exact(), None);
@@ -10052,17 +12525,17 @@ async fn tag_agrees_for_held_bytes_and_several_frames_with_an_exact_size() {
     assert_eq!(frames().size_hint().exact(), Some(11));
     assert!(frames().held().is_none());
     // Only a request that names a tag has a body Corten does not hold read for one (#2560).
-    let unread = crate::cache::tag(answer(frames()), &[], None, crate::stage::Words::NONE).await;
+    let unread = crate::cache::tag(answer(frames()), &[], None, crate::stage::Words::NONE, false).await;
     assert!(!unread.headers().contains_key(header::ETAG));
     assert!(unread.body().held().is_none());
     let other = [HeaderValue::from_static("W/\"0000000000000000\"")];
-    let multi = crate::cache::tag(answer(frames()), &other, None, crate::stage::Words::NONE).await;
-    let whole = crate::cache::tag(answer(Body::from("hello world")), &other, None, crate::stage::Words::NONE).await;
+    let multi = crate::cache::tag(answer(frames()), &other, None, crate::stage::Words::NONE, false).await;
+    let whole = crate::cache::tag(answer(Body::from("hello world")), &other, None, crate::stage::Words::NONE, false).await;
     assert_eq!(multi.headers(), whole.headers());
     assert!(multi.body().held().is_none(), "what the tag read stays out of compression");
     assert_eq!(multi.headers()[header::ETAG], whole.headers()[header::ETAG]);
 
-    let distinct = crate::cache::tag(answer(Body::from("hello there")), &[], None, crate::stage::Words::NONE).await;
+    let distinct = crate::cache::tag(answer(Body::from("hello there")), &[], None, crate::stage::Words::NONE, false).await;
     assert_ne!(whole.headers()[header::ETAG], distinct.headers()[header::ETAG]);
     for response in [whole, multi] {
         let mut body = response.into_body();
@@ -10690,7 +13163,7 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     assert_eq!(stored.headers()[header::CONTENT_ENCODING], "br");
     let stored = stored.into_body().collect().await.unwrap().to_bytes();
 
-    let tagged = crate::cache::tag(fresh(), &[], None, crate::stage::Words::NONE).await;
+    let tagged = crate::cache::tag(fresh(), &[], None, crate::stage::Words::NONE, false).await;
     assert_eq!(tagged.body().held().unwrap().as_ptr(), raw.as_bytes().as_ptr());
     let tag = tagged.headers()[header::ETAG].clone();
     let sent = finish(tagged, accepts, None, None);
@@ -11616,10 +14089,31 @@ async fn a_header_that_is_not_one_keeps_the_no_store_of_the_answer_it_replaces()
 /// still read. With and without a status, made directly, and as a handler's answer through the
 /// app, behind a middleware that writes the CDN headers, where the error page in its place goes
 /// out `private, no-store` with none of them. A tuple without `NoStore` stays `private, no-cache`
-/// (the control).
+/// (the control). Nothing else a later part marks the answer with is read: the refusal is Corten's,
+/// not the visitor's answer that part was for.
 #[tokio::test]
 async fn a_failed_header_part_keeps_no_store_whatever_order_the_parts_are_in() {
+    struct ForOneVisitor;
+    impl crate::response::IntoResponseParts for ForOneVisitor {
+        type Error = std::convert::Infallible;
+
+        fn into_response_parts(
+            self,
+            mut parts: crate::response::ResponseParts,
+        ) -> Result<crate::response::ResponseParts, Self::Error> {
+            parts.extensions_mut().insert(crate::cache::Personal);
+            parts.extensions_mut().insert(crate::cache::Unrepeatable);
+            Ok(parts)
+        }
+    }
     let bad = || [("bad name", "1")];
+    for failed in
+        [(bad(), ForOneVisitor, "secret").into_response(), (StatusCode::OK, bad(), ForOneVisitor, "secret").into_response()]
+    {
+        assert!(failed.extensions().get::<crate::cache::Unshared>().is_some());
+        assert!(failed.extensions().get::<crate::cache::Personal>().is_none());
+        assert!(failed.extensions().get::<crate::cache::Unrepeatable>().is_none());
+    }
     for (item, failed, no_store) in [
         ("NoStore first", (Cache::no_store(), bad(), "secret").into_response(), true),
         ("NoStore after", (bad(), Cache::no_store(), "secret").into_response(), true),

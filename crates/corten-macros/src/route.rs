@@ -87,23 +87,24 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
                         [TokenTree::Ident(key), TokenTree::Punct(eq), ..] if prefetched && eq.as_char() == '=' => {
                             return err(
                                 key.span(),
-                                "a handler (get = show), no_store, gives(..), unstaged, patches or without(..) is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
+                                "a handler (get = show), no_store, gives(..), unstaged, patches, without(..) or unchecked_origin is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
                             );
                         }
                         [TokenTree::Ident(i)] | [TokenTree::Ident(i), TokenTree::Group(_)]
                             if prefetched
-                                && ["no_store", "gives", "unstaged", "patches", "without"].contains(&i.to_string().as_str()) =>
+                                && ["no_store", "gives", "unstaged", "patches", "without", "unchecked_origin"]
+                                    .contains(&i.to_string().as_str()) =>
                         {
                             return err(
                                 i.span(),
-                                "a handler (get = show), no_store, gives(..), unstaged, patches or without(..) is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
+                                "a handler (get = show), no_store, gives(..), unstaged, patches, without(..) or unchecked_origin is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
                             );
                         }
                         _ if prefetched => {}
                         [other, ..] => {
                             return err(
                                 other.span(),
-                                "a handler (get = show), no_store, gives(..), unstaged, patches or without(..) is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
+                                "a handler (get = show), no_store, gives(..), unstaged, patches, without(..) or unchecked_origin is named in a #[corten::routes] module; a route outside one is only its path, #[route(\"/..\")]",
                             );
                         }
                     }
@@ -246,7 +247,9 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
                 #[allow(unused_imports)]
                 use ::corten::route::__private::{QueryOption as _, QueryValue as _, SegmentText as _, SegmentValue as _};
                 __A1
-            }",
+            }
+            #[inline]
+            fn __write_href_html(&self, out: &mut ::std::string::String) { ::corten::route::Route::write_href(self, out, true) }",
             &[string(&matched).into(), body, prefetch, written],
         ),
     );
@@ -281,9 +284,10 @@ pub fn expand(input: TokenStream) -> Result<TokenStream, Error> {
     Ok(out)
 }
 
-/// `FromUrl`, for `corten::Params`: the struct's fields, owned (`__ItemParams`), read back from a
-/// request. Only for a struct with fields and no type parameters whose fields are each owned or a
-/// reference (`&'a str`, `&'a [T]`, `&'a T`); for another, `Params` does not compile and says so.
+/// `FromUrl`, for `corten::Params`: the struct itself when it owns its fields, else a struct of
+/// them owned (`__ItemParams`), read back from a request. Only for a struct with fields and no type
+/// parameters whose fields are each owned or a reference (`&'a str`, `&'a [T]`, `&'a T`); for
+/// another, `Params` does not compile and says so.
 fn from_url(
     item: &Item,
     fields: &[Field],
@@ -342,10 +346,18 @@ fn from_url(
         body.extend(ty.clone());
         body.extend(q(",", &[]));
     }
-    let mut out = q("#[doc(hidden)] #[allow(dead_code, non_camel_case_types)]", &[]);
-    out.extend(item.vis.clone());
-    out.extend(q("struct", &[]));
-    out.extend([TokenTree::Ident(twin.clone()), TokenTree::Group(Group::new(Delimiter::Brace, body))]);
+    // A route that owns its fields is its own `Params`, with its derives and its links. `struct Item<>`
+    // has no generics either.
+    let generic = item.impl_generics.clone().into_iter().any(|t| !is_punct(Some(&t), '<') && !is_punct(Some(&t), '>'));
+    let owns = !generic && !fields.iter().any(|f| borrows(f.ty.iter().cloned().collect()));
+    let twin = if owns { Ident::new("Self", Span::call_site()) } else { twin };
+    let mut out = TokenStream::new();
+    if !owns {
+        out.extend(q("#[doc(hidden)] #[allow(dead_code, non_camel_case_types)]", &[]));
+        out.extend(item.vis.clone());
+        out.extend(q("struct", &[]));
+        out.extend([TokenTree::Ident(twin.clone()), TokenTree::Group(Group::new(Delimiter::Brace, body))]);
+    }
 
     // The path's parameters, in its order, as a tuple axum's `Path` reads.
     let in_path = |f: &Field| segments.iter().any(|s| matches!(s, Segment::Param(n) | Segment::Rest(n) if *n == f.name));
@@ -383,8 +395,9 @@ fn from_url(
             let later = q("::corten::route::__private::Later<'__corten, __A0>", std::slice::from_ref(ty));
             bounds.extend(q("__A0: ::corten::route::__private::Unsuffixed<T = __A1>,", &[later.clone(), ty.clone()]));
             reads.extend(q(
-                "__A0: <__A1 as ::corten::route::__private::Unsuffixed>::unsuffixed(&__A0, __A2)?,",
-                &[ident.into(), later, string(suffix).into()],
+                "__A0: <__A1 as ::corten::route::__private::Unsuffixed>::unsuffixed(&__A0, __A2)
+                    .map_err(|__e| ::corten::route::__private::of_parameter(__e, __A3))?,",
+                &[ident.into(), later, string(suffix).into(), string(&field.name).into()],
             ));
         } else if in_path(field) {
             reads.extend([TokenTree::Ident(field.ident.clone())]);
@@ -436,30 +449,19 @@ fn from_url(
 
 /// For a route that names an MCP tool (`#[route(.., tool = "..")]`, marked `__tool` by
 /// `#[corten::routes]`): the names its path and query read, which the tool's body may not also
-/// name, and each field's doc comment by the name the tool's input gives it.
+/// name.
 fn tool_keys(fields: &[Field], in_path: &dyn Fn(&Field) -> bool) -> TokenStream {
     let mut keys = TokenStream::new();
-    let mut docs = TokenStream::new();
     let mut query = Vec::new();
     for field in fields {
-        let name = if in_path(field) {
+        if in_path(field) {
             keys.extend(q("::corten::route::__private::Key::Name(__A0),", &[string(&field.name).into()]));
-            &field.name
         } else {
             query.push(field);
-            &field.key
-        };
-        let doc = crate::schema::doc(&field.attrs);
-        if !doc.is_empty() {
-            docs.extend(q("(__A0, __A1),", &[string(name).into(), string(&doc).into()]));
         }
     }
     keys.extend(query_keys(&query, false));
-    q(
-        "const __URL_KEYS: &'static [::corten::route::__private::Key] = &[__A0];
-        const __URL_DOCS: &'static [(&'static str, &'static str)] = &[__A1];",
-        &[keys, docs],
-    )
+    q("const __URL_KEYS: &'static [::corten::route::__private::Key] = &[__A0];", &[keys])
 }
 
 /// Each query field read back from `__pairs` the way [`query_writes`] writes it (`name: value,`
@@ -500,32 +502,27 @@ fn query_reads(fields: &[(&Field, &TokenStream)], reads: &mut TokenStream, bound
 }
 
 /// The body of `__describe` (`FromUrl`'s for a route, `ReadKeys`'s for a set): each path
-/// parameter, query parameter, set and prefix family, described by its type (`types`, each
-/// field's owned type where it has one) through `Probe`, so a type with a JSON Schema gives it
-/// and any other is a miss the document names. Kept only with corten's `types` feature, so an
-/// app without it compiles none of it.
+/// parameter, query parameter, set and prefix family, described by its field's doc comment and
+/// its type (`types`, each field's owned type where it has one) through `Probe`, so a type with a
+/// JSON Schema gives it and any other is a miss the document names. Kept only with corten's
+/// `types` feature, so an app without it compiles none of it.
 fn describe_body(fields: &[(&Field, TokenStream)], in_path: &dyn Fn(&Field) -> bool) -> Result<TokenStream, Error> {
     let mut body = q(
         "#[allow(unused_imports)]
-        use ::corten::route::__private::{LeftOut as _, Required as _, SchemaInner as _, SchemaOwn as _, SchemaText as _, SchemaWords as _};",
+        use ::corten::route::__private::{SchemaInner as _, SchemaOwn as _, SchemaText as _, SchemaWords as _};",
         &[],
     );
     for (field, ty) in fields {
-        let probe = q("(&&::corten::route::__private::Probe::<__A0>::new())", std::slice::from_ref(ty));
         let schema = q("(&&&&::corten::route::__private::Probe::<__A0>::new()).__schema()", std::slice::from_ref(ty));
+        let doc = string(&crate::schema::doc(&field.attrs)).into();
         if in_path(field) {
-            body.extend(q("__d.path(__A0, __A1);", &[string(&field.name).into(), schema]));
+            body.extend(q("__d.path(__A0, __A1, __A2);", &[string(&field.name).into(), doc, schema]));
         } else if field.attrs.iter().any(is_route_query) {
             body.extend(q("<__A0 as ::corten::route::__private::ReadKeys>::__describe(__d);", std::slice::from_ref(ty)));
         } else if let Some((prefix, _)) = route_prefix(field)? {
             body.extend(q("__d.prefix(__A0);", &[string(&prefix).into()]));
         } else {
-            let required = if serde_default(field)?.is_some() {
-                q("false", &[])
-            } else {
-                q("__A0.__required()", std::slice::from_ref(&probe))
-            };
-            body.extend(q("__d.query(__A0, __A1, __A2);", &[string(&field.key).into(), required, schema]));
+            body.extend(q("__d.query(__A0, __A1, __A2, __A3);", &[string(&field.key).into(), is_required(field), doc, schema]));
         }
     }
     Ok(q(
@@ -580,8 +577,9 @@ fn read_query(item: &Item, fields: &[Field]) -> Result<TokenStream, Error> {
     ))
 }
 
-/// Each query field's name as `Key`s: its key, its prefix, or its set's names (with each lifetime
-/// `'static` when `statics`, for a check outside the struct's impls).
+/// Each query field's name as `Key`s: its key, its prefix, or its set's names. `statics` is for a
+/// check of the names alone outside the struct's impls: a set's type with each lifetime `'static`,
+/// and no word of which names a request may leave out.
 fn query_keys(fields: &[&Field], statics: bool) -> TokenStream {
     let mut keys = TokenStream::new();
     for field in fields {
@@ -593,13 +591,27 @@ fn query_keys(fields: &[&Field], statics: bool) -> TokenStream {
             ));
         } else if let Ok(Some((prefix, _))) = route_prefix(field) {
             keys.extend(q("::corten::route::__private::Key::Prefix(__A0),", &[string(&prefix).into()]));
-        } else if is_read_only(field) {
-            keys.extend(q("::corten::route::__private::Key::ReadOnly(__A0),", &[string(&field.key).into()]));
         } else {
-            keys.extend(q("::corten::route::__private::Key::Name(__A0),", &[string(&field.key).into()]));
+            let kind = if is_read_only(field) { "ReadOnly" } else { "Name" };
+            let key = q(&format!("::corten::route::__private::Key::{kind}(__A0)"), &[string(&field.key).into()]);
+            if statics {
+                keys.extend(q("__A0,", &[key]));
+            } else {
+                keys.extend(q("::corten::route::__private::Key::when(__A0, &[__A1]),", &[is_required(field), key]));
+            }
         }
     }
     keys
+}
+
+/// Whether a request must send a query field, as a `const` expression with `Required` in scope: not
+/// one with a serde default, an `Option` or a list.
+fn is_required(field: &Field) -> TokenStream {
+    if matches!(serde_default(field), Ok(Some(_))) {
+        return q("false", &[]);
+    }
+    let ty = owned(&field.ty).unwrap_or_else(|| field.ty.iter().cloned().collect());
+    q("{ #[allow(unused_imports)] use ::corten::route::__private::Required as _; ::corten::route::__private::Probe::<__A0>::__REQUIRED }", &[ty])
 }
 
 /// A compile-time check that a struct's query names and its sets' could not be read back as each
@@ -671,6 +683,15 @@ fn only_lifetimes(generics: &TokenStream) -> bool {
     }
     let inner = &inner[..inner.len().saturating_sub(1)];
     inner.split(|t| is_punct(Some(t), ',')).all(|param| param.is_empty() || is_punct(param.first(), '\''))
+}
+
+/// Whether a type names a reference or a lifetime, at any depth: in a tuple, and in the group a
+/// macro's `$t:ty` makes. Asked of the tokens, since a type `owned` leaves as it is may print otherwise.
+fn borrows(ty: TokenStream) -> bool {
+    ty.into_iter().any(|token| match token {
+        TokenTree::Group(group) => borrows(group.stream()),
+        token => is_punct(Some(&token), '&') || is_punct(Some(&token), '\''),
+    })
 }
 
 /// A field's type with each borrow owned: `&'a str` and `Cow<'a, str>` are `String`, `&'a [T]`

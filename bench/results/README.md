@@ -8,8 +8,7 @@ native verdicts; publication does not requalify a run.
 The host line includes the guest CPU model and architecture. The same size and region can
 land on different CPUs. The remote job records these fields when it logs the Node version
 and returns them with its exit status. Marketplace and Client Heavy also record a CPU
-model in their results, and the Live groups record the architecture in their plans.
-A Live plan must match the group and commit and start within the guest run. The publisher
+model in their results. The publisher
 uses those observations, never its own machine. Node's `x64` and `arm64` appear as `x86_64`
 and `aarch64`. Missing, conflicting or unrecognized values appear as `unknown`, including
 when regenerating older reports.
@@ -48,22 +47,25 @@ raw archives, credentials, host identifiers, or captured pages.
 
 The site's certificate (`examples/corten-site`) shows each group's run and Corten's result, and
 its tests hold them to this index and the reports. After a republish, run
-`cargo test -p corten-site` and update what fails in `examples/corten-site/src/cert.rs`: the
-group's run in `GROUPS` (its commit and date, in one place for groups that share a run), a number
-in its result, or `TRAILING` where another app now does better than Corten.
+`cargo test -p corten-site` and update what fails in
+`examples/corten-site/src/cert.rs`: the group's run in `GROUPS` (its commit and date, in one place
+for groups that share a run) or a number in its result. The tests also write two files from these,
+the table in the repository's `README.md` and the list of cells where another app does better than
+Corten (`examples/corten-site/src/trailing.tsv`). A run that rewrites one fails, so run it until it
+passes, and commit both with the reports.
 
 <!-- Group index -->
 
 | Group | What it measures | Measured commit | Date (UTC) | Result |
 |---|---|---|---|---|
-| catalog-page | Lean HTML rendering from memory and an HTTP upstream | `34825cb7196f` | 2026-12-21 | [Report](catalog-page/report.md) |
-| localized-marketplace | Localized HTML and neutral JSON under production load | `34825cb7196f` | 2026-12-21 | [Report](localized-marketplace/report.md) |
+| catalog-page | Lean HTML rendering from memory and an HTTP upstream | `cf73f7e97ea5` | 2026-12-24 | [Report](catalog-page/report.md) |
+| localized-marketplace | Localized HTML and neutral JSON under production load | `624716246774` | 2026-12-29 | [Report](localized-marketplace/report.md) |
 | hardening | Bounded HTTP resilience, directly and through a deployed edge | `2c95a9b3685a` | 2026-12-20 | [Report](hardening/report.md) |
-| json-api | JSON API throughput, request latency, and server cost | `34825cb7196f` | 2026-12-21 | [Report](json-api/report.md) |
+| json-api | JSON API throughput, request latency, and server cost | `624716246774` | 2026-12-29 | [Report](json-api/report.md) |
 | mixed-production | Mixed production journeys and steady operation rates | `2c95a9b3685a` | 2026-12-20 | [Report](mixed-production/report.md) |
 | fullstack-browser | Native Marketplace journeys across browser profiles | `12de6b2574ff` | 2026-12-13 | [Report](fullstack-browser/report.md) |
-| client-heavy | Mounting and updating interactive browser screens | `34825cb7196f` | 2026-12-21 | [Report](client-heavy/report.md) |
-| live-delivery | Delivery and slow-reader behavior with bounded browser fan-out | `34825cb7196f` | 2026-12-21 | [Report](live-delivery/report.md) |
-| recoverable-live | Reconnect, replay, and snapshot recovery plus bounded fan-out | `34825cb7196f` | 2026-12-21 | [Report](recoverable-live/report.md) |
+| client-heavy | Mounting and updating interactive browser screens | `624716246774` | 2026-12-29 | [Report](client-heavy/report.md) |
+| live-delivery | Updates to 1,000 and 10,000 clients, and every client reconnecting at once | `624716246774` | 2026-12-29 | [Report](live-delivery/report.md) |
+| recoverable-live | Missed updates, expired history and slow readers in a browser, pass or fail | `ba28a7d6c1c4` | 2026-12-22 | [Report](recoverable-live/report.md) |
 
 <!-- End group index -->

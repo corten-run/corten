@@ -134,6 +134,9 @@ identity encoding. Rounds before this change asked for identity encoding on ever
 not compare their load rows with later ones.
 Each profile starts a fresh app, records its first 200, warms up for 30 seconds,
 then runs 60 seconds each at 150 requests/s and at 64 and 256 concurrent users.
+The warmup and the 64-user and 256-user phases open their connections in Catalog's
+[three-second lead-in](../catalog/README.md#connection-lead-in) first, which is not timed. Do not
+compare those rows of rounds before the lead-in with later ones.
 The app order rotates over three passes. Read the actual rate, windows and CPU
 settings with the result.
 

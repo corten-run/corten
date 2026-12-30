@@ -1664,7 +1664,7 @@ fn an_older_name_is_read_and_never_written() {
     }
     // The route counts the older name with its own, though no link writes it.
     use crate::route::__private::{Key, ReadKeys};
-    assert!(<Terms as ReadKeys>::__KEYS.iter().any(|k| matches!(k, Key::ReadOnly("search"))));
+    assert!(<Terms as ReadKeys>::__KEYS.iter().any(|k| matches!(k, Key::Optional([Key::ReadOnly("search")]))));
 }
 
 /// A `FromQuery` set inside a derived one, beside the outer set's own names.
@@ -1742,6 +1742,165 @@ fn a_prefixed_entry_the_app_no_longer_has_is_left_out() {
     assert_eq!(read.counts, vec![(Filter::Due, 2)]);
     let err = <Faceted as FromUrl>::__read((), "n.due=two").err().expect("a value that is not a word is refused");
     assert!(err.to_string().contains("n.due: "), "the error names the parameter: {err}");
+}
+
+/// What a module with an error leaves (here the error is a post named with a keyword, a stage named
+/// twice, a route with no handler and, below, an argument the module does not take): its links, its
+/// posts' addresses and its router, so the app's uses of those are not reported too.
+#[corten_macros::__refused_routes]
+mod refused_url {
+    /// Refused: its `post(move)`, not its `post(save)`.
+    #[route("/boards/{id}", get = board, post(save) = save, post(move) = place, no_store, no_store)]
+    #[derive(Clone)]
+    pub struct Board<'a> {
+        pub id: &'a str,
+        pub page: Option<u32>,
+    }
+
+    #[route("/nothing")]
+    pub struct Nothing;
+}
+
+#[corten_macros::__refused_routes(api = Root, state = std::sync::Arc<u8>, stat = u8)]
+mod refused_api {
+    #[route("/api")]
+    pub struct Root;
+
+    #[route("/api/one", get = one, get = one)]
+    pub struct One;
+}
+
+#[test]
+fn a_refused_routes_module_keeps_its_links_and_its_router() {
+    use crate::prelude::*;
+    let board = refused_url::Board { id: "a b", page: Some(2) };
+    assert_eq!(board.save().to_string(), "/boards/a%20b?page=2&do=save");
+    assert_eq!(html! { <a href={board}>"x"</a> }.to_html(), r#"<a href="/boards/a%20b?page=2">x</a>"#);
+    assert_eq!(refused_url::Nothing.href(), "/nothing");
+    assert_eq!(refused_api::One.href(), "/api/one");
+    let _: fn() -> crate::Routes = refused_url::router;
+    let _: fn(crate::Api<refused_api::Root>, std::sync::Arc<u8>) -> crate::Api<refused_api::Root> = refused_api::api;
+}
+
+/// A list of itself, as a route's parameter.
+#[derive(Debug, serde::Deserialize)]
+pub struct SelfList(#[allow(dead_code)] Vec<SelfList>);
+
+/// An `Option` of itself, as a route's parameter.
+#[derive(Debug, serde::Deserialize)]
+pub struct SelfLink(#[allow(dead_code)] Option<Box<SelfLink>>);
+
+impl std::fmt::Display for SelfList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("x")
+    }
+}
+
+impl std::fmt::Display for SelfLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("x")
+    }
+}
+
+#[derive(crate::Route)]
+#[route("/self-query")]
+pub struct SelfQuery {
+    pub list: Option<SelfList>,
+    pub link: Option<SelfLink>,
+    #[route(prefix = "o.")]
+    pub links: std::collections::BTreeMap<String, SelfLink>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub max: Option<u32>,
+    pub at: Option<In31<u32>>,
+    pub past: Option<In32<u32>>,
+    #[route(prefix = "in.")]
+    pub inside: std::collections::BTreeMap<String, In<In32<u32>>>,
+}
+
+#[crate::routes]
+mod self_url {
+    #[route("/self-list/{value}", get = self_list)]
+    pub struct List {
+        pub value: super::SelfList,
+    }
+
+    #[route("/self-link/{value}", get = self_link)]
+    pub struct Link {
+        pub value: super::SelfLink,
+    }
+
+    #[route("/in-32/{value}/{named}.txt", get = inside_32)]
+    pub struct Inside32 {
+        pub value: super::In32<u32>,
+        pub named: super::In32<u32>,
+    }
+
+    #[route("/in-33/{value}", get = inside_33)]
+    pub struct Inside33 {
+        pub value: super::In<super::In32<u32>>,
+    }
+
+    #[route("/in-33-named/{named}.txt", get = named_33)]
+    pub struct Named33 {
+        pub named: super::In<super::In32<u32>>,
+    }
+}
+
+async fn self_list(_: crate::Params<self_url::List>) -> &'static str {
+    "read"
+}
+
+async fn self_link(_: crate::Params<self_url::Link>) -> &'static str {
+    "read"
+}
+
+async fn inside_32(at: crate::Params<self_url::Inside32>) -> String {
+    format!("{} {}", at.value, at.named)
+}
+
+async fn inside_33(_: crate::Params<self_url::Inside33>) -> &'static str {
+    "read"
+}
+
+async fn named_33(_: crate::Params<self_url::Named33>) -> &'static str {
+    "read"
+}
+
+/// A route's parameter read through too many types inside one another (a list or an `Option` of
+/// itself) is refused as a value that is not its type is, however short: a query parameter, a
+/// prefixed entry and a path parameter alike. Ordinary lists and `Option`s still read.
+#[tokio::test]
+async fn a_parameter_inside_too_many_types_is_refused() {
+    use crate::route::FromUrl;
+    // The types that end first: without the bound these read, and the test fails there.
+    for (query, key) in [
+        ("past=1", "past: "),
+        ("in.a=1", "in.a: "),
+        ("list=1", "list: "),
+        ("list=1&list=2", "list: "),
+        ("link=1", "link: "),
+        ("o.a=1", "o.a: "),
+    ] {
+        let err = <SelfQuery as FromUrl>::__read((), query).err().expect("refused");
+        let text = err.to_string();
+        assert!(text.contains("a value nests at most 32 types deep") && text.contains(key), "{query}: {text}");
+    }
+    let read = <SelfQuery as FromUrl>::__read((), "tags=a&tags=b&max=3&link=&at=4").unwrap();
+    assert_eq!(
+        (read.tags, read.max, read.link.is_none(), read.links.len()),
+        (vec!["a".to_string(), "b".to_string()], Some(3), true, 0)
+    );
+    assert_eq!(read.at.expect("an `Option` and 31 newtypes read").to_string(), "4");
+
+    let router = App::new(self_url::router()).router();
+    let (status, _, body) = call_with(router.clone(), "GET", "/in-32/5/6.txt", None, Some("text/plain")).await;
+    assert_eq!((status, &body[..]), (StatusCode::OK, "5 6"));
+    for path in ["/in-33/1", "/in-33-named/1.txt", "/self-list/1", "/self-link/1"] {
+        let (status, _, body) = call_with(router.clone(), "GET", path, None, Some("text/plain")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        assert!(body.starts_with("Invalid URL: a value nests at most 32 types deep"), "{path}: {body}");
+    }
 }
 
 /// Every kind of parameter a route has, which its handler reads back as the link wrote it.
@@ -2488,4 +2647,474 @@ async fn path_parameters_are_read_from_the_path_matched() {
     let (mut parts, _) = Request::get("/n/7").body(Body::empty()).unwrap().into_parts();
     let unmatched = <Num<u32> as crate::extract::FromRequestParts<()>>::from_request_parts(&mut parts, &()).await;
     assert_eq!(unmatched.err().unwrap().into_response().status(), StatusCode::INTERNAL_SERVER_ERROR);
+}
+
+/// A component generic over its link writes it in `href={..}` as a typed route is written: a type
+/// parameter bound by `Route` or `Href`, given by value, as a prop (a reference) or by a function,
+/// with the opt-out of a route not to prefetch, in every URL attribute.
+#[test]
+fn a_component_generic_over_its_link_writes_it() {
+    use crate::prelude::*;
+
+    #[derive(Route)]
+    #[route("/orders")]
+    struct Orders<'a> {
+        page: Option<u32>,
+        q: Option<&'a str>,
+    }
+    #[derive(Route)]
+    #[route("/report", prefetch = false)]
+    struct Report;
+    #[derive(Href)]
+    enum Screen<'a> {
+        Orders(Orders<'a>),
+        Report(Report),
+    }
+
+    #[component]
+    fn Pager<R: Route>(at: impl Fn(u32) -> R) -> impl Render {
+        html! { <a href={at(2)}>"2"</a> }
+    }
+    #[component]
+    fn To<L: Href>(to: L) -> impl Render {
+        html! { <a href={to} aria-label="To">"To"</a> }
+    }
+    #[component]
+    fn Shown(to: impl Route) -> impl Render {
+        html! { <form action={to}><img src={to} alt=""></form> }
+    }
+    #[component]
+    fn Titled<T: std::fmt::Display>(title: T) -> impl Render {
+        html! { <p title={title}></p> }
+    }
+
+    let orders = |page| Orders { page: Some(page), q: Some("a&b") };
+    assert_eq!(Pager { at: orders }.to_html(), r#"<a href="/orders?page=2&amp;q=a%26b">2</a>"#);
+    assert_eq!(To { to: orders(3) }.to_html(), r#"<a href="/orders?page=3&amp;q=a%26b" aria-label="To">To</a>"#);
+    assert_eq!(To { to: Report }.to_html(), r#"<a href="/report" data-no-prefetch aria-label="To">To</a>"#);
+    assert_eq!(To { to: Screen::Report(Report) }.to_html(), r#"<a href="/report" data-no-prefetch aria-label="To">To</a>"#);
+    assert_eq!(To { to: Screen::Orders(orders(4)) }.to_html(), r#"<a href="/orders?page=4&amp;q=a%26b" aria-label="To">To</a>"#);
+    assert_eq!(To { to: &Report as &dyn Href }.to_html(), r#"<a href="/report" data-no-prefetch aria-label="To">To</a>"#);
+    assert_eq!(
+        To { to: crate::Local::parse("/a?b=1&c=2").unwrap() }.to_html(),
+        r#"<a href="/a?b=1&amp;c=2" aria-label="To">To</a>"#
+    );
+    assert_eq!(Shown { to: Report }.to_html(), r#"<form action="/report"><img src="/report" alt=""></form>"#);
+    // Text of a type parameter is written as before, escaped.
+    assert_eq!(Titled { title: "a<\"b\"" }.to_html(), r#"<p title="a&lt;&quot;b&quot;"></p>"#);
+    // A link that is not an attribute value of its own.
+    let uri = crate::http::Uri::from_static("https://example.com/p?a=1&b=2");
+    let address = uri.clone();
+    assert_eq!(html! { <a href={address}>"x"</a> }.to_html(), r#"<a href="https://example.com/p?a=1&amp;b=2">x</a>"#);
+    let place = crate::route::Elsewhere::at(&uri, "fees");
+    assert_eq!(html! { <a href={place}>"x"</a> }.to_html(), r#"<a href="https://example.com/p?a=1&amp;b=2#fees">x</a>"#);
+}
+
+/// A type with a text of its own that is also a link and no `AttrValue`: an attribute has its text,
+/// escaped, however many references it is behind, and nothing about prefetching.
+#[test]
+fn a_link_with_a_text_of_its_own_is_written_as_its_text() {
+    use crate::prelude::*;
+
+    struct Linked;
+    impl std::fmt::Display for Linked {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a \"b\" & <c")
+        }
+    }
+    impl crate::Href for Linked {
+        fn write_link(&self, out: &mut String, _: bool) {
+            out.push_str("/linked")
+        }
+        fn prefetch(&self) -> bool {
+            false
+        }
+    }
+    struct Routed;
+    impl std::fmt::Display for Routed {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a \"b\" & <c")
+        }
+    }
+    impl crate::Route for Routed {
+        type Data = crate::route::NoData;
+        const PATH: &'static str = "/routed";
+        fn write_href(&self, out: &mut String, _: bool) {
+            out.push_str("/routed")
+        }
+        fn may_prefetch(&self) -> bool {
+            false
+        }
+    }
+    fn shown<T: crate::Route + std::fmt::Display>(both: T) -> String {
+        html! { <a href={both} title={&both}>"x"</a> }.to_html()
+    }
+
+    let text = r#"<a href="a &quot;b&quot; &amp; &lt;c" title="a &quot;b&quot; &amp; &lt;c">x</a>"#;
+    assert_eq!(html! { <a href={Linked} title={Linked}>"x"</a> }.to_html(), text);
+    assert_eq!(html! { <a href={&Linked} title={&Linked}>"x"</a> }.to_html(), text);
+    assert_eq!(html! { <a href={&&Linked} title={&&Linked}>"x"</a> }.to_html(), text);
+    assert_eq!(html! { <a href={Routed} title={Routed}>"x"</a> }.to_html(), text);
+    assert_eq!(html! { <a href={&Routed} title={&Routed}>"x"</a> }.to_html(), text);
+    assert_eq!(html! { <a href={&&Routed} title={&&Routed}>"x"</a> }.to_html(), text);
+    assert_eq!(shown(Routed), text);
+}
+
+/// A link known only by its bound is escaped in an attribute whatever its type does with `html`, by
+/// value and by reference.
+#[test]
+fn a_link_known_only_by_its_bound_is_escaped_in_an_attribute() {
+    use crate::prelude::*;
+
+    /// Writes the same for an attribute as for a header.
+    struct Plain;
+    impl crate::Href for Plain {
+        fn write_link(&self, out: &mut String, _: bool) {
+            out.push_str("/a?b=\"1\"&c=<'2'>")
+        }
+    }
+    fn given<L: Href>(to: impl Fn() -> L) -> String {
+        html! { <a href={to()}>"x"</a> }.to_html()
+    }
+    #[component]
+    fn To<L: Href>(to: L) -> impl Render {
+        html! { <a href={to}>"x"</a> }
+    }
+
+    let escaped = r#"<a href="/a?b=&quot;1&quot;&amp;c=&lt;&#39;2&#39;&gt;">x</a>"#;
+    assert_eq!(given(|| Plain), escaped);
+    assert_eq!(To { to: Plain }.to_html(), escaped);
+    assert_eq!(html! { <a href={Plain}>"x"</a> }.to_html(), escaped);
+}
+
+/// `#[derive(Href)]` writes nothing about a reference to the enum: the enum compiles without a
+/// warning, over a borrowed link of any type, and beside the app's own `impl` for the reference.
+#[test]
+fn a_derived_link_leaves_a_reference_to_it_to_the_app() {
+    use crate::prelude::*;
+
+    #[deny(warnings)]
+    mod nav {
+        use crate::prelude::*;
+
+        #[derive(Route)]
+        #[route("/inventory")]
+        pub(crate) struct Inventory;
+
+        #[derive(Href)]
+        pub enum Screen {
+            Inventory(Inventory),
+        }
+    }
+    #[derive(Href)]
+    enum Held<'a, T>
+    where
+        &'a T: Href,
+    {
+        Link(&'a T),
+    }
+    trait Named {
+        fn name(&self) -> &'static str;
+    }
+    impl<L: Href> Named for L {
+        fn name(&self) -> &'static str {
+            "a link"
+        }
+    }
+    impl Named for &nav::Screen {
+        fn name(&self) -> &'static str {
+            "a screen"
+        }
+    }
+
+    let screen = nav::Screen::Inventory(nav::Inventory);
+    assert_eq!(<&nav::Screen as Named>::name(&&screen), "a screen");
+    assert_eq!(screen.with_href(str::to_owned), "/inventory");
+    assert_eq!(crate::route::link(&Held::Link(&nav::Inventory)), "/inventory");
+}
+
+/// A form two routes share holds its link across an await, as a refused write does, and the
+/// handler's future stays `Send`.
+#[tokio::test]
+async fn a_link_a_component_was_given_is_held_across_an_await() {
+    #[derive(crate::Route)]
+    #[route("/recipes/{id}")]
+    struct Edit {
+        id: u32,
+    }
+    #[component]
+    fn Editor<'a>(action: &'a (dyn crate::Href + Send + Sync)) -> impl Render {
+        html! { <form action={action}></form> }
+    }
+    async fn refused() -> String {
+        let to = Edit { id: 7 };
+        let form = Editor { action: &to };
+        tokio::task::yield_now().await;
+        form.to_html()
+    }
+    fn served<F: std::future::Future<Output = String> + Send>(answer: F) -> F {
+        answer
+    }
+    assert_eq!(served(refused()).await, r#"<form action="/recipes/7"></form>"#);
+}
+
+/// What a route owns is read from its types, however they are written: a path in a tuple, a type a
+/// macro is given and a struct with an empty `<>`. A `'static` borrow is one too, read as its owned form.
+#[test]
+fn a_route_owns_its_fields_however_their_types_are_written() {
+    use crate::route::FromUrl;
+    mod dim {
+        #[derive(Clone, serde::Deserialize)]
+        pub struct Of<T>(pub T);
+        impl<T: std::fmt::Display> std::fmt::Display for Of<T> {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+    }
+    #[derive(Clone, crate::Route)]
+    #[route("/pairs")]
+    struct Pairs {
+        #[route(prefix = "a.")]
+        paths: Vec<(std::string::String, String)>,
+        #[route(prefix = "b.")]
+        generic: Vec<(String, dim::Of<u32>)>,
+    }
+    macro_rules! made {
+        ($name:ident, $t:ty) => {
+            #[derive(crate::Route)]
+            #[route("/made")]
+            struct $name {
+                sort: $t,
+            }
+        };
+    }
+    made!(Made, Option<String>);
+    made!(MadeStatic, Option<&'static str>);
+    #[derive(crate::Route)]
+    #[route("/empty")]
+    #[rustfmt::skip]
+    struct Empty<> {
+        page: Option<u32>,
+    }
+    #[derive(crate::Route)]
+    #[route("/static")]
+    struct Static {
+        q: Option<&'static str>,
+        name: Option<std::borrow::Cow<'static, str>>,
+    }
+
+    /// Compiles only where a route is its own `Params`.
+    fn itself<R: FromUrl<Params = R, Path = ()>>(query: &str) -> R {
+        R::__read((), query).unwrap()
+    }
+    let pairs = itself::<Pairs>("a.x=1&b.y=2");
+    assert_eq!(pairs.clone().href(), "/pairs?a.x=1&b.y=2");
+    assert_eq!(itself::<Made>("sort=new").href(), "/made?sort=new");
+    assert_eq!(itself::<Empty>("page=2").href(), "/empty?page=2");
+    let held = <Static as FromUrl>::__read((), "q=a&name=b").unwrap();
+    assert_eq!((held.q, held.name), (Some(String::from("a")), Some(String::from("b"))));
+    let held = <MadeStatic as FromUrl>::__read((), "sort=new").unwrap();
+    assert_eq!(held.sort, Some(String::from("new")));
+}
+
+/// A route that owns its fields is its own `Params`: a handler has its derives, its links and a
+/// redirect to it. One that borrows comes as its fields, owned.
+#[tokio::test]
+async fn a_route_that_owns_its_fields_is_its_own_params() {
+    async fn list(req: Req, Params(at): Params<url_owned::Items>) -> HtmlResult {
+        match at.page {
+            Some(1) => req.redirect(&url_owned::Items { page: None, ..at.clone() }),
+            _ => req.redirect(&at),
+        }
+    }
+    async fn find(req: Req, Params(at): Params<url_owned::Find<'_>>) -> HtmlResult {
+        let (q, shelf): (Option<String>, String) = (at.q, at.shelf);
+        req.redirect(&url_owned::Find { q: q.as_deref(), shelf: &shelf, page: Some(at.page.unwrap_or(1) + 1) })
+    }
+    #[crate::routes]
+    mod url_owned {
+        #[derive(Clone, crate::Route)]
+        #[route(query)]
+        pub struct View {
+            pub sort: Option<String>,
+        }
+        #[route("/items/{kind}", get = list)]
+        #[derive(Clone)]
+        pub struct Items {
+            pub kind: String,
+            pub page: Option<u32>,
+            pub tag: Vec<String>,
+            #[route(query)]
+            pub view: View,
+        }
+        #[route("/shelves/{shelf}", get = find)]
+        pub struct Find<'a> {
+            pub shelf: &'a str,
+            pub q: Option<&'a str>,
+            pub page: Option<u32>,
+        }
+    }
+    let app = App::new(url_owned::router()).router();
+    for (from, to) in [
+        ("/items/a%20b?page=1&tag=x&tag=y&sort=new", "/items/a%20b?tag=x&tag=y&sort=new"),
+        ("/items/a%20b?page=2&tag=x", "/items/a%20b?page=2&tag=x"),
+        ("/shelves/7?q=n%26m&page=2", "/shelves/7?q=n%26m&page=3"),
+    ] {
+        let res = app.clone().oneshot(Request::get(from).body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.headers()["location"], to, "{from}: {}", res.status());
+    }
+}
+
+/// Text with every character an attribute's value or a tag could end at.
+const MARKED: [&str; 6] = [r#"x"><b id=mark>"#, r#"x" data-x="y"#, "x'><b>", "a&b<c>d", "</a><p>x", "x\u{22}\u{3c}"];
+
+/// What `value` writes as an `href`.
+fn as_href<V: crate::view::AttrValue + ?Sized>(value: &V) -> String {
+    let mut out = String::new();
+    value.write_attr(" href", &mut out);
+    out
+}
+
+/// A nav link's attributes, as `Req::nav` gives them on the page at `/`.
+fn as_nav<R: crate::Route>(to: &R) -> String {
+    use crate::view::Attrs;
+    let mut out = String::new();
+    crate::page::Nav { path: "/", to, section: false }.render_attrs(&mut out);
+    out
+}
+
+#[derive(crate::view::Id)]
+struct Mark;
+
+#[derive(crate::Href)]
+enum OneOf<'a, L: crate::Href> {
+    Own(L),
+    Given(&'a dyn crate::Href),
+}
+
+/// Every place of a page that writes the route `to`, and what it writes when the URL is `url`,
+/// escaped once.
+fn places<R: crate::Route>(to: &R, url: &str) -> Vec<(&'static str, String, String)> {
+    use crate::{route::Action, Href};
+    let url = crate::html::escape(url);
+    let and = if url.contains('?') { "&amp;" } else { "?" };
+    let href = |rest: &str| format!(r#" href="{url}{rest}""#);
+    let held: &dyn Href = to;
+    vec![
+        ("&dyn Href", as_href(held), href("")),
+        ("Box<dyn Href>", as_href(&(Box::new(to) as Box<dyn Href + '_>)), href("")),
+        ("an enum of links", as_href(&OneOf::Own(to)), href("")),
+        ("an enum that holds a &dyn Href", as_href(&OneOf::<&R>::Given(held)), href("")),
+        ("an enum in an enum, boxed", as_href(&(Box::new(OneOf::Own(OneOf::Own(to))) as Box<dyn Href + '_>)), href("")),
+        ("route.at(id)", as_href(&to.at(Mark)), href("#mark")),
+        ("route.at(id) as &dyn Href", as_href(&to.at(Mark) as &dyn Href), href("#mark")),
+        ("route.at(id) as text", to.at(Mark).to_html(), format!("{url}#mark")),
+        ("a post's address", as_href(&Action::__new(to, "hold")), href(&format!("{and}do=hold"))),
+        ("a post's address as text", Action::__new(to, "hold").to_html(), format!("{url}{and}do=hold")),
+        ("a nav link", as_nav(to), href("") + " data-nav"),
+        ("html!", html! { <a href={held}>"x"</a> }.to_html(), format!("<a{}>x</a>", href(""))),
+    ]
+}
+
+/// `#[derive(Route)]` percent-encodes each value, and its URL is escaped once in every place.
+#[test]
+fn a_derived_route_is_escaped_once_in_every_place() {
+    #[derive(crate::Route)]
+    #[route("/tags/{tag}")]
+    struct Tag<'a> {
+        tag: &'a str,
+        q: Option<&'a str>,
+        also: Vec<String>,
+    }
+    #[derive(crate::Route)]
+    #[route("/files/{*rest}")]
+    struct File<'a> {
+        rest: &'a str,
+    }
+    for text in MARKED {
+        let tag = Tag { tag: text, q: Some(text), also: vec![text.into(), text.into()] };
+        let file = File { rest: text };
+        for url in [crate::Route::href(&tag), crate::Route::href(&file)] {
+            assert!(!url.contains(['"', '<', '>']), "{url}");
+        }
+        for (place, wrote, want) in
+            places(&tag, &crate::Route::href(&tag)).into_iter().chain(places(&file, &crate::Route::href(&file)))
+        {
+            assert_eq!(wrote, want, "{place}, for {text:?}");
+        }
+        assert_eq!(as_href(&tag), format!(r#" href="{}""#, crate::html::escape(&crate::Route::href(&tag))));
+    }
+}
+
+/// A route or a link written by hand that writes its text as it is, whatever `html` says.
+struct ByHand<'a>(&'a str);
+
+impl crate::Route for ByHand<'_> {
+    type Data = crate::route::NoData;
+    const PATH: &'static str = "/tags/{tag}";
+    fn write_href(&self, out: &mut String, _: bool) {
+        out.push_str("/tags/");
+        out.push_str(self.0);
+    }
+}
+
+struct LinkByHand<'a>(&'a str);
+
+impl crate::Href for LinkByHand<'_> {
+    fn write_link(&self, out: &mut String, _: bool) {
+        out.push_str("/tags/");
+        out.push_str(self.0);
+    }
+}
+
+/// A route written by hand that writes its URL plain, with `html` or without, is escaped once in
+/// every place.
+#[test]
+fn a_route_written_by_hand_is_escaped_once_in_every_place() {
+    for text in MARKED.into_iter().chain(["x?page=2&sort=new"]) {
+        for (place, wrote, want) in places(&ByHand(text), &format!("/tags/{text}")) {
+            assert_eq!(wrote, want, "{place}, for {text:?}");
+        }
+    }
+}
+
+/// So is a link written by hand, a `Href` that is no route.
+#[test]
+fn a_link_written_by_hand_is_escaped_once_in_every_place() {
+    use crate::Href;
+    for text in MARKED.into_iter().chain(["x?page=2&sort=new"]) {
+        let (link, want) = (LinkByHand(text), format!(r#" href="/tags/{}""#, crate::html::escape(text)));
+        let held: &dyn Href = &link;
+        for (place, wrote) in [
+            ("&dyn Href", as_href(held)),
+            ("Box<dyn Href>", as_href(&(Box::new(LinkByHand(text)) as Box<dyn Href + '_>))),
+            ("Box<dyn Href + Send + Sync>", as_href(&(Box::new(LinkByHand(text)) as Box<dyn Href + Send + Sync + '_>))),
+            ("an enum of links", as_href(&OneOf::Own(LinkByHand(text)))),
+            ("an enum that holds a &dyn Href", as_href(&OneOf::<LinkByHand>::Given(held))),
+        ] {
+            assert_eq!(wrote, want, "{place}, for {text:?}");
+        }
+    }
+}
+
+/// One that escapes its URL itself with `html`, as `Href::write_link` says, is written as before:
+/// once, not twice. Its opt-out from prefetching stays.
+#[test]
+fn a_route_written_by_hand_that_escapes_itself_is_not_escaped_twice() {
+    struct Escapes;
+    impl crate::Route for Escapes {
+        type Data = crate::route::NoData;
+        const PATH: &'static str = "/search";
+        fn write_href(&self, out: &mut String, html: bool) {
+            out.push_str(if html { "/search?q=it&#39;s&amp;page=2" } else { "/search?q=it's&page=2" });
+        }
+        fn may_prefetch(&self) -> bool {
+            false
+        }
+    }
+    let to: &dyn crate::Href = &Escapes;
+    let html = html! { <a href={to}>"x"</a> }.to_html();
+    assert_eq!(html, r#"<a href="/search?q=it&#39;s&amp;page=2" data-no-prefetch>x</a>"#);
+    assert_eq!(as_nav(&Escapes), r#" href="/search?q=it&#39;s&amp;page=2" data-nav data-no-prefetch"#);
 }

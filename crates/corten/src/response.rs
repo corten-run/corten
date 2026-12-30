@@ -644,7 +644,7 @@ macro_rules! tuples {
 fn after_a_failed_part<P: IntoResponseParts>(part: P, mut failed: Response) -> Response {
     if let Ok(read) = part.into_response_parts(ResponseParts { res: Response::new(crate::body::Body::empty()) }) {
         let marks = crate::cache::Marks::of(read.extensions());
-        crate::cache::Marks { unshared: false, ..marks }.put(&mut failed);
+        crate::cache::Marks { no_store: marks.no_store, ..crate::cache::Marks::default() }.put(&mut failed);
     }
     failed
 }

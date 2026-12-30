@@ -2,6 +2,7 @@ import http from "k6/http";
 import exec from "k6/execution";
 import { Counter } from "k6/metrics";
 import { check } from "k6";
+import { connectScenario, leadSeconds, openConnection, timedThresholds } from "../load-lead.js";
 const target = __ENV.TARGET;
 if (!["page", "json"].includes(target)) throw new Error("TARGET must be page or json");
 const locales = ["en-US", "fr-FR", "de-DE"];
@@ -11,15 +12,19 @@ const mode = __ENV.MODE;
 if (!["fixed", "closed"].includes(mode)) throw new Error("MODE must be fixed or closed");
 const acceptEncoding = __ENV.ACCEPT_ENCODING;
 if (!acceptEncoding) throw new Error("ACCEPT_ENCODING is required");
+const vus = Number(__ENV.VUS);
 export const options = {
   discardResponseBodies: true,
   summaryTrendStats: ["avg", "p(50)", "p(95)", "p(99)", "max"],
-  // No thresholds: what the app fails to serve is read and recorded by run-contract.mjs
+  // No limits: what the app fails to serve is read and recorded by run-contract.mjs
   // (readOutcome), so k6 exits 0 and the later phases still run (#1128).
-  scenarios: { marketplace: mode === "fixed"
-    ? { executor: "constant-arrival-rate", rate: Number(__ENV.RATE), timeUnit: "1s", duration: __ENV.DURATION, preAllocatedVUs: 200, maxVUs: 1000, gracefulStop: "10s" }
-    : { executor: "constant-vus", vus: Number(__ENV.VUS), duration: __ENV.DURATION, gracefulStop: "10s" } },
+  thresholds: mode === "fixed" ? {} : timedThresholds("marketplace"),
+  scenarios: mode === "fixed"
+    ? { marketplace: { executor: "constant-arrival-rate", rate: Number(__ENV.RATE), timeUnit: "1s", duration: __ENV.DURATION, preAllocatedVUs: 200, maxVUs: 1000, gracefulStop: "10s" } }
+    : { connect: connectScenario(vus),
+      marketplace: { executor: "constant-vus", vus, duration: __ENV.DURATION, startTime: `${leadSeconds}s`, gracefulStop: "10s" } },
 };
+export function connect() { openConnection(http, __ENV.BASE); }
 // Every answer but a 200 is a failed request (k6 would count a 3xx as served).
 http.setResponseCallback(http.expectedStatuses(200));
 export function handleSummary(data) {

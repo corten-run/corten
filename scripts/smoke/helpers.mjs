@@ -245,6 +245,44 @@ export async function openPage(context, name) {
   return guardPage(await driverStep(`${name}: open page`, context.newPage(), 30_000), name, context);
 }
 
+/**
+ * Sends a form without JavaScript: presses `button` and gives the answer to its post to `path`
+ * once the document that post led to has loaded, directly or through redirects. The press, the
+ * post and the load share 30 seconds, and a failure names the one that did not happen. Nothing is
+ * pressed twice.
+ * @param {import("@playwright/test").Page} page @param {string} name @param {string} button
+ * @param {string} path
+ */
+export async function nativePost(page, name, button, path) {
+  const budget = steps(30_000, "the native form exceeded 30 s");
+  const target = new URL(path, base).href;
+  let phase = "load the previous document";
+  try {
+    await budget.step(() => page.waitForLoadState("load"));
+    // Arm before activating. The catch also handles page closure if the press fails.
+    const loaded = page.waitForNavigation({ waitUntil: "load", timeout: 30_000 }).catch(() => null);
+    // This page's own navigation, not an unrelated post seen while it loads.
+    const sent = page.waitForRequest((r) => r.isNavigationRequest() && r.frame() === page.mainFrame() && r.method() === "POST" && r.url() === target,
+      { timeout: 30_000 }).catch(() => null);
+    phase = "activate submit";
+    await budget.step(() => page.locator(button).press("Enter", { noWaitAfter: true, timeout: 30_000 }));
+    phase = "observe the form POST";
+    const request = await budget.step(() => sent);
+    if (!request) throw new Error("no matching request");
+    phase = "load the POST destination";
+    const navigation = await budget.step(() => loaded);
+    let origin = navigation?.request();
+    while (origin?.redirectedFrom()) origin = origin.redirectedFrom();
+    if (origin !== request) throw new Error("loaded navigation did not originate at the form POST");
+    phase = "read the POST response";
+    const response = await budget.step(() => request.response());
+    if (!response) throw new Error("no POST response");
+    return response;
+  } catch (error) {
+    throw new Error(name + ": " + phase + ": " + String(error).split("\n")[0] + "; the page is at " + page.url());
+  }
+}
+
 // Keep the actual page (and thus request.frame().page() identity), as steady() does.
 // Route callbacks run independently of the action that needs their reply. Time only
 // driver work, never the intentional wait before a fixture releases a held request.

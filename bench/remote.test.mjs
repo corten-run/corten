@@ -22,7 +22,7 @@ const cases = [
   ["catalog-page", "catalog", "c-32", "c1", "/repo/bench/catalog/results/c1", "summary.json"],
   ["localized-marketplace", "marketplace", "c-8", "w1", "/repo/bench/marketplace/results/w1", "summary.json"],
   ["fullstack-browser", "fullstack-browser", "c-8", "w1", "/results", "summary.json"],
-  ["live-delivery", "live", "c-8", "remote", "/repo/bench/live/results/parity/remote", "coverage.json"],
+  ["live-delivery", "live", "c-8", "remote", "/repo/bench/live/results/remote", "summary.json"],
   ["recoverable-live", "recoverable-live", "c-8", "remote", "/repo/bench/recoverable-live/results/remote", "coverage.json"],
   ["mixed-production", "mixed-production", "c-8", "w1", "/repo/bench/mixed-production/results/w1", "summary.json"],
   ["hardening", "hardening", "c-8", "w1", "/repo/bench/hardening/results/w1", "summary.json"],
@@ -37,10 +37,10 @@ test("every group selects its standalone entry point, round, placement and resul
     assert.deepEqual([p.size, p.region, p.result, p.summary], [size, "sfo2", path, summary]);
     assert.match(p.output, new RegExp(`^bench/results-remote/2026-12-10T010203-456Z-${group}-0{10}$`));
     assert.equal(p.run.includes("--out"), result === "/results" || group === "hardening");
-    assert.equal(p.run.includes("--build"), group !== "client-heavy");
+    assert.equal(p.run.includes("--build"), !["live-delivery", "recoverable-live", "client-heavy"].includes(group));
     assert.equal(p.run.includes("--pace-api-warmup"), group === "json-api");
     // Browser hosts keep Docker interfaces IPv4-only, before Docker creates any of them.
-    const browser = ["fullstack-browser", "live-delivery", "recoverable-live", "client-heavy"].includes(group), script = job(p);
+    const browser = ["fullstack-browser", "recoverable-live", "client-heavy"].includes(group), script = job(p);
     assert.doesNotMatch(script.slice(0, script.indexOf("set -euo pipefail")), /\bnode\b/);
     assert.match(script, /node -e '[^']*process\.version[^']*process\.arch .*require\("node:os"\)\.cpus\(\)\[0\]\?\.model/);
     assert.equal(script.includes("sysctl -qw net.ipv6.conf.default.disable_ipv6=1"), browser);
@@ -135,7 +135,8 @@ test("explicit layout overrides, timed groups and safe passthrough", () => {
     "CATALOG_API_CPUS=2-3", "CATALOG_LOAD_LAYOUT=c32-generator-v1", "CATALOG_LOAD_CPUS=4-27"]);
   assert.deepEqual(plan(options(["--group", "mixed-production"]), sha, at).run, ["env", "MIXED_PRODUCTION_APP_CPUS=1",
     "MIXED_PRODUCTION_API_CPUS=2-3", "MIXED_PRODUCTION_LOAD_CPUS=4-7", "node", "bench/mixed-production/run.mjs", "w1", "--build", "--measure"]);
-  assert.deepEqual(plan(options(["--group", "live-delivery"]), sha, at).run.slice(-3), ["--profile", "native-feed", "--measure"]);
+  for (const [group, dir] of [["live-delivery", "live"], ["recoverable-live", "recoverable-live"]])
+    assert.deepEqual(plan(options(["--group", group]), sha, at).run, ["node", `bench/${dir}/run.mjs`, "remote"]);
   assert.throws(() => options(["--group", "json-api", "--receipts", "x.json"]), /Unknown option/);
   assert.throws(() => options(["--group", "hardening", "--", "--out", "/tmp/elsewhere"]), /output/);
   for (const args of [["--part", "1/2"], ["--part=1/2"]]) {
@@ -383,7 +384,7 @@ test("publication keeps the measured host, including when regenerated without th
   const check = (group, hardware, result, cpuModel, architecture) => {
     const run = { group, commit: sha, size: "c-8", region: "sfo2", startedAt: at.toISOString(), exitCode: 1 };
     writeFileSync(resolve(download, "remote.json"), JSON.stringify({ ...run, ...hardware, name: "private-name", ip: "192.0.2.1" }));
-    const file = group === "client-heavy" ? "result.json" : group === "live-delivery" ? "coverage.json" : "summary.json";
+    const file = group === "client-heavy" ? "result.json" : "summary.json";
     writeFileSync(resolve(download, "results", file), JSON.stringify(result));
     const publish = (...args) => execFileSync(process.execPath, [resolve(published, "publish.mjs"), group, ...args]);
     publish(download);
@@ -408,20 +409,16 @@ test("publication keeps the measured host, including when regenerated without th
     effectiveWorkload: { rowCount: 100, largeRowCount: 1000 }, selectedApps: [], collection: {} };
   check("client-heavy", {}, client, gold, "unknown");
   check("client-heavy", { cpuModel: platinum }, client, "unknown", "unknown");
-  const interval = { endedAt: "2026-12-10T01:03:04Z" };
-  const plan = { group: "live-delivery", commit: sha, startedAt: "2026-12-10T01:03:04.999Z",
-    environment: { arch: "arm64", hostname: "private-name" } };
-  const coverage = { group: plan.group, cells: [] };
-  writeFileSync(resolve(download, "results/plan.json"), JSON.stringify({ ...plan, startedAt: "2026-09-01T12:00:00.000Z" }));
-  check(plan.group, interval, coverage, "unknown", "unknown");
-  writeFileSync(resolve(download, "results/plan.json"), JSON.stringify(plan));
-  check(plan.group, interval, coverage, "unknown", "aarch64");
-  check(plan.group, {}, coverage, "unknown", "unknown");
-  check(plan.group, { endedAt: "2026-12-10T01:03:04.998Z" }, coverage, "unknown", "unknown");
-  check(plan.group, { ...interval, architecture: "x64" }, coverage, "unknown", "unknown");
-  check(plan.group, { ...interval, architecture: "aarch64" }, coverage, "unknown", "aarch64");
-  writeFileSync(resolve(download, "results/plan.json"), JSON.stringify({ ...plan, commit: "a".repeat(40) }));
-  check(plan.group, interval, coverage, "unknown", "unknown");
+  const level = (clients, delay, memory) => ({ clients, published: 200, publishErrors: 0, deliveredPerSecond: clients * 10,
+    delayMs: { p50: delay, p99: delay * 2 }, cpuPercent: 40, cpuUsPerDelivery: 4, memory, missed: 1, repeated: 0, dropped: 0, clientThreadBusy: 0.25 });
+  const live = (delay, allMs) => ({ idleMemory: 1, levels: [level(1000, delay, 2 ** 20), level(10_000, delay * 3, 2 ** 20 + 9000 * 2048)],
+    reconnect: { clients: 10_000, back: allMs ? 10_000 : 4000, halfMs: allMs && 300, allMs, missed: 20_000 } });
+  check("live-delivery", { cpuModel: gold, architecture: "x64" }, { commit: sha, settings: { rate: 10, seconds: 20, clients: [1000, 10_000] },
+    passes: [{ corten: live(1, 700), gin: live(2, null) }, { corten: live(3, 900), gin: { error: "private-name crashed" } }] }, gold, "x86_64");
+  const report = readFileSync(resolve(published, "live-delivery/report.md"), "utf8");
+  for (const row of ["corten | 100000 [100000–100000] | 6.0 [3.0–9.0]", "gin | 100000 (1/2) | 6.0 (1/2)", "corten | 2.0 [2.0–2.0] |",
+    "corten | 10000 [10000–10000] | 300 [300–300] | 800 [700–900] | 2.0 [2.0–2.0]", "gin | 4000 (1/2) | never | never |"])
+    assert.ok(report.includes("| " + row), row + "\n" + report);
 
   // A compact run predating both fields must still match its own summary, not a different host.
   const group = "fullstack-browser", out = resolve(published, group);

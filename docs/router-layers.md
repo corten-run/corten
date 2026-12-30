@@ -4,7 +4,8 @@
 
 Missing stage context fails with its reason, fixed text reads can use a startup plan, an
 `unstaged` answer carries `Strict-Transport-Security` under `hsts`, `App` builds each
-route's stack as one value, and a read names the stages it goes without, of four
+route's stack as one value, a route, a read or a write, names the stages it goes without, of
+four, and a route whose one handler is a `post`, or a relay, may name one check of the floor
 ([Choice 28](design.md#choice-fixed-stages)). The remaining steps are still designs.
 [docs/design.md](design.md) records what Corten does, and has no Choice that is decided and
 not built, so this design is kept here until it is: each step [below](#the-order-it-is-built-in)
@@ -30,14 +31,18 @@ is [its own section](#protocol-handoff-without-app) with its own steps.
 
 ## The floor
 
-What every route keeps is not a stage, and no word removes it:
+What every route keeps is not a stage, and no word removes it, but for the one post and the relay
+item 2 names:
 
 1. The host check: a name the server does not answer to gets `421`, a request HTTP does not
    allow `400`.
 2. The same-origin check on a write: every method but `GET`, `HEAD` and `OPTIONS`, so `TRACE`
-   and a method Corten does not name as well. A word for it could only ever be a mistake (it
-   does nothing on a read, and a write may not lose it), so there is none. An API's allowed
-   origins widen the check; nothing replaces it.
+   and a method Corten does not name as well. Its word, `same_origin`, is for one `POST` that a
+   form on any site may send, and is refused on every other route
+   ([below](#a-post-from-any-site)). A relay that says `unchecked_origin` leaves the check to the
+   server behind it ([below](#a-relay-that-leaves-the-check-to-the-server-behind-it)). An API's allowed origins widen the check, by name or to any
+   origin (`Api::allow_any_origin`), except on a route that names `allowed_origins`; nothing
+   replaces it.
 3. A panic logged and answered `500`.
 4. `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox` on an answer the
    security headers stage does not finish. The maintainer decided on 2026-12-11 that these
@@ -85,14 +90,14 @@ handler's argument and answer types, its scope's settings), and what is left for
 | Layer | Resolved at startup | Left for a request |
 |---|---|---|
 | Host check (the floor) | The names the server answers to | The `Host` line or the target's authority |
-| Same-origin check (the floor) | Nothing to run for a method that changes no state | `Sec-Fetch-Site`, then `Origin`, on a write |
+| Same-origin check (the floor) | Nothing to run for a method that changes no state; what takes the credentials off, on a route that names `same_origin` or says `unchecked_origin` | `Sec-Fetch-Site`, then `Origin`, on a write |
 | Deadline and signal | The scope's deadline and body limit; whether a reader takes the body or a `Signal`, or the answer can stream | The connection's timer once the handler is pending ([design Choice 77](design.md#choice-deadline-timer)); a `Signal` only where one is read or the answer streams |
 | Middleware | Whether the app's tuple and that of every area and API around the route are all empty | The steps |
 | Error pages | The scope's page or JSON shape | A failure, when there is one |
 | Security headers | The scope's lines as one encoded block for each class of answer | A document's nonce |
 | Cache rule | Whether a reader can see the caller or the request's credentials, and whether the answer type can be shared or tagged; the fixed line where neither | A cookie set, a `NoStore` or submit-key mark, and the tag and `304` where the answer type tags |
 | Compression | The `Vary` line; whether the answer type can ever be coded | `Accept-Encoding`, where it can |
-| Allowed origins | Whether the API names an origin | `Origin` and the preflight, where it does |
+| Allowed origins | Whether the API names an origin or allows any | `Origin` and the preflight, where it does |
 
 The order is not an app's to change. A stack is a subset of these layers in that one order, so
 no route runs an order that no other route runs, which is what
@@ -106,11 +111,13 @@ into the map as now.
 ## Naming a stack
 
 A route keeps every stage unless it names the ones it goes without, where it is declared:
-`#[route("/api/figure", get = figure, without(allowed_origins, compression))]`. There are four
-words, `deadline`, `error_pages`, `compression` and `allowed_origins`: the ones of the seven
+`#[route("/api/figure", get = figure, without(allowed_origins, compression))]`. Four stages have
+a word, `deadline`, `error_pages`, `compression` and `allowed_origins`: the ones of the seven
 designed that passed their gate (step 5, which records each reading). `middleware`,
 `security_headers` and `cache_rule` did not, so they are not words, the macro refuses them with
-the reason, and every named stack keeps those stages.
+the reason, and every named stack keeps those stages. The fifth word, `same_origin`, takes away
+a check of the floor's and saves nothing: it is there for a post that has to come from another
+site ([below](#a-post-from-any-site)).
 
 1. The route says what it goes without, not what it keeps, so a word forgotten keeps a
    protection.
@@ -122,8 +129,11 @@ the reason, and every named stack keeps those stages.
    stage.
 3. `error_pages` is a word outside an API only. Under an API the stage is the API's JSON for
    a failure, which is the floor's, so the word would take nothing off and the macro refuses
-   it in an API's module, as it refuses a word for anything else of the floor.
-   `allowed_origins` is a word in an API's module only, the one scope that has the setting.
+   it in an API's module, as it refuses `host`, the other of the floor's checks.
+   `allowed_origins` is a word in an API's module only, the one scope that has the setting, and
+   `same_origin` outside one only: an API allows other sites itself, by name or every one.
+   `unchecked_origin` is no word of `without(..)`: it says who makes the check in Corten's place, goes with
+   no other word, and is said in any scope's module.
 4. `unstaged` stays, with the meaning it has, and is defined by stages, not by words: the
    stack that keeps no stage, on a route that answers reads only. Since three stages have no
    word, no `without(..)` can leave none, and the empty stack keeps one spelling. `without()`
@@ -134,6 +144,82 @@ the reason, and every named stack keeps those stages.
    router without `App` is given. A test holds the two equal: an API's module answers byte for
    byte the same mounted in an `App` and served alone with the same stack and `Policy`,
    `Strict-Transport-Security` included, since the floor sends it in both (step 7).
+
+### A post from any site
+
+A sign-in provider that answers with a form (OAuth 2.0's `response_mode=form_post`, SAML's POST
+binding) has the visitor's browser post to the app from the provider's own page. Where the
+provider is not known in advance, a customer's own SAML server or one behind a broker,
+`Policy::allow_origin` has no origin to name, and it would open every write of the app to that
+site, with the visitor's cookies. `without(same_origin)` lets any site post to one route, and
+takes from that route what makes such a post dangerous: that it acts for the visitor whose
+browser sent it. What it does, and why each part is there:
+
+1. The route's one handler is `post = ..`. A form sends nothing else that writes, a read never
+   meets the check, and a `get` at the same path would be a page whose own form then posts
+   unchecked.
+2. Its handler takes only readers that cannot tell who is asking (`stage::WithoutSameOrigin`,
+   the third word that bounds a reader), and its module does not say `caller = ..`. The
+   compiler refuses the rest.
+3. A `POST` to it loses its `Cookie` and `Authorization` lines before the middleware runs, from
+   the app's own pages as well, so what the compiler cannot see finds no one: a middleware, what
+   it provides, a layout's reads, the error page, a lookup inside an extractor of the app's own.
+   Taken off only when another site sent it, the route would answer one way in a test and
+   another behind the provider.
+4. It is no agent's tool. A route tool's call is made for a caller, and it is no form.
+5. It is not in an API's module, where no case for it is known: a page of another site calls an
+   API with a token, and `Api::allow_origin` and `Api::allow_any_origin` let it. A protection is
+   turned off by name only where a real case needs it, and allowing it there later breaks no app.
+6. It takes no planned write, whose check is not optional
+   ([Choice 28](design.md#choice-fixed-stages)): those are an API's alone.
+
+So the handler has only what was posted, which the app must check: the provider's signature, that
+it answers a sign-in the app began and nobody answered yet (a `state` kept and taken once, and the
+`nonce` kept under it), and that this browser began it. The handler cannot make the last one,
+since the browser's cookie is not there (nor would a `SameSite=Lax` one be sent on such a post at
+all): it keeps the checked answer under a new key, given to nobody but the browser that posted, and
+redirects to a `get` that compares the cookie with the one kept and signs in. Kept under the
+`state`, the answer could be fetched by whoever began the sign-in, who need not be the visitor it
+names. The guide has the whole of it
+([A form post from a site not known in advance](guide/app.md#a-form-post-from-a-site-not-known-in-advance)).
+
+What no part of this covers, and the guide says: an identity a proxy in front of the app adds as
+a header, the address or certificate a middleware reads from the connection, a tower layer
+around the app, which runs before the lines are taken off, and an app that can be reached only
+from a network the visitor is on.
+
+### A relay that leaves the check to the server behind it
+
+A server behind a relay may take other sites' writes on purpose and check them itself.
+`#[route("/auth/{*rest}", any = pass_on, unchecked_origin)]` passes every request on to it, whichever
+site sent it, with the visitor's `Cookie` and `Authorization`, and a preflight too
+([#3700 An `any = relay` route answers a write from another site with 403 before the server behind it is asked, and no route can leave that check to that server](https://github.com/corten-run/corten/issues/3700)).
+What it does, and why each part is there:
+
+1. The route's one handler is `any = ..`: that server's check covers every method it serves.
+   `relay = ..` is the macro's error, which names the form with the word and the one without.
+2. The handler takes `RelayRequest`, and beside it only what the table's `Relay` column says. The list
+   is closed (`stage::UncheckedOrigin` is sealed): an app's extractor would read who is asking, and
+   an answer of the app's own made from it is the forgery the check stops.
+3. `Cookie` and `Authorization` are off a write before the middleware runs, held in its extensions
+   under a type no app can name, and given back to the handler alone. A line of either name that is
+   there by then is the app's and stays. Without what was held the answer is a `500`, logged. A read
+   keeps the two, as on every route, and is marked as one.
+4. It answers its own scope's paths and no others, since an area's middleware is what guards the area,
+   and no path that a reading finds another route of the app's for (`router::AsRead`).
+   Every request is checked, whatever the pattern, on the path as sent and as the server behind may read
+   it, and a path that servers read in more ways than one reading holds is a `404`
+   ([the guide](guide/app.md#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it) has the list). `Scopes::instead_of` decides it, in front
+   of the stages, so a path left to a `404` is an unknown URL: the ordinary stages, no matched route,
+   and another site's write there refused.
+5. The headers that name another path or method than the request line's are taken off, and it serves
+   sixteen methods, `TRACE` and `CONNECT` not among them.
+6. It takes no planned write, and its stages are its endpoint's (`router::Staged::Endpoint`), so its
+   requests count one set of them, as any route's do.
+
+What it rests on is not Corten's to hold: that the server behind refuses the writes it does not want.
+The guide says so first, and what else is not covered
+([A relay that leaves the same-origin check to the server behind it](guide/app.md#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)).
 
 ## What the type system holds
 
@@ -146,53 +232,58 @@ startup. Each that the compiler holds has `compile_fail` doctests beside it
 ### Readers
 
 The bounds are allow lists, as `answer::Unstaged` is, never lists of what to refuse. A word
-that bounds a reader has a marker trait (`stage::WithoutDeadline`, `stage::WithoutErrorPages`)
+that bounds a reader has a marker trait (`stage::WithoutDeadline`, `stage::WithoutErrorPages`,
+`stage::WithoutSameOrigin`)
 that Corten implements for the readers a route without that stage may take, and a route that
 names the word requires it of every argument. A reader Corten adds later is on no list until
 its row is decided. The traits are public, as `answer::Unstaged` is, with the same documented
 obligation: an app implements one for an extractor of its own that reads nothing the stage
 protects (no body and nothing the stages put on the request for `WithoutDeadline`; nothing an
-error page answers for `WithoutErrorPages`), and an extractor it implements neither for keeps
-both stages. `answer::Unstaged` itself is not changed, so an `unstaged` route keeps taking the
-app's extractors that implement it. Each trait's `#[diagnostic::on_unimplemented]` message
-names the reader, the word and the fix. `compression` and `allowed_origins` bound no reader.
+error page answers for `WithoutErrorPages`; nothing that says who is asking for
+`WithoutSameOrigin`), and an extractor it implements none for keeps
+both stages and the check. `answer::Unstaged` itself is not changed, so an `unstaged` route keeps
+taking the app's extractors that implement it. Each trait's `#[diagnostic::on_unimplemented]`
+message names the reader, the word and the fix. `compression` and `allowed_origins` bound no reader.
 Of the four traits designed, `WithoutCacheRule` and `WithoutSecurityHeaders` were not built:
 their words did not pass, and every named stack keeps those stages.
 
 A router served alone has a list of its own, `stage::Standalone`, an allow list as well: the
-table's third column. An app implements it for an extractor of its own that needs nothing an
+table's "Served alone" column. An app implements it for an extractor of its own that needs nothing an
 `App` makes (step 7, not built).
 
 Every reader Corten implements (`FromRequest`, `FromRequestParts` and
-`OptionalFromRequestParts`), the stages a route that takes it keeps, and whether a
-`standalone` module may take it. "Both" is the most a reader can keep, since only two words
-bound a reader; in an API, where `error_pages` is no word, it is `deadline` alone:
+`OptionalFromRequestParts`, and `RelayRequest`, which is none of them), the stages a route that takes it keeps, and whether a
+`standalone` module may take it. "Both" is `deadline` and `error_pages`; in an
+API, where `error_pages` is no word, it is `deadline` alone. "Asker" says whether the reader may
+tell who is asking, so that its route keeps the same-origin check too, and "Relay" whether the handler
+of a relay that says `unchecked_origin` takes it (`stage::UncheckedOrigin`):
 
-| Reader | Keeps | Served alone | Why |
-|---|---|---|---|
-| `Params<R>`, `State<T>`, `Method`, `Uri`, `Version` | Nothing | Yes | The route, the app's state and the request line: the four `unstaged` takes, and `Version` |
-| `HeaderMap` | Nothing | Yes | It holds the cookie and `Authorization` lines, which the cache rule reads, and every named stack keeps the cache rule |
-| `Signal` | `deadline` | Yes | The stage makes it |
-| `Bytes`, `String`, `Body`, `Json<T>`, `Form<T>`, `Upload<T>` | `deadline` | Yes | It owns the body limit and the deadline while a body arrives ([design Choice 30](design.md#choice-deadline-body)); until step 6 a named stack takes no body reader at all (guarantee 2) |
-| `Violations` | `deadline` | No | A body; the reports are a page's policy's |
-| `Request` | Both | Yes | The whole request: its body, its headers and every extension a stage put there |
-| `Caller<T>` | `error_pages` (outside an API, and with it, by guarantee 6, `deadline`) | Yes | Who is asking. Outside an API a sign-in is answered by the error page |
-| `ConnectionInfo<T>` | Nothing | No, until step 7 decides it | The value is put there by `serve_wrapped_with`, which takes an `App` today; served alone it waits for step 7, a candidate yes once the standalone `Server` can carry a connection's value |
-| `ClientIp` | `deadline` | No, until step 7 decides it | The scope's proxies ride on the signal the stage makes. Served alone it waits for step 7 to give the router the peer and its `Policy`'s proxies |
-| `ClientZone` (optional only) | `deadline` | No | `App::client_zone`, read from the signal |
-| `Nonce` | `deadline` | No | The stage that makes the signal makes the nonce's slot |
-| `Req` | Both | No | A page's context: its notice cookie, nonce, layout and error page |
-| `Upgrade` | Both | No, until [handoff](#handoff-steps) step 4 decides it | A protocol switch is held to what a write is, with the scope's origins; the standalone `Server` refuses switches until handoff step 2 |
-| `LiveSince`, `feed::Since` | Both | No | A live stream or a feed needs the signal and the app's shutdown, and is one client's |
-| `Option<T>`, `Result<T, T::Rejection>` | What `T` keeps | As `T` | |
-| An app's own extractor | Both, unless the app implements a word's trait for it | No, unless the app implements `stage::Standalone` for it | It is given the request's parts, or the whole request |
+| Reader | Keeps | Asker | Relay | Served alone | Why |
+|---|---|---|---|---|---|
+| `Params<R>`, `State<T>`, `Method`, `Uri`, `Version` | Nothing | No | Yes | Yes | The route, the app's state and the request line: the four `unstaged` takes, and `Version` |
+| `HeaderMap` | Nothing | Yes | No | Yes | It holds the cookie and `Authorization` lines, which the cache rule reads, and every named stack keeps the cache rule; and an identity a proxy adds |
+| `Signal` | `deadline` | No | Yes | Yes | The stage makes it. What a middleware provides on it was found without the credentials ([above](#a-post-from-any-site), item 3) |
+| `Bytes`, `String`, `Body`, `Json<T>`, `Form<T>`, `Upload<T>` | `deadline` | No | No | Yes | It owns the body limit and the deadline while a body arrives ([design Choice 30](design.md#choice-deadline-body)), so a route without `deadline` takes none (guarantee 2) |
+| `Violations` | `deadline` | No | No | No | A body; the reports are a page's policy's |
+| `Request` | Both | Yes | No | Yes | The whole request: its body, its headers and every extension a stage put there |
+| `RelayRequest` | Both | Yes | Yes, last | No | The whole request but its extensions, for a handler that answers a `Relay` or a `Result` of one: it reads the body limit and the trusted proxies from the signal, and marks no caller. It implements no reader trait, so a handler that answers anything else, and an extractor of the app's, cannot read it |
+| `Caller<T>` | `error_pages` (outside an API, and with it, by guarantee 6, `deadline`) | Yes | No | Yes | Who is asking. Outside an API a sign-in is answered by the error page |
+| `ConnectionInfo<T>` | Nothing | Yes | No | No, until step 7 decides it | A client's certificate is one of the values an app gives a connection. The value is put there by `serve_wrapped_with`, which takes an `App` today; served alone it waits for step 7, a candidate yes once the standalone `Server` can carry a connection's value |
+| `ClientIp` | `deadline` | Yes | No | No, until step 7 decides it | The scope's proxies ride on the signal the stage makes. Served alone it waits for step 7 to give the router the peer and its `Policy`'s proxies |
+| `ClientZone` (optional only) | `deadline` | Yes | No | No | `App::client_zone`, read from the signal |
+| `Nonce` | `deadline` | No | No | No | The stage that makes the signal makes the nonce's slot |
+| `Req` | Both | No | No | No | A page's context: its notice cookie, nonce, layout and error page. It is what a handler redirects with, and its cookies are gone where the check is |
+| `Upgrade` | Both | Yes | No | No, until [handoff](#handoff-steps) step 4 decides it | A protocol switch is held to what a write is, with the scope's origins; it is offered on the standalone `Server` too (handoff step 2) |
+| `LiveSince`, `feed::Since` | Both | Yes | No | No | A live stream or a feed needs the signal and the app's shutdown, and is one client's |
+| `Option<T>`, `Result<T, T::Rejection>` | What `T` keeps | As `T` | No | As `T` | |
+| An app's own extractor | Both, unless the app implements a word's trait for it | Yes, unless the app implements `stage::WithoutSameOrigin` for it | No | No, unless the app implements `stage::Standalone` for it | It is given the request's parts, or the whole request |
 
 The rows that said `cache_rule` and `security_headers` before step 5 (`HeaderMap`, `Form<T>`,
 `Upload<T>`, `Caller<T>`, `ConnectionInfo<T>`, `ClientIp`, `ClientZone`, `Nonce`) lost those
 columns with their words. `tests::words` lists the crate's `FromRequest`, `FromRequestParts` and
 `OptionalFromRequestParts` impls against the table's rows and asks each row's type which word
 traits it implements, so a reader added without a row, or a row that disagrees
-with its impls, fails `cargo test`.
+with its impls, fails `cargo test`. `RelayRequest`'s row is named in the test itself.
 
 ### Answers
 
@@ -211,7 +302,7 @@ app's own that forwards `PAGE` alone keeps the stages rather than losing a relay
 | `HtmlResponse` (a page, a patch, a screen), `PageOr<A>`, and any answer whose `PAGE` is true | Both | A document: its error page, and a deadline around what it draws |
 | `LiveResponse`, `FeedResponse<T>` | Both | A stream ends with the signal, and a live fragment is drawn into a page |
 | `Relay` | Both | Another app's answer, as long as its upstream takes |
-| `upgrade::Switch`, `upgrade::SwitchOr<A>` | Both, whatever `A` keeps | A protocol switch, which only a route that took `Upgrade` can answer |
+| `upgrade::Switch`, `upgrade::SwitchOr<A>` | Both, whatever `A` keeps | A protocol switch, which only a route that took `Upgrade` or the tunnel's handler can answer |
 | An app's own answer type | What it says; its `PAGE` if it says nothing | Sent as made, as on `unstaged` |
 
 The route macro checks the stack against the answer in a `const` item of the routes module
@@ -224,12 +315,24 @@ row fails `cargo test`.
 
 ### The guarantees
 
-1. A write meets the same-origin check. It is the floor's and has no word, so nothing has to
-   be bounded. `unstaged` stays reads only, and so does a named stack until step 6.
-2. A body is read under a deadline and a limit: the `deadline` rows of the reader table.
-   Until step 6 a route that names any word takes no body reader at all: the macro requires the
-   handler's last argument to be read from the request's head (`stage::FromTheHead`), so a body
-   reader there is a compile error that says so.
+1. A write meets the same-origin check, or its handler cannot tell whose browser sent it, or its
+   handler passes it on to a server that makes the check. The third arm is the first that the
+   compiler cannot hold: it holds the handler to `RelayRequest`, to a `Relay` and to the `Relay`
+   column's "Yes" rows, `Methods::__unchecked_origin` asserts the one `any`, and that the server
+   refuses other sites' writes is the app's to know ([A relay that leaves the check to the server
+   behind it](#a-relay-that-leaves-the-check-to-the-server-behind-it)). The check is the floor's,
+   and `same_origin`, its word, goes with one `post` outside an API
+   whose readers are all
+   in the `Asker` column's "No" rows ([A post from any site](#a-post-from-any-site)); every other
+   route, with any method, names words and keeps the check. `Methods::__without` asserts the one
+   `post` again when the router is built. `unstaged`, which has no such check, stays reads only.
+2. A body is read under a deadline and a limit: the `deadline` rows of the reader table. The
+   limit is the scope's and has no word. Where a route names `deadline`, the macro also requires
+   each handler's last argument to be read from the request's head, as a `FromRequestParts`,
+   which is never given the body (`stage::FromTheHead`, sealed), so an app's own extractor that
+   is given the whole request is refused there whatever trait or marker the app implements for
+   it: that this one stage ends every read of a body is the compiler's to hold, not the
+   documented obligation's.
 3. A reader's context comes from the stage that makes it: the `Signal`, `Nonce`, `Req`,
    `ClientIp` and `ClientZone` rows. Where types cannot reach (a `Router` driven by another
    server or a test that skips its stages), the reader answers `500` and logs the stage that
@@ -266,9 +369,12 @@ row fails `cargo test`.
    [design Choice 28](design.md#choice-fixed-stages) rules out: the security headers have no
    word, and `deadline` and `error_pages` are refused for a document by `KEEPS_STAGES`. A page
    may go without `compression`, which changes its bytes and not its policy.
-8. The floor has no word. `without(host)`, `without(same_origin)`, a word not in the list (the
-   three that did not pass their gate among them, each with the reason), a word twice, a word
-   its scope does not have, or `without()` with none, is the macro's error. No list can leave
+8. The floor has one word, `same_origin`, held as guarantee 1 says, and one route, a relay that says
+   `unchecked_origin`, beside `without(..)` and never in it or with it. `without(host)`, a word not in
+   the list (the three that did not pass their gate among them, each with the reason), a word twice,
+   a word its scope does not have, or `without()` with none, is the macro's error. When the app
+   starts, the layers a route keeps are counted against the words that name one, which `same_origin`
+   does not. No list can leave
    a route no stage while three stages have no word. `Router::of` takes the `Policy` that names
    the hosts and there is no constructor without one (step 7).
 9. A route that names any word is held to the limits an `unstaged` route has at startup
@@ -277,11 +383,13 @@ row fails `cargo test`.
    another area's or API's prefix, its path is routed by no other module and does not meet
    Corten's own. Otherwise `/{slug}` in the app's routes with `without(error_pages)` would
    answer `/shop` and skip that area's error page. The checks are the ones `unstaged` has,
-   read for the named routes as well, each message naming the words.
+   read for the named routes as well, each message naming the words. A relay that says
+   `unchecked_origin` is held to them but one: its parameter or catch-all may reach another prefix,
+   as `/{*rest}` before an old server does, and each request is held to its scope instead.
 10. A router without `App` serves only what needs no app, by an allow list: a routes module
     that says `standalone` (an API's: a page needs the app's nonce, error pages, runtime and
-    assets) requires `stage::Standalone` of every handler's arguments, the table's third
-    column, and an answer the answer table gives no app-made stage (not a document, a live
+    assets) requires `stage::Standalone` of every handler's arguments, the table's "Served
+    alone" column, and an answer the answer table gives no app-made stage (not a document, a live
     stream, a feed, a relay or a switch). `Router::of(policy)` takes only such a module
     (`.api(prices::api)`, the function `App::api` takes, with the same `Api` settings).
     `Caller<T>` is on the list: an API that authenticates by token needs it, and `Identify`
@@ -291,14 +399,24 @@ row fails `cargo test`.
     them from, so `Router::of` starts from the defaults `App::new` has (30 seconds and
     2 MiB): no API served alone runs without a deadline it did not ask to remove.
 
-Doctests, in `corten::stage`: each of `post`, `put`, `patch`, `delete`, `trace` and `any`, and
-`unstaged`, beside `without`; a body reader; each word that is not one
-(`security_headers`, `cache_rule`, `middleware`, `host`, `same_origin`), a word twice and
+Doctests, in `corten::stage`: `unstaged` beside `without`; a body reader without `deadline`, in an
+API and outside one, and an app's own extractor of the whole request there; an action whose
+reader needs a stage its route names (each handler is held to the words, not the `get` alone);
+each word that is not one
+(`security_headers`, `cache_rule`, `middleware`, `host`), a word twice and
 `without()`; `error_pages` in an API and `allowed_origins` outside one; `deadline` alone
 outside an API (guarantee 6); each reader the two traits refuse that a handler can name
 (`Signal`, `ClientIp`, `Option<ClientZone>`, `Nonce`, `Req`, `Upgrade` and `LiveSince` against
 `deadline`; `Caller<T>`, `Req`, `Upgrade` and `LiveSince` against `error_pages`), and the
-`KEEPS_STAGES` assertion for a page, with passing examples beside them. Guarantee 10's are
+`KEEPS_STAGES` assertion for a page, with passing examples beside them, among them `post`, `put`,
+`patch`, `delete`, `trace`, `any` and a named post, and a body reader that keeps `deadline`; and
+`same_origin` on a `get`, a `get` with a `post`, a `put`, an `any`, a tool, in an API's module and in
+one with a caller, and with `Option<Caller<T>>`, `HeaderMap`, the whole `Request` and an app's own
+extractor,
+beside one that compiles. In `corten::stage::UncheckedOrigin`, `unchecked_origin` with a `HeaderMap`, a
+`ClientIp`, an extractor of the app's own, no `RelayRequest`, a `post`, a `without(..)`, and
+`relay = ..`, beside one that compiles.
+Guarantee 10's are
 step 7's. Guarantees 5 and 9 are startup refusals, each with a test in `tests::words` that the
 app does not start, and one that a route with the other words starts under middleware.
 
@@ -366,10 +484,10 @@ from 391 bytes to an estimated 185) is not available, and step 5 corrected it he
 | Route | Goes without | Keeps beyond the floor |
 |---|---|---|
 | `GET /pipeline` | `unstaged` | Nothing |
-| `GET` and `POST /baseline11`, the body a `String` | Nothing until step 6, since its handler reads a body | Every stage |
+| `GET` and `POST /baseline11`, the body a `String` | `compression` | Every other stage: its handler reads a body, so it keeps the deadline |
 | `GET /delay/{ms}` | `compression` | Every other stage: its handler waits, so it keeps the deadline |
 | `GET /json/{count}` | `deadline`, where its handler answers at once | Every other stage: compression, which the compressed profile asks for |
-| `POST /echo`, the body `Bytes`; `GET`, `POST` and `OPTIONS /spec`; `GET` and `POST /spec/headers` | Nothing until step 6 (bodies, and methods other than `GET`) | Every stage |
+| `POST /echo`, the body `Bytes`; `GET`, `POST` and `OPTIONS /spec`; `GET` and `POST /spec/headers` | `compression`, and `deadline` where none of the route's handlers reads a body | Every other stage |
 
 Every route keeps the floor and the stages that have no word: the security headers and the
 cache rule, so every answer keeps the lines the stages give it today, less `Vary` on a route
@@ -399,8 +517,12 @@ and until HttpArena has answered the entry keeps the default stages and `/pipeli
 
 This section answers
 [#3048 Design protocol handoff for standalone Server](https://github.com/corten-run/corten/issues/3048).
-Like the rest of the page it is a design: nothing in it is built, and the standalone `Server`
-refuses `CONNECT` and never sends a `101`
+Like the rest of the page it is a design. Steps 1, 2 and 5, the stop path, switches and the
+tunnel's handler, are built ([Handoff steps](#handoff-steps)), and the standalone `Server`,
+which is a `Server` given a tower service, still refuses `CONNECT`; "today" below is the commit
+named at the end of this paragraph. A `Server` given an `App` or
+the `Router` taken out of one is not standalone in this page's sense: it serves them on the
+app's connection ([Built beside the steps](#built-beside-the-steps))
 ([design Limit 13](design.md#limit-protocol-switch)). File and line references are all at
 `1c6cdb6586`, a bare file name being under `crates/corten/src/`, and tests are named by
 their function in `crates/corten/src/tests/`.
@@ -513,7 +635,7 @@ Where each row is held today:
    [design Limit 14](design.md#limit-http1).
 3. Row 3: `h1/head.rs:492`; `docs/guide/app.md:295`.
 4. Row 4: `h1.rs:2016-2019`, `h1.rs:2038-2044`, `app.rs:921-936`;
-   [design Choice 78](design.md#choice-own-http1) (`docs/design.md:13358-13362`). Tests:
+   [design Choice 78](design.md#choice-own-http1). Tests:
    `a_101_with_another_requests_marker_of_either_kind_is_refused_on_both_connections`,
    `public_server_refuses_a_service_switch_after_reading_a_body`.
 5. Row 5: `h1/head.rs:484-491`, `security.rs:2560-2570`, `app.rs:1090-1105`,
@@ -609,8 +731,8 @@ the gap the issue names. The contract:
    accepted its connection, which is that server's `stop` future resolving or its serving
    future being dropped.
 2. Under `App` the two are one event, so nothing an app sees changes but one case: a serving
-   future dropped without a shutdown, where today only the HTTP connections close
-   (`a_server_dropped_without_a_shutdown_closes_its_connections`) and handed-off work is not
+   future dropped without a shutdown, where before step 1 only the HTTP connections closed
+   (`a_server_dropped_without_a_shutdown_closes_its_connections`) and handed-off work was not
    told.
 3. The work is told, not waited for and not cut, as under `App`. `Server::shutdown_grace`
    bounds calls and writes in progress (`app.rs:723-725`), and a handed-off socket is
@@ -632,12 +754,14 @@ the gap the issue names. The contract:
 
 How the signal learns of the stop is the code step's. What it may spend is not:
 
-1. Nothing on a request that does not hand off, and nothing on a connection that never does.
+1. A request that does not hand off, and a connection that never does, stay inside
+   [design Choice 76](design.md#choice-counted-or-measured)'s budget with no allocation more.
    A connection's task already holds its server's stop, a receiver that reports a stop sent
    and a server gone alike (`app.rs:3206`, `app.rs:3337-3360`), and still holds it where it
-   starts the work (`app.rs:3276-3278`), so the stop can travel with the socket for one more
-   argument to the starter (`upgrade.rs:578`, `upgrade.rs:632-638`). Estimated from reading
-   the code, not prototyped.
+   starts the work (`app.rs:3276-3278`), so the stop travels with the socket. This bound
+   first read `nothing`, estimated from reading the code. Step 1 counted what is true: 8 to
+   10 instructions on a request whose signal is dropped, and 7 to 37 in all on a connection
+   of Corten's own HTTP/1.1 that answers one request and closes (the step's record, below).
 2. No task for a handed-off connection, and no subscription until code waits, which
    [design Limit 13](design.md#limit-protocol-switch) promises today.
 3. `Signal::is_aborted` and `Signal::reason` stay checks that do not wait
@@ -649,9 +773,35 @@ How the signal learns of the stop is the code step's. What it may spend is not:
    (`signal.rs:499-501`), and none of its fields is the stop's. It leaves `write`, `callers`,
    `marked`, `found` and `shared` unused (`signal.rs:145-208`), so the code step may find
    the stop a place among them; if it does not, with item 4 held, the stop is kept beside
-   the state. Either way the bound is up to one allocation more for each handed-off
-   connection and the instructions that go with it (estimated). The kit's `switch-own` is
-   the case that shows it, and no case that does not hand off may move.
+   the state. This bound first allowed the handoff one allocation more and the cases that
+   do not hand off nothing. Step 1 chose the other way, because a rise in allocations is a
+   miss under [design Choice 76](design.md#choice-counted-or-measured) whatever the
+   instructions are, and instructions inside its budget are not: the handoff allocates
+   nothing more (the kit's `switch-own`, counted), every request pays the few instructions
+   of item 1, and the rest of the cost is the work's own, where it asks: a wait on its
+   signal allocates once, and a check takes the signal's lock and loads its server's
+   channel once, about 10 ns where a request's check is 1.2 to 1.6 ns (measured, below).
+
+As step 1 built it: the connection's task gives the work the receiver it heard its server's
+stop on, where it starts the work. The receiver travels in the stream's own allocation, so
+the starter takes the one argument it took before, and the work's signal takes it from there
+as the work starts and keeps it in the place it keeps its values (`found`): in place, so the
+handoff is a move with no allocation, lock or shared counter, and in the list under a type
+of Corten's own once the callback's code keeps a value of its own there, so its lookups
+neither find it nor lose it. The handoff takes no lock to ask whether the stop has begun:
+the connection says whether its task had heard it, and then the work is given a signal that
+has aborted and keeps no receiver, as is work on a connection a worker took from its queue
+at shutdown, whose task is told of the stop only at the grace. Otherwise the receiver handed
+over has not seen the stop, so `Signal::is_aborted` and `Signal::reason` read the process's
+drain and then whether the receiver's channel changed or its sender is gone: the signal's
+own lock and one load, with no write to anything the server's sockets share, where reading
+the channel's value took a lock they all share and cloning the receiver to read it wrote
+counters they all share. `Signal::aborted` waits on the two, in a box (an allocation for
+each wait of handed-off work), since held in place the two waits made the future of every
+wait on a signal 344 bytes where it was 128 (a debug build, Linux on x86-64, measured at
+`da85123b9d` and on this step). Work that waits in a loop keeps one wait across it, as the
+guide's WebSocket example and the `Upgrade` example do. An app meets all of this in one case
+until step 2: its serving future dropped while the process goes on.
 
 ### The smallest API
 
@@ -774,8 +924,8 @@ smaller, and says so ([What the design breaks](#what-the-design-breaks)).
    where the closure borrowed the request's; an app that identifies its client with
    `Caller<T>` pays no copy, and that is the reader the state is for.
 
-   Read from the code, not prototyped: the example was not compiled. The names are this
-   page's.
+   Built as step 5, with these names, and the guide has this example. One thing came out better
+   than this: `upgrade::SwitchOr<A>` holds the tunnel or a refusal `A` of one type.
 
 No header, wire format or file format of Corten's own is added: the `101`, the `2xx` to
 `CONNECT`, `100 Continue`, `417` and `501` are HTTP's, so
@@ -880,15 +1030,81 @@ to the issue that stays open for them.
    (`watch.rs:59-60`); `handed_off_work_observes_process_drain` unchanged; and a test that
    asserts the size of `Signal`'s state, which nothing asserts today. The test's reference
    connection is given the same stop (`app.rs:3180`), so the tests that hold the two
-   connections equal still do. Reading: counted. The cases that do not hand off (the kit's
-   `close-own` and `closing-drain-own`, and `get`, `unstaged` and `pipeline`) inside
+   connections equal still do, and one stop test runs on it
+   (`the_reference_connection_tells_the_work_it_handed_off`). Reading: counted. The cases
+   that do not hand off (the kit's `close-own` and `closing-drain-own`, and `get`,
+   `unstaged` and `pipeline`) inside
    [design Choice 76](design.md#choice-counted-or-measured)'s budget, allocations and idle
    live bytes unchanged, with the future sizes `router::tests::staged_page_future_sizes`
-   asserts and the size the connection's task records (`app.rs:3225`) unchanged. Estimated:
-   no instruction on a request that does not hand off. `switch-own` is the case that may
-   move, by up to one allocation and its instructions for each handoff (item 5 of the
-   bounds under [The stop path](#the-stop-path)); the step records what it counts. If a
+   asserts and the size the connection's task records (`app.rs:3225`) unchanged. Estimated
+   before the step was built, and not what it counted (the record below, and bounds 1 and 5
+   under [The stop path](#the-stop-path) as they now read): no instruction on a request that
+   does not hand off, and `switch-own` as the case that may move, by up to one allocation
+   and its instructions for each handoff; the step records what it counts. If a
    request's `Signal` or a connection's task grows, the step is read the measured way.
+
+   That condition was met, so the step is read the measured way. The task of a standalone
+   server's connection grew by eight bytes (1,240 to 1,248 optimized, in a task cell of
+   1,408 both ways), and the handed-off stream's transport from 88 bytes to 104
+   ([CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests), item 2, kind 3); and neither a wait
+   nor a check on a handed-off signal is run by any case of the kit (kind 5). A request's
+   `Signal` and the task of an `App`'s connection did not grow. No cycles were read, so
+   the step's cost in time is not known. What follows records the counts and the sizes, which
+   the maintainer accepted without cycles on 2026-12-27, the count at +0.54% with them
+   ([#3761 Tell handed-off work of its own server's stop](https://github.com/corten-run/corten/pull/3761)).
+
+   Built. Counted with the kit on one host, this step (`89dcdb2155`) against `e07cb29764`,
+   instructions a request as the median of five windows of 1,000: `switch-own` 33,959 to
+   34,088 (+129, +0.38%; +0.35% and +0.33% counted twice more, and +0.54% in a fourth count
+   whose windows spread 485 and 423 instructions where the other counts' spread 15 to 48)
+   with 28 allocations on both, so the handoff allocates nothing; `close-own` 18,041 to
+   18,048 (+0.04%; +0.13%, +0.10% and +0.11% counted three times more); `closing-drain-own`
+   21,343 to 21,362 (+0.09%; +0.19%, +0.09% and +0.18%), beside a spread of 27 to 65
+   instructions in the base's own windows, so it bounds a change under 0.5%; `get` 11,949 to
+   11,958 (+0.08%), `unstaged` 9,744 to 9,746, `pipeline` 8,515 on both, with every
+   allocation count unchanged. The step's code before its check and its flag changed
+   (`ae2978bb8d` against `8938c1ca35`) read `switch-own` +0.37%, +0.41% and +0.34%,
+   `close-own` +0.13%, +0.21% and +0.16% and `closing-drain-own` +0.06%, +0.12% and +0.08%,
+   and `1037130d48` against `e07cb29764` read `switch-own` +0.38% twice and `close-own`
+   +0.08% and +0.16%, with no allocation count moved in either. So cases that do not hand
+   off moved, inside [design Choice 76](design.md#choice-counted-or-measured)'s budget,
+   which is what bound 1 under [The stop path](#the-stop-path) now says. A request whose
+   signal is dropped pays 8 to 10 instructions, since the code that drops a signal's values
+   has a variant more and is a call where it was laid out in its caller; a connection on
+   Corten's own HTTP/1.1 that answers one request and closes pays 7 to 37 in all over nine
+   counts (`close-own`), the rest of it for what its task carries to the handoff. The
+   simpler form, the stop in a cell of its own, costs a handoff an allocation, which the
+   budget counts as a miss. The state a `Signal` allocates is the size it was (asserted now,
+   136 bytes in a release build without zones), and so is the future of a wait on one (128
+   bytes), which is why a handed-off signal's wait is kept in a box. The task of a
+   connection with no step is the size it was, 1,024 bytes optimized, the bound
+   `a_connection_task_fits_a_block_of_1024_bytes` holds it to: an earlier head of this step
+   kept a flag in the task and read 1,032, which failed that test in the hosted release job.
+   The task of a standalone server's connection is 1,248 bytes where it was 1,240, in a task
+   cell of 1,408 both ways, for the note of whether it still holds the receiver (sizes the
+   compiler printed for an optimized build of a small program, not the library's own test
+   build). An `Option` emptied at the handoff needs no such note and kept that task at
+   1,240, but read `switch-own` +0.48%, +0.51% and +0.47% (`13de25b0e0`), at the budget's
+   edge, and was not kept. An earlier head kept the stop in an allocation of its own and
+   asked at the handoff whether it had begun: `switch-own` then read +1.05% with 29
+   allocations (`bc4929d639` against `05e5461ee7`, three windows), over the budget, and was
+   not landed. A later one read the channel's value where the work asked, under a lock every
+   socket of a server shares, and the one after it cloned the receiver for each check, which
+   writes counters they all share. Measured in the library itself, an optimized build,
+   tunnels one `App` handed off with one thread checking each signal 3,000,000 times, three
+   rounds, on one shared 32-CPU host: a check is 10.3 to 10.5 ns with one thread and 10.1 to
+   11.6 ns with eight as kept, where the form that cloned (`86d029ee64`) was 26.7 to 26.8 ns
+   and 398 to 422 ns, and main's own check is 1.2 to 1.6 ns (the reviewer's reading, in the
+   library too). Threads that ask clones of one signal at once share its lock: 482 to 525 ns
+   a check with eight in a tight loop (the reviewer's reading, an upper bound). Measured by
+   the step's reviewer in a program apart, with the code copied into it: a check about 34 ns
+   and about a microsecond with eight threads for the form that read the value; a new wait
+   polled once, 139 to 157 ns with one allocation of 320 bytes, against 42 to 45 ns with
+   none before. Whether a connection was taken at shutdown is read from the flag that closes
+   it after its answer (`unkept`): a head kept it in a bit of its own, on the reading that a
+   request's unread body sets the flag too. It does, but it ends the connection with it, and
+   a connection that has ended commits no switch
+   (`a_switch_with_an_unread_body_starts_unaborted_or_is_refused`), so the bit was dropped.
 2. Switches on `Server`, and one rule for a `101`. The standalone connection makes the
    upgrade offer and commits a helper's `101`; a service with no router that calls none of
    Corten's helpers sees no difference. The commit becomes the same on both connections:
@@ -926,11 +1142,30 @@ to the issue that stays open for them.
    rewritten here, and `Server::serve_on`'s documentation says that handed-off sockets
    outlive the future it returns and are outside the `max_connections` of a server started
    after it. The one rule for a `101` rewrites what says an `App` sends a bare `101` as its
-   head and closes: [design Choice 78](design.md#choice-own-http1)
-   (`docs/design.md:13358-13360`), the guide's protocol-switch paragraph
+   head and closes: [design Choice 78](design.md#choice-own-http1), the guide's protocol-switch paragraph
    (`docs/guide/app.md:3403-3404`), its access-log paragraph, where "a `101` sent as such"
    is then only a committed switch (`docs/guide/app.md:571-575`), and the comment on the
    commit's arm (`h1.rs:2038-2039`).
+
+   Built. The standalone connection reads a head as `App`'s does, so it keeps the offer while
+   the head waits for the service, and its answer check is gone. A `101` that commits no
+   switch goes through the one commit on both connections. On HTTP/1.0, which has no switch,
+   the encoder puts the empty `500` in its place as before, now on a standalone connection too,
+   so that one answer there has no `Cache-Control` line where it had one. The access event of
+   every `101` travels with the answer to the connection, which writes it with the status it
+   sends, and is written with the router's own status if a service around the router drops it.
+   37 of the switch tests in `tests/h1_switch.rs` run a second time with the app's
+   router a tower service on a `Server` (`behind_a_service`).
+
+   Reading: counted, `3fd35f1782` against `eaa42406a7`, instructions a request, medians of five
+   windows. `server-tower-get` 6,740 to 6,631 (-1.62%), its answer check gone; the 14 other cases
+   read are lower too, by 0.02% to 0.33%, and `get-10-log-own` by 2.78% and two allocations, since
+   an HTTP/1.0 request no longer carries a marker for the access log. The kit has no case for two
+   requests, read with copies of it. A WebSocket switch through a router in a tower service costs
+   34,967 and 29 allocations, where `switch-own` on `App` costs 34,120 and 28; the base refused it.
+   An offer that nothing takes (`Upgrade: websocket` to a service with no Corten router, answered
+   `200`) costs 9,529 where it cost 8,176, 1,353 more (+16.5%), and 7 allocations where it made 3:
+   the connection now makes the offer, as `App`'s does, before it can know that no route takes it.
 3. Tunnels on `Server`, and one rule for the offer. The transport's `CONNECT` branch goes
    (`security.rs:2834-2837`), and the `tunnels` setting with it: every connection makes the
    tunnel offer for every HTTP/1.1 authority-form `CONNECT` (item 1 of
@@ -989,7 +1224,7 @@ to the issue that stays open for them.
    tunnel section and example ([CONNECT tunnels](guide/app.md#connect-tunnels)) and its line on moving from
    raw hyper upgrades ([Corten's own connection](guide/app.md#cortens-own-connection));
    [design Choice 78](design.md#choice-own-http1), where a success with no acceptance is
-   "the handler never called `upgrade::tunnel`" (`docs/design.md:13386-13387`); and the
+   "the handler never called `upgrade::tunnel`"; and the
    documentation of `App::connect` (`app.rs:1090-1095`), of `Switch`, which says it is a
    `101` from an `Upgrade` (`upgrade.rs:884-899`), of `SwitchOr`, whose other arm is "the
    request did not ask to switch" (`upgrade.rs:970-971`), and of `Stream`, which names
@@ -1016,6 +1251,24 @@ to the issue that stays open for them.
    endpoint already runs inside the stages (`router.rs:1323-1325`), so the readers have
    their context, and what the handler adds over the closure is the extraction of its
    arguments, a copy of the headers where it takes `HeaderMap` among them.
+
+   Built, before step 3 and step 4. The handler is any function of a `Connect` and up to six
+   readers of the request's parts (`upgrade::ConnectFn`), a trait of its own: its first argument
+   is not a reader, and no later one may read the body, as a route's `Handler` lets the last do.
+   `Connect` holds the offer itself, so the state between admission and claim is gone from the
+   offer. A `Connect` dropped unclaimed leaves the offer open until the connection drops it with
+   the final answer, as before, so a layer that sends one request to the endpoint twice still
+   gets one claim at most. One refusal is new: a `CONNECT` whose target middleware took off the
+   request is a closing `400`, since a `Connect` always has an authority; before, the handler ran
+   and found none. The `407` is the handler's own, from `Option<Caller<T>>` or the headers: a
+   `Caller<T>` that finds nobody is a server's `401`.
+
+   Reading: counted, `2a4a3940c7` against `ff40655cbd`, instructions a request, medians of 21
+   windows: `tunnel-own` 22,166 to 22,094 (-0.32%), `connect-portless-own` 18,385 to 18,459
+   (+0.40%), `switch-own` 34,351 to 34,347, `close-own` 18,142 to 18,204 (+0.34%), the last three
+   with windows that differ by 600 to 2,000 on one build. Of five windows: `connect-tunnel-own`
+   18,044 to 18,036, and `get`, `post`, `unstaged` and `server-tower-get` unchanged to the
+   instruction. No allocation more or fewer; a tunnel makes 29.
 
 ### Decided in review
 
@@ -1167,14 +1420,15 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    its `Connect` and a reader of the request's parts do not give it, and a copy of the
    headers where it reads them is a price an app accepts for the guarantee; no app relies
    on a handler's own `101` going out where the client offered no switch. None is measured,
-   and the handler's shape is not prototyped.
+   and the handler's shape is built (step 5) but no app has used it.
 2. Platform: a `101` ends HTTP on the connection and a `100` asked for comes before it
    (RFC 9110 7.8, 10.1.1); a `2xx` to `CONNECT` makes the connection a tunnel and the request
    has no content (RFC 9110 9.3.6); the target is authority form (RFC 9112 3.2.3); a refused
    `CONNECT` closes (RFC 9931 section 8); the WebSocket handshake (RFC 6455 4.2). Each as
    the code and [design Choice 78](design.md#choice-own-http1) cite it; none was read again
-   for this page. That a server does not switch to a protocol the client did not offer
-   (RFC 9110 7.8) is from memory of the text, and step 2 reads it before it relies on it.
+   for this page. That a server does not switch to a protocol the client did not offer is
+   RFC 9110 7.8's MUST NOT, read for step 2 on 2026-12-29. So is what the same section says of
+   HTTP/1.0, whose `Upgrade` line a server MUST ignore.
 3. Reasoned: admission in one place cannot disagree with itself; a tunnel's admission is a
    type a service cannot name, so it cannot forge one; a switch's admission is a check at
    run time, the deadline stage's context (`upgrade.rs:161-164`), which a service with no
@@ -1219,6 +1473,73 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 10. An app is found to rely on a handler's own `101` where the client offered no switch:
     the looser rule is weighed again, for both connections at once.
 
+### Built beside the steps
+
+Not a handoff step: what a `Server` is given. `corten::Serve`, which no app implements, is an
+infallible tower service, an `App`, or the `Router` taken out of one. `App::server()` is the
+server `serve` gives an app, and a router's error as a tower service is `RouterError`, a type
+with no value, so that the three cannot overlap. An `App` given to a `Server` is served as
+`serve` serves it, with a stop of the caller's own. A `Router` given to one is served on the
+app's connection, with its routes' deadlines kept, none of the app's tasks, and no tunnel
+offer: the connection refuses its `CONNECT` as it does a tower service's, before the router or
+a layer around it has the request. What says that no tunnel is offered is then nothing a layer
+can take off a request or leave behind on another task.
+
+A router is `Clone` and may be on two servers at once, or on one after another. So what a
+stop tells belongs to the server that accepted the request, not to the router: the work a
+handler finishes, a kept page made again apart from its request, and a live stream or a
+feed's open stream. A
+connection is lent its server's number beside its peer's address (two bytes, in what was
+padding: after the peer in the service and the request's future, and after the flags in
+what a server gives each connection, so the connection's task is no larger), and they
+ask by it for their server's work and stop: the streams once, as they are made. A
+server given a router alone counts that work itself, tells it of its own stop and waits for
+it; a server given the app uses the app's, as `serve` does. `serve`, `serve_on` and the
+wrapped two take no number: their stop is the process's drain, which a stream hears by
+itself, so a stream under them looks at the two bytes, finds no server, and pays for no
+lookup and no wait of its own. A request a layer moved to
+another task has no number there and falls back to the app's work, which a router's server
+neither tells nor waits for. So does a request that outlives its server (its connection
+is polled once more after the serving future is dropped, in a `select!` say). The channel each
+connection hears its server's stop on holds the number, and a number is given to no second
+server while anything holds it, so that request finds no server by its own and is not counted
+with, or stopped by, the next. There are 32,767 numbers; the table of them takes 16 bytes for
+each of the most that were held at once. A server that would start while all are held returns
+an error from `serve_on` instead: without a number it could not tell its requests of its stop.
+
+A stream does not wait on the server's one signal but on a copy its thread keeps. A thread
+asks the table once for each server, and again after a server has returned, and the stop
+aborts each thread's copy. With the one signal (`01d93d2f10`), every stream asked the table and
+registered in places all workers share, and cost more with each worker. The cycles of
+`GET /live`, a stream of one fragment, on a router's server with a stop of its own, against
+`1970c8c130` before any of this:
+
+| Per-core workers | One signal, `01d93d2f10` | A copy for each thread, `850adf7b09` |
+| ---: | ---: | ---: |
+| 1 | +4.24% | +0.78% |
+| 2 | +3.68% | +1.07% |
+| 4 | +6.24% | +0.54% |
+| 8 | +12.59% | +1.25% |
+| 16 | +6.79% | +0.52% |
+
+Medians of 12 pairs, the three builds in turn on one host of 32 processors, one placement of
+each build: a diagnostic, not a gate. Instructions are about 1% more in both. The first form of
+the copies (`1f2130967a`), on another such host, read -1.95% to +0.53%.
+
+What it took from the steps above. Of step 2, one half of the first of its two breaking
+notes: a Corten router given to a `Server` switches, since it is served on `App`'s
+connection, which made the offer and committed already, and its callback hears that server's
+stop (step 1). A router inside a service on a `Server` switches since step 2, on the
+standalone connection. Step 3 is as it was: no service on a `Server` is asked about a `CONNECT`.
+
+Reading: measured. A router given to a `Server` changes connection, so its connection's task
+and the service in it are other types (1,232 bytes to 1,024 optimized, in a task cell of 1,408
+and of 1,152), and the router's routes, which every routed request of every app reads, hold
+one pointer more, to what a server keeps of the app (`router::Dispatch`, 280 bytes to 288), as
+does the allocation that holds an app's tower layer, after the layer's service
+([CONTRIBUTING.md](../CONTRIBUTING.md#pull-requests), item 2, kind 3). The pull request
+gives the counts and the cycles.
+
 ### Handoff last checked
 
 1. 2026-12-14, the code and tests cited above, read at `1c6cdb6586`: the offer and the
@@ -1242,6 +1563,37 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    ways to serve an `App`; `Signal`'s and `Abort`'s public items; the guide's tunnel
    example. Read, not prototyped: no handler was written against the proposed `Connect`,
    and the example on this page was not compiled.
+5. 2026-12-27, step 1 as built
+   ([#3761 Tell handed-off work of its own server's stop](https://github.com/corten-run/corten/pull/3761)).
+   Run on one build host, with all features unless said. At `89dcdb2155`: the 22 stop and
+   signal tests, and six deliberate faults in the step's code, each of which fails at least
+   one of them; `a_switch_with_an_unread_body_starts_unaborted_or_is_refused` 40 times; the
+   counts of step 1's record, eleven cases at five windows; Clippy over the workspace. At the
+   merged head `4a94a0a435`, which differs from it in this page alone: the formatter's check
+   and the document checks. In a merge of that head with `main` at `c41ac0c8f9` and
+   [#3763 Give a relay the request to pass on, without the lines that must not go on](https://github.com/corten-run/corten/pull/3763),
+   never published: the library's tests (2,545 passed, 39 ignored), the same without default
+   features (2,007 passed, 27 ignored), the server tests named `per_core` 55 times, and the
+   optimized sizes the record gives. Not run on the merged head alone: the library's whole
+   tests and the doc tests. No cycles were read.
+6. 2026-12-27, [Built beside the steps](#built-beside-the-steps), read and run at the head
+   its pull request names: what `Server` does with each of the three it is given, a
+   `CONNECT` on each, the drain's bound, whether a relay reads the same request through
+   each, and clones of one router on two servers: the work, the kept pages and the live
+   streams of each at the stop of one, and the router served again.
+7. 2026-12-29, step 2 as built: RFC 9110 7.8, read in the RFC Editor's text; the counts of the
+   step's record; and, by test on a `Server` given a tower service with a Corten router in it,
+   37 of the switch tests of `tests/h1_switch.rs`, the callback's signal at that server's stop, at its
+   serving future dropped and during its drain, the socket's close when the callback drops it
+   after the server has returned, an offer that waits for the service (its later bytes, the stop,
+   the idle expiry), and one access event for each `101`. The cycles of a tower service's request,
+   plain and with an offer that nothing takes, are on
+   [#3821 Switch protocols for a tower service on a Server](https://github.com/corten-run/corten/pull/3821).
+8. 2026-12-29, step 5 as built: the counts of the step's record; and, by test, a handler with its
+   caller and state through `app.router()` and through a connection (its `407`, `403` and `501`),
+   one request sent to the endpoint twice, a claim after the refusal was sent, an error and a
+   panic after a claim, and a target that middleware took. RFC 9110 15.5.8 as cited, not read
+   again. No cycles were read.
 
 ## The order it is built in
 
@@ -1423,7 +1775,7 @@ Smallest first, each pull request reviewable and readable alone.
    assertions now refuse a value that keeps other than every stage less a route's words; and a
    route without `allowed_origins` reads its plan through its own value, where step 4's gate by
    scope gave no route of an API that names origins a plan. A planned write is made only for a
-   value that keeps every stage, which no named stack is before step 6. Tests: each word's
+   value that keeps every stage, which no named stack was before step 6. Tests: each word's
    answer against the same route keeping it (`tests::words`), the doctests, the startup
    refusals, and a route without `allowed_origins` reading its plan. The smoke check in
    `examples/card-market` that the step named was not added: no route of that app goes without
@@ -1463,12 +1815,69 @@ Smallest first, each pull request reviewable and readable alone.
    future, 2,848 bytes (2,184 in a release build, as on base), and the job's own command, under
    `/usr/bin/time -v`, peaks at 16,533,532 KB and takes 15 m 52 s against base's 16,210,336 KB and
    15 m 13 s.
-6. Writes and bodies on a named stack: a body reader on a stack that keeps `deadline`
-   (guarantee 2), and the write constructors on a named stack. `unstaged` still answers reads
-   only. Tests: the doctests; a cross-site write refused on a route without security headers,
-   with the full lines on the refusal; the body limit and the deadline while a body arrives
-   on a named stack; a write on a named stack dropping the kept page at its path, answered or
-   dropped. Reading: counted (`post` unchanged, a kit case for a named write).
+6. Built: writes and bodies on a named stack. `without(..)` goes with every method and with
+   actions, and a body reader compiles on a stack that keeps `deadline` (guarantee 2).
+   `unstaged` still answers reads only. No stage changed: the same-origin check, the body limit
+   and the kept answers' write count were read from the route's value or from no word at all, so
+   what kept a write off a named stack was the macro's refusal and the bound on a body reader.
+   The macro now checks each of a route's handlers against its words, where step 5 had one to
+   check, and the bound that a handler's last argument is read from the head
+   (`stage::ReadsNoBody`) holds only where `deadline` is named.
+
+   Three things the step did not say, decided as built:
+
+   1. `without(allowed_origins)` on a write takes away the API's origins from the same-origin
+      check as it does from the answer's lines, so a write from one of them is the 403 any other
+      site's is.
+   2. A planned write is made for a value that names words, as a planned read is
+      ([Choice 28](design.md#choice-fixed-stages)). Step 5's condition on it, a value that keeps
+      every stage, held because no other value could write; kept, it would have made a planned
+      `POST` that names a word cost more than the same `POST` naming none.
+   3. The step asked for a cross-site write refused "on a route without security headers". There
+      is no such route since step 5 left that stage without a word, so the test refuses one on
+      routes naming each word alone and several at once, and holds the refusal's lines to those of
+      the route that names none.
+
+   Tests: the doctests in `corten::stage`; in `tests::words`, the refusal above, a write from an
+   API's origin with and without the word, each method's handlers held to the words, the body
+   limit and the deadline while a body arrives on a named stack, and a write on one dropping
+   what is kept at its path, answered or dropped; in `tests::h1`, a planned named write against
+   the same request through the stages.
+
+   Reading: counted, the kit's whole plan at `90e7ad2517` against `18247eb5ea` on a shared
+   machine. `words-write`, a text `POST` without `allowed_origins`, went from 16,686 instructions
+   a request to 9,866 (-40.9%) and from 10 allocations to 5, since it then takes the planned
+   write; its answer no longer says `Vary: origin`. `post` went from 9,865 to 9,864 and `get` from
+   11,862 to 11,863, no other case on a kept connection rose by more than 0.054%, and every other
+   allocation row and the idle readings were the same. The plan did not pass as counted: four
+   cases that open a connection a request, whose windows on one build differ by up to 411
+   instructions there, read over the +0.5% budget (`close` +310, `connect-tunnel` +259,
+   `post-long-method-byte` +289, `empty-leading-lines` +66). Read again in six alternated rounds
+   of three windows a build, their medians were 18,067.5 to 18,021, 17,891 to 17,888.5, 42,138 to
+   42,144.5 and 12,443 to 12,437: the largest rise is 6.5 (0.015%), `post-long-method-byte`'s. The
+   second reading explains the first and does not replace it: the hosted count decides.
+
+   A step of its own after it, for
+   [#3673 A route cannot take a form post from another site whose origin is not known in advance (sign-in form_post, SAML), nor can an API allow every origin](https://github.com/corten-run/corten/issues/3673):
+   `without(same_origin)` ([A post from any site](#a-post-from-any-site)) and
+   `Api::allow_any_origin`. It had no gate to pass, since neither saves anything. Tests: the
+   doctests in `corten::stage`; in `tests::words`, posts from four kinds of other site against a
+   route that keeps the check, what each way of finding who is asking gets with and without the
+   word, every other check on such a route, and an API's route given the word by hand, which does
+   not start; in `tests::api`, any origin's
+   reads, writes, preflights and switches. A route that names nothing runs what it ran: the word
+   is read only of a write the check has already refused, and what takes the credentials off is a
+   wrapper `staged` gives a route that names it.
+
+   Another, for
+   [#3700 An `any = relay` route answers a write from another site with 403 before the server behind it is asked, and no route can leave that check to that server](https://github.com/corten-run/corten/issues/3700):
+   `unchecked_origin`
+   ([A relay that leaves the check to the server behind it](#a-relay-that-leaves-the-check-to-the-server-behind-it)).
+   Tests: in `tests::relay`, what reaches the server behind of nine kinds of request at a relay of the
+   app, of an area and of an API, each with and without the word; every path left to a `404`, by
+   spelling and by a model of the ways servers read one; what middleware and the error page find; the
+   headers and methods; in `tests::words`, the `Relay` column; the doctests; and the messages in
+   `tests/handler_message.rs`.
 7. A router without `App`: `Router::of(policy)` and `standalone`, with guarantees 8 and 10,
    on the standalone `Server` (its pull request merged as `280189fc7d`); protocol handoff is
    [designed above](#protocol-handoff-without-app) for
@@ -1509,8 +1918,16 @@ Smallest first, each pull request reviewable and readable alone.
 3. An order a route or an app chooses.
 4. `without` on a routes module, an area or the app, which would have a route's stack read in
    two places.
-5. A word for the floor, the same-origin check included, or a router that serves without a
-   host policy.
+5. A word for the rest of the floor, or a router that serves without a host policy. The
+   same-origin check was on this list as "a word for it could only ever be a mistake", which was
+   wrong: a sign-in provider's form comes from another site, one an app cannot always name. For
+   it, not chosen: the word in an API's module, for which no case is known; the word on a
+   write that knows its visitor, which is the forgery the check
+   stops, but for a relay, whose handler acts for nobody; an allowed origin taken from what was
+   posted, which is read after the check and is the sender's to write; the check left on with the
+   credentials taken off for every cross-site
+   write, which would let any site post to every route of every app; and taking off the cookies
+   alone, or only on another site's post.
 6. A setting on a route.
 7. A second builder for the router served alone: it takes the `Policy` and the `Api` an app
    takes.
@@ -1520,6 +1937,8 @@ Smallest first, each pull request reviewable and readable alone.
    reader nobody listed would then be allowed.
 10. Sealed word traits: `answer::Unstaged` is public and apps implement it, and a word that
     an app's own extractor could never go without would send it back to `unstaged`.
+    `stage::UncheckedOrigin` is sealed: a relay's handler passes a request on and has nothing to
+    extract.
 11. Requiring a word beside `without(deadline)` in the macro for a scope with middleware: the
     macro cannot see a scope's middleware, and a route in a scope with none would have to name
     something that saves it nothing. As designed that word was `middleware`, which has none now.
@@ -1551,7 +1970,9 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    linked above. The planned text read uses the same writer and is held against the ordinary
    stages by its own wire tests ([Choice 78](design.md#choice-own-http1)).
 4. Platform: a browser sends `Sec-Fetch-Site`, or `Origin`, on a cross-site write, as
-   `Policy::same_origin` documents (read there, not probed for this page); HttpArena validates
+   `Policy::same_origin` documents (read there, not probed for this page); it sends a
+   `SameSite=Lax` cookie on the top-level `GET` that follows another site's post and not on the
+   post, by the cookie specification's draft (read, not probed); HttpArena validates
    the lines named above and defines Standard as quoted.
 5. Reasoned: a stack that is a subset in one order adds a present and an absent case a layer,
    not an order; a word that takes away keeps a protection when it is forgotten; an allow list
@@ -1562,7 +1983,9 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    the apps that want part of the stages are APIs called by services, behind a gateway; such
    an API needs `Caller<T>` and not the app's health paths; an app that implements a word's
    trait for its extractor keeps the obligation the trait documents, as with
-   `answer::Unstaged`.
+   `answer::Unstaged`; and an app that names `same_origin` makes the three checks the guide shows
+   of what is posted, and one that says `unchecked_origin` has a server behind the route that
+   refuses the writes it does not want, which nothing here can see it do.
 7. Value: Values 6 (higher-level features built from the pieces an app can use directly);
    Values 7 (the default stays production-ready); Values 4 (each combination the defaults
    prevent fails to compile, or at startup where the compiler cannot see it); and correctness
@@ -1586,10 +2009,17 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
 6. A reader or an answer type is added: its row, or its place on no list, is decided with it.
 7. An app's extractor that implements a word's trait is found reading what the stage
    protects, which says the documented obligation is not enough and the traits should close.
-8. A second design ahead of its code needs a page: the two then move to a directory of their
+8. A route needs another site's post and the visitor in one request (a provider whose answer can
+   be read only once, with no store to keep it in), which `same_origin` refuses, other than to pass
+   it on (`unchecked_origin`); a server behind such a relay is found reading a path that was passed
+   on as another scope's or as a route's that Corten checks; an API has a post
+   only a form on a site not known in advance can send; an app that names
+   `same_origin` is found acting for the visitor by a way the page does not list; or browsers stop
+   sending `Sec-Fetch-Site` or start sending a `Lax` cookie on a cross-site post.
+9. A second design ahead of its code needs a page: the two then move to a directory of their
    own, with its rules in CONTRIBUTING.md.
-9. A condition under [Revisit handoff when](#revisit-handoff-when) comes true: it binds as
-   these do.
+10. A condition under [Revisit handoff when](#revisit-handoff-when) comes true: it binds as
+    these do.
 
 ## Last checked
 
@@ -1636,3 +2066,20 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
     not repeated; the maintainer's decision on `compression` and `error_pages` as given that
     day; the readers, their word-trait impls and the `Answer` impls held to the tables by
     `tests::words`; the build and the kit's counts against `e5d11d62f9` in [#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343).
+11. 2026-12-24, step 6: `App::secure`, the kept answers' write count, `App::plans` and the
+    macro's checks read at `18247eb5ea`, the merge this step was built on, and the kit's plan
+    counted at `90e7ad2517` against it.
+12. 2026-12-24, `same_origin`: every `FromRequest`, `FromRequestParts` and
+    `OptionalFromRequestParts` impl read for what it says of who is asking, and held to the table
+    by `tests::words`; OAuth 2.0 Form Post Response Mode 1.0, and `SameSite=Lax` in
+    draft-ietf-httpbis-rfc6265bis-20 (5.6.7: not on a cross-site `POST`, sent on the top-level
+    `GET` a redirect makes of it), OpenID Connect Core 1.0 (3.2.2.11, 15.5.2) and RFC 9700 (2.1,
+    4.4.2), read; SAML's POST binding not read, and no browser or provider run.
+13. 2026-12-27, `unchecked_origin`, at `d131bf62bc`: what a relay passes on and what it leaves to a `404`, by
+    `tests::relay`; the readers held to the `Relay` column by `tests::words`; the path the `url`
+    crate 2.5.9 makes of the model's paths, compared with the model's; no other server run.
+    Read: Tomcat's
+    [`CoyoteAdapter`](https://github.com/apache/tomcat/blob/11.0.x/java/org/apache/catalina/connector/CoyoteAdapter.java),
+    which cuts path parameters, then decodes, then resolves dot segments; and Microsoft's
+    [File path formats on Windows systems](https://learn.microsoft.com/en-us/dotnet/standard/io/file-path-formats#trim-characters),
+    by which a segment loses one last dot and a path all the dots and spaces it ends in.

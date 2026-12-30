@@ -127,7 +127,8 @@
 //! A group of fields is a `Fields` struct put in a form with `#[fields(group)]`, named under its
 //! field (`ship_to.street`), and rows are a map from each row's key to one
 //! (`#[fields(rows)]`), named under the key (`lines[7].qty`), so the key puts each value in its
-//! row and each row's field has its own error:
+//! row and each row's field has its own error. A component that draws one takes its names as
+//! [`Names`]:
 //!
 //! ```
 //! use std::collections::BTreeMap;
@@ -375,8 +376,9 @@
 //!
 //! Rows go as deep as the types do, and the reader goes only as deep as the type it reads, however
 //! many brackets a client sends. A type whose rows reach its own type would let a client choose
-//! the depth, so it does not compile, even where only its values are read. Rows of the type itself
-//! are refused in so many words:
+//! the depth, so it does not compile, even where only its values are read. (A field whose type has
+//! a `Deserialize` of its own can still hold itself; the reader bounds how deep it reads one.) Rows
+//! of the type itself are refused in so many words:
 //!
 //! ```compile_fail
 //! # use std::collections::BTreeMap;
@@ -989,6 +991,9 @@ impl<R: crate::Href + ?Sized, C: Render> Render for KeepQuery<'_, R, C> {
 /// Where a form struct's fields are, written in front of each field's name: implemented by
 /// [`Root`], [`Group`], [`Row`] and [`RowGroup`]. Sealed.
 pub trait Place: Copy + PartialEq + std::hash::Hash + fmt::Debug + private::Sealed {
+    /// The names of `T`'s fields here: [`Names`].
+    #[doc(hidden)]
+    type Names<T: Fields>: Copy + fmt::Debug;
     /// The name `name` here, escaped for HTML.
     #[doc(hidden)]
     fn render(&self, name: &'static str, out: &mut String) {
@@ -1051,6 +1056,7 @@ mod private {
 pub struct Root;
 
 impl Place for Root {
+    type Names<T: Fields> = T::Names;
     #[inline]
     fn render(&self, name: &'static str, out: &mut String) {
         escape_into(name, out)
@@ -1085,6 +1091,7 @@ impl Place for Root {
 pub struct Group(&'static str);
 
 impl Place for Group {
+    type Names<T: Fields> = T::InGroup;
     fn render(&self, name: &'static str, out: &mut String) {
         escape_into(self.0, out);
         out.push('.');
@@ -1150,7 +1157,8 @@ impl<P: Place> Row<'_, P> {
     }
 }
 
-impl<P: Place> Place for Row<'_, P> {
+impl<'k, P: Place> Place for Row<'k, P> {
+    type Names<T: Fields> = T::InRow<'k, P>;
     /// The rows' name where they are (`lines`, or `rules[1].conditions`), the key %-encoded (which
     /// leaves only characters HTML takes as they are), then `.name`, with nothing allocated.
     fn render(&self, name: &'static str, out: &mut String) {
@@ -1220,7 +1228,8 @@ impl<P: Place> fmt::Debug for RowGroup<'_, P> {
     }
 }
 
-impl<P: Place> Place for RowGroup<'_, P> {
+impl<'k, P: Place> Place for RowGroup<'k, P> {
+    type Names<T: Fields> = T::InRowGroup<'k, P>;
     fn render(&self, name: &'static str, out: &mut String) {
         self.row.render(self.group, out);
         if !name.is_empty() {
@@ -1433,6 +1442,54 @@ pub trait Fields {
     #[doc(hidden)]
     fn in_row<'k, P: Place>(at: Row<'k, P>) -> Self::InRow<'k, P>;
 }
+
+/// The names of the form struct `T`'s fields where it is at `P`: what a component that draws a group
+/// or a row takes, so it is written once for every form that has one.
+///
+/// | `T` is | Its names |
+/// | --- | --- |
+/// | the form itself (`Order::FIELDS`) | `Names<Order>` |
+/// | a group, `#[fields(group)]` | `Names<Address, Group>` |
+/// | a row, `#[fields(rows)]` | `Names<Line, Row<'k>>` |
+/// | a row of a row | `Names<Part, Row<'k, Row<'k>>>` |
+/// | a group in a row | `Names<Address, RowGroup<'k>>` |
+///
+/// ```
+/// use std::collections::BTreeMap;
+/// use corten::{form::{Group, Names, Row}, prelude::*};
+///
+/// #[derive(Fields)]
+/// struct Address { street: String }
+/// #[derive(Fields)]
+/// struct Line { qty: u32 }
+/// #[derive(Fields)]
+/// struct Order { #[fields(group)] ship_to: Address, #[fields(rows)] #[serde(default)] lines: BTreeMap<u32, Line> }
+///
+/// #[component]
+/// fn AddressInputs(f: Names<Address, Group>) -> impl Render {
+///     html! { <input name={f.street}> }
+/// }
+/// #[component]
+/// fn LineInputs<'k>(f: Names<Line, Row<'k>>) -> impl Render {
+///     html! { <input name={f.qty}> }
+/// }
+///
+/// let f: Names<Order> = Order::FIELDS;
+/// let drawn = html! { <AddressInputs f={f.ship_to} /><LineInputs f={f.lines.at(&7)} /> }.to_html();
+/// assert_eq!(drawn, r#"<input name="ship_to.street"><input name="lines[7].qty">"#);
+/// ```
+///
+/// A group's names are not a row's, so a component is never given the wrong ones:
+///
+/// ```compile_fail,E0308
+/// use corten::{form::{Group, Names}, prelude::*};
+///
+/// #[derive(Fields)]
+/// struct Address { street: String }
+///
+/// let _: Names<Address, Group> = Address::FIELDS;
+/// ```
+pub type Names<T, P = Root> = <P as Place>::Names<T>;
 
 /// What a group's names hold where another group or rows would be: nothing, since a group holds
 /// plain fields (refused when the app builds).
@@ -1826,7 +1883,26 @@ impl Errors {
         Errors { fields: Vec::new(), form: None, rows: None, refusal: Refusal::Invalid }
     }
 
-    /// Records `message` for `field`, unless the field already has one.
+    /// Records `message` for `field`, unless the field already has one: text, or a message of the
+    /// app's catalog ([`messages!`](crate::i18n::messages!)), with arguments or without.
+    ///
+    /// ```
+    /// use corten::{prelude::*, Refusal};
+    ///
+    /// corten::i18n::messages! { struct Msg { "en" => "src/i18n/en.json" } }
+    ///
+    /// #[derive(Fields)]
+    /// struct Picks { cards: u32, title: String }
+    ///
+    /// let (t, f, mut errors) = (Msg::for_locale("en"), Picks::FIELDS, Errors::new());
+    /// errors.add(f.cards, t.selected(3));
+    /// errors.add(f.title, t.item_image(msg::ItemImage { title: "<Pika>", n: 2 }));
+    /// assert_eq!((errors.get(f.cards), errors.get(f.title)), (Some("3 selected"), Some("<Pika> image 2")));
+    /// errors.add_form(t.item_listing_count(1));
+    /// assert_eq!(errors.form(), Some("1 listing"));
+    /// errors.refuse(Refusal::Conflict, t.item_listing_count(2));
+    /// assert_eq!(errors.form(), Some("2 listings"));
+    /// ```
     pub fn add<P: Place, T>(&mut self, field: FieldName<T, P>, message: impl Into<String>) {
         // The type is for the caller: one copy of the work per place, not per field type.
         self.add_untyped(field.untyped(), message.into())
@@ -3045,10 +3121,109 @@ mod tests {
         // A `HEAD` reads the query as the `GET` it asks about does.
         let Form(picks): Form<Picks> = Form::from_request(request("HEAD", "/?page=3", None, ""), &()).await.unwrap();
         assert_eq!(picks.page, Some(3));
+        let bad_head = Form::<Picks>::from_request(request("HEAD", "/?page=x", None, ""), &()).await.unwrap_err();
+        assert_eq!(bad_head.into_response().status(), StatusCode::BAD_REQUEST, "as its GET is");
         // The content type is matched in any case, its parameters after it.
         let upper = Some("Application/X-WWW-Form-URLEncoded; charset=UTF-8");
         let Form(picks): Form<Picks> = Form::from_request(request("POST", "/", upper, "page=4"), &()).await.unwrap();
         assert_eq!(picks.page, Some(4));
+    }
+
+    /// A name nested past the limit is refused as fields that do not fit are: a body's a 422, a
+    /// query string's a 400, however long the name.
+    #[tokio::test]
+    async fn form_refuses_names_nested_past_the_limit_in_a_body_or_a_query() {
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Tree {
+            #[serde(default)]
+            a: std::collections::BTreeMap<u32, Tree>,
+            b: Option<u32>,
+        }
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Chain {
+            a: Box<Chain>,
+        }
+        fn sent(method: &str, uri: &str, body: String) -> Request {
+            let limit = crate::Signal::with_body_limit(crate::extract::BODY_LIMIT);
+            let req = http::Request::builder().method(method).uri(uri).extension(limit);
+            let req = if method == "POST" { req.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded") } else { req };
+            req.body(crate::body::Body::from(body)).unwrap()
+        }
+        async fn refused<T: DeserializeOwned + fmt::Debug>(method: &str, name: String, status: StatusCode) {
+            let req = match method {
+                "GET" => sent("GET", &format!("/?{name}"), String::new()),
+                _ => sent("POST", "/", name),
+            };
+            let error = Form::<T>::from_request(req, &()).await.unwrap_err();
+            let text = error.to_string();
+            assert!(text.contains("names nest at most 32 deep"), "{}", &text[..text.len().min(200)]);
+            assert_eq!(error.into_response().status(), status);
+        }
+        // A body as long as the default limit takes; a query string as long as a URI can be
+        // (`http` takes 64 KiB).
+        let most = crate::extract::BODY_LIMIT - 3;
+        for times in [17, 5_000, most / 5] {
+            refused::<Tree>("POST", format!("{}b=1", "a[0].".repeat(times)), StatusCode::UNPROCESSABLE_ENTITY).await;
+        }
+        for times in [33, 5_000, most / 2] {
+            refused::<Chain>("POST", format!("{}a=1", "a.".repeat(times)), StatusCode::UNPROCESSABLE_ENTITY).await;
+        }
+        for times in [17, 5_000, 7_000] {
+            refused::<Tree>("GET", format!("{}b=1", "a%5B0%5D.".repeat(times)), StatusCode::BAD_REQUEST).await;
+        }
+        for times in [33, 5_000, 32_000] {
+            refused::<Chain>("GET", format!("{}a=1", "a.".repeat(times)), StatusCode::BAD_REQUEST).await;
+        }
+        let query = format!("/?{}b=1", "a%5B0%5D.".repeat(16));
+        assert!(Form::<Tree>::from_request(sent("GET", &query, String::new()), &()).await.is_ok());
+        let at = format!("{}b=1", "a[0].".repeat(16));
+        assert!(Form::<Tree>::from_request(sent("POST", "/", at), &()).await.is_ok());
+    }
+
+    /// A value read through too many types inside one another (a list or an `Option` of itself)
+    /// is refused as fields that do not fit are, however short the request; a list and an
+    /// `Option` of ordinary values still read.
+    #[tokio::test]
+    async fn form_refuses_a_value_inside_too_many_types() {
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Listed(Vec<Listed>);
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Linked(Option<Box<Linked>>);
+        #[derive(Debug, serde::Deserialize)]
+        #[allow(dead_code)]
+        struct Holds {
+            #[serde(default)]
+            r: Option<Listed>,
+            #[serde(default)]
+            o: Option<Linked>,
+            #[serde(default)]
+            tags: Vec<String>,
+            max: Option<u32>,
+            past: Option<crate::tests::In32<u32>>,
+        }
+        fn sent(method: &str, uri: &str, body: &str) -> Request {
+            let limit = crate::Signal::with_body_limit(crate::extract::BODY_LIMIT);
+            let req = http::Request::builder().method(method).uri(uri).extension(limit);
+            let req = if method == "POST" { req.header(header::CONTENT_TYPE, "application/x-www-form-urlencoded") } else { req };
+            req.body(crate::body::Body::from(body.to_string())).unwrap()
+        }
+        for (method, status) in [("POST", StatusCode::UNPROCESSABLE_ENTITY), ("GET", StatusCode::BAD_REQUEST)] {
+            // The type that ends first: without the bound it reads, and the test fails there.
+            for fields in ["past=1", "r=1", "r=1&r=2", "o=1"] {
+                let req = if method == "GET" { sent(method, &format!("/?{fields}"), "") } else { sent(method, "/", fields) };
+                let error = Form::<Holds>::from_request(req, &()).await.unwrap_err();
+                assert!(error.to_string().contains("a value nests at most 32 types deep"), "{method} {fields}: {error}");
+                assert_eq!(error.into_response().status(), status, "{method} {fields}");
+            }
+            let fields = "tags=a&tags=b&max=3&o=";
+            let req = if method == "GET" { sent(method, &format!("/?{fields}"), "") } else { sent(method, "/", fields) };
+            let Form(read) = Form::<Holds>::from_request(req, &()).await.unwrap();
+            assert_eq!((read.tags, read.max, read.o.is_none()), (vec!["a".to_string(), "b".to_string()], Some(3), true));
+        }
     }
 
     #[cfg(feature = "json")]

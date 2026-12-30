@@ -184,8 +184,8 @@
       ]
     },
     {
-      "name": "a parent's handler that keeps state, on a child's element",
-      "attr": "change:tallies.bump($t)/tallies",
+      "name": "a parent's handler that keeps state, on a child's element with a handler of its own",
+      "attr": "change:tallies.bump($t)/tallies input:shared.log(\"typed\",1,false)",
       "parsed": [
         {
           "type": "change",
@@ -198,6 +198,26 @@
             }
           ],
           "home": "tallies"
+        },
+        {
+          "type": "input",
+          "module": "shared",
+          "name": "log",
+          "args": [
+            {
+              "kind": "v",
+              "value": "typed"
+            },
+            {
+              "kind": "v",
+              "value": 1
+            },
+            {
+              "kind": "v",
+              "value": false
+            }
+          ],
+          "home": null
         }
       ]
     },
@@ -345,6 +365,41 @@
               ]
             }
           ],
+          "home": null
+        }
+      ]
+    },
+    {
+      "name": "an empty JSON object, which is not a group",
+      "attr": "connect:shared.listed($t,{})",
+      "parsed": [
+        {
+          "type": "connect",
+          "module": "shared",
+          "name": "listed",
+          "args": [
+            {
+              "kind": "$t",
+              "owner": null
+            },
+            {
+              "kind": "v",
+              "value": {}
+            }
+          ],
+          "home": null
+        }
+      ]
+    },
+    {
+      "name": "no arguments",
+      "attr": "click:feed.follow()",
+      "parsed": [
+        {
+          "type": "click",
+          "module": "feed",
+          "name": "follow",
+          "args": [],
           "home": null
         }
       ]
@@ -650,8 +705,8 @@
       ]
     },
     {
-      "name": "a group with a message",
-      "attr": "connect:shared.tally(@out,{entity:\"Levels\",label:%[\"\",\"count\",\" selected\"]})",
+      "name": "a group with a message, and a colon in a value",
+      "attr": "connect:shared.tally(@out,{entity:\"Levels: all\",label:%[\"\",\"count\",\" selected\"]})",
       "parsed": [
         {
           "type": "connect",
@@ -670,7 +725,7 @@
                   "entity",
                   {
                     "kind": "v",
-                    "value": "Levels"
+                    "value": "Levels: all"
                   }
                 ],
                 [
@@ -693,7 +748,7 @@
     },
     {
       "name": "a group with a message in another locale",
-      "attr": "connect:shared.tally(@out,{entity:\"Levels\",label:%[\"\",\"count\",\" sélectionnées\"]})",
+      "attr": "connect:shared.tally(@out,{entity:\"Levels: all\",label:%[\"\",\"count\",\" sélectionnées\"]})",
       "parsed": [
         {
           "type": "connect",
@@ -712,7 +767,7 @@
                   "entity",
                   {
                     "kind": "v",
-                    "value": "Levels"
+                    "value": "Levels: all"
                   }
                 ],
                 [

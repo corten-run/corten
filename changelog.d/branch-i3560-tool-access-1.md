@@ -1,1 +1,0 @@
-- With `App::access_log` on, a route an agent calls through a route tool writes an event of its own, target `corten::access::tool`: the tool, and the method, path, route and status it reached. [#3560 A route an agent calls through a route tool writes no access line, so its write is logged only as POST /mcp](https://github.com/corten-run/corten/issues/3560)

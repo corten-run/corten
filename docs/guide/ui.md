@@ -123,10 +123,20 @@ shows itself; `Tooltip` is that element with a script for the browsers that do n
 once they all do. The toaster is not in the top layer, so an open modal `<dialog>` covers it: a form in a dialog answers
 inside the dialog.
 
-A button opens a dialog, or any popover, with no script: `command="show-modal"` (or
-`popovertarget`) and `commandfor={..}`, the dialog's `#[derive(Id)]` id, which a component that
-renders the dialog for its parent takes as a prop of any id type (`I: Id`). A script calls
-`showModal()` only for what a click cannot do, below.
+A button opens a dialog with no script: `command="show-modal"` and `commandfor={..}`, the dialog's
+`#[derive(Id)]` id, which a component that renders the dialog for its parent takes as a prop of any
+id type (`I: Id`). It opens a popover the same way, with `command="show-popover"`, or with
+`popovertarget={..}` alone, the popover's id. A script calls `showModal()` only for what a click
+cannot do, below.
+
+Browsers have had these commands since Chrome and Edge 135, Firefox 144 and Safari 26.2. In an older
+one the runtime loads a module that does them, `commands.js` (1,924 bytes, 963 gzipped), which no other
+browser fetches: `show-modal`, `close` and `request-close` on a `<dialog>`, and `show-popover`,
+`hide-popover` and `toggle-popover` on a popover, where the browser has popovers. Write `type="button"`: in a form, an older browser
+takes a button without a `type` for its submit. The target gets the `command` event there too, an
+app's own (`command="--name"`) included. With JavaScript off, and in
+[an agent's view](scripts.md#in-an-agents-host), which can fetch no module, the browser's own
+commands are all there is ([design Choice 97](../design.md#choice-command-fallback)).
 
 A form in a dialog that the server refuses comes back with the dialog drawn `open`, and when the
 answer is a whole page (a post without the runtime) `open` is all the platform has: the dialog

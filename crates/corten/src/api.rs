@@ -68,7 +68,7 @@ pub struct Api<P> {
     pub(crate) written: Vec<&'static str>,
     /// Those with text after a parameter, for [`crate::route::assert_no_clash_with`].
     with_text: Vec<&'static str>,
-    pub(crate) origins: Vec<String>,
+    pub(crate) origins: Origins,
     deadline: Option<Option<std::time::Duration>>,
     body_limit: Option<usize>,
     errors: Option<ErrorShape>,
@@ -81,7 +81,32 @@ pub struct Api<P> {
     /// Its OpenAPI document, served at the route its module names (`openapi = ApiDoc`).
     #[cfg(feature = "types")]
     openapi: Option<std::sync::Arc<crate::openapi::Served>>,
+    /// Its other modules' operations, each with the path of the document they go in, until the
+    /// module that serves it is added.
+    #[cfg(feature = "types")]
+    more_operations: Vec<(&'static str, crate::openapi::Describe)>,
+    /// Its modules that name no document.
+    #[cfg(feature = "types")]
+    undescribed: Vec<&'static str>,
     types: PhantomData<fn() -> P>,
+}
+
+/// The other sites whose pages may call an API from the browser.
+#[derive(Clone, Default, Debug, PartialEq)]
+pub(crate) enum Origins {
+    #[default]
+    None,
+    /// Each as a browser writes it in `Origin` ([`Api::allow_origin`]).
+    Named(Vec<String>),
+    /// Every site's ([`Api::allow_any_origin`]).
+    Any,
+}
+
+impl Origins {
+    #[inline(always)]
+    pub(crate) fn is_none(&self) -> bool {
+        matches!(self, Origins::None)
+    }
 }
 
 /// How an API writes the failures Corten answers for it ([`Api::errors`]): a status and a
@@ -97,7 +122,7 @@ impl<P: Prefix> Api<P> {
             routes: crate::router::Table::new(),
             written: Vec::new(),
             with_text: Vec::new(),
-            origins: Vec::new(),
+            origins: Origins::None,
             deadline: None,
             body_limit: None,
             errors: None,
@@ -106,6 +131,10 @@ impl<P: Prefix> Api<P> {
             unstaged: Default::default(),
             #[cfg(feature = "types")]
             openapi: None,
+            #[cfg(feature = "types")]
+            more_operations: Vec::new(),
+            #[cfg(feature = "types")]
+            undescribed: Vec::new(),
             types: PhantomData,
         }
     }
@@ -115,8 +144,11 @@ impl<P: Prefix> Api<P> {
     #[cfg(feature = "types")]
     #[doc(hidden)]
     pub fn __openapi<R: TypedRoute<Data = crate::route::NoData>>(mut self, document: crate::openapi::Document) -> Self {
-        assert!(self.openapi.is_none(), "corten: an API has one OpenAPI document");
-        let served = crate::openapi::Served::new(document);
+        assert!(
+            self.openapi.is_none(),
+            "corten: an API has one OpenAPI document: another of its routes modules names it by its path, openapi = crate::api::ApiDoc"
+        );
+        let served = crate::openapi::Served::new(R::PATH, document);
         self.openapi = Some(served.clone());
         let serve = crate::router::get(move || {
             let json = served.json();
@@ -125,11 +157,39 @@ impl<P: Prefix> Api<P> {
         self.route::<R>(crate::Methods::<(), crate::AnyAnswer>(serve, true, None, std::marker::PhantomData))
     }
 
+    /// Used by `#[corten::routes(api = .., openapi = crate::api::ApiDoc)]`: adds the module's
+    /// operations to the document another module of the API serves at `R`, whichever of the two is
+    /// added first. Not a public API.
+    #[cfg(feature = "types")]
+    #[doc(hidden)]
+    pub fn __more_operations<R: TypedRoute + crate::route::__private::ServesDocument>(
+        mut self,
+        describe: crate::openapi::Describe,
+    ) -> Self {
+        self.more_operations.push((R::PATH, describe));
+        self
+    }
+
     /// Without the `types` feature the module's `openapi = ..` is a compile error of its own
-    /// (`__openapi_document!`); this keeps it the only one. Not a public API.
+    /// (`__openapi_document!`); this and the next keep it the only one. Not a public API.
     #[cfg(not(feature = "types"))]
     #[doc(hidden)]
     pub fn __openapi<R: TypedRoute>(self, _: ()) -> Self {
+        self
+    }
+
+    #[cfg(not(feature = "types"))]
+    #[doc(hidden)]
+    pub fn __more_operations<R: TypedRoute>(self, _: ()) -> Self {
+        self
+    }
+
+    /// Used by a `#[corten::routes(api = ..)]` module with no `openapi`: when the API has a document,
+    /// a debug build says at startup that the module's routes are not in it. Not a public API.
+    #[doc(hidden)]
+    pub fn __undescribed(#[allow(unused_mut)] mut self, #[allow(unused_variables)] module: &'static str) -> Self {
+        #[cfg(feature = "types")]
+        self.undescribed.push(module);
         self
     }
 
@@ -407,14 +467,63 @@ impl<P: Prefix> Api<P> {
     /// `Access-Control-Allow-Origin` itself if a site reads it): the app's pages still refuse
     /// writes from it. The site
     /// authenticates with a token: a write from it that carries cookies is refused, and no
-    /// `Access-Control-Allow-Credentials` is sent. It takes an origin as
+    /// `Access-Control-Allow-Credentials` is sent. Its scripts can read an answer's `Location`,
+    /// `Retry-After`, `WWW-Authenticate` and `Content-Disposition`, which Corten names in
+    /// `Access-Control-Expose-Headers` when the answer has them; a handler or a middleware exposes
+    /// a header of the app's own by adding `Access-Control-Expose-Headers` itself. It takes an origin as
     /// [`crate::security::Policy::allow_origin`] does, and keeps it as a browser writes it in
     /// `Origin` (`https://partner.example:443/` is `https://partner.example`), including the
     /// scheme an app's webview or a browser extension sends (`capacitor://localhost`,
     /// `chrome-extension://<id>`); anything else, including a scheme no page sends from (`file`,
-    /// `ws`, `ftp`, ...), is a startup panic.
+    /// `ws`, `ftp`, ...), is a startup panic. An API every site may call says
+    /// [`Api::allow_any_origin`], beside which this adds nothing.
     pub fn allow_origin(mut self, origin: &str) -> Self {
-        self.origins.push(crate::security::allowed_origin("Api::allow_origin", origin));
+        assert!(origin != "*", "corten: Api::allow_origin takes one origin, not \"*\": Api::allow_any_origin allows every one");
+        let origin = crate::security::allowed_origin("Api::allow_origin", origin);
+        match &mut self.origins {
+            Origins::None => self.origins = Origins::Named(vec![origin]),
+            Origins::Named(origins) => origins.push(origin),
+            Origins::Any => {}
+        }
+        self
+    }
+
+    /// Any site's pages may call these routes from the browser (CORS), for a public API whose
+    /// callers are not known in advance: [`Api::allow_origin`] for every origin there is, `null`
+    /// (a sandboxed frame, a local file) among them, under the same rule. A caller authenticates
+    /// with a token its script sends: a write from another site that carries cookies is refused,
+    /// and no `Access-Control-Allow-Credentials` is sent, so no other site's script reads an
+    /// answer made for the visitor's cookies. Every answer says
+    /// `Access-Control-Allow-Origin: *`, whoever asked, so `Vary` does not name `Origin` and one
+    /// cached copy serves every site. It is this API's alone: one nested in it allows only what it
+    /// says itself, and a route of its that says `without(allowed_origins)` allows no other site.
+    ///
+    /// The rule knows a browser's cookies and nothing else it sends unasked. Do not say this of
+    /// an API that takes a password the browser keeps (HTTP `Basic`), a client's certificate, or
+    /// the network a request comes from for who is asking: any page could then write as its
+    /// visitor.
+    ///
+    /// ```
+    /// use corten::prelude::*;
+    ///
+    /// #[corten::routes(api = V1)]
+    /// mod v1 {
+    ///     #[route("/v1")]
+    ///     pub struct V1;
+    ///
+    ///     #[route("/v1/rate", get = rate)]
+    ///     pub struct Rate;
+    /// }
+    ///
+    /// async fn rate() -> &'static str {
+    ///     "1.25"
+    /// }
+    ///
+    /// let app = App::new(Routes::new()).api(|api| v1::api(api).allow_any_origin());
+    /// # let _ = app.router();
+    /// ```
+    pub fn allow_any_origin(mut self) -> Self {
+        self.origins = Origins::Any;
         self
     }
 }
@@ -422,9 +531,9 @@ impl<P: Prefix> Api<P> {
 /// An [`Api`] in use: its prefix and settings, without the routes.
 pub(crate) struct Mount {
     pub prefix: String,
-    /// The origins it allows ([`Api::allow_origin`]): its own alone, never taken from an API around
-    /// it, so nesting grants no other site anything.
-    origins: Vec<String>,
+    /// The origins it allows ([`Api::allow_origin`], [`Api::allow_any_origin`]): its own alone,
+    /// never taken from an API around it, so nesting grants no other site anything.
+    origins: Origins,
     /// Its deadline ([`Api::deadline`]): its own, else that of the nearest API around it that set
     /// one ([`Mount::inherit`]); the router takes an area's around it into its scope
     /// ([`crate::app::Scope`]) when neither did.
@@ -452,6 +561,15 @@ pub(crate) struct Mount {
 
 impl Mount {
     pub fn new<P>(prefix: String, api: &Api<P>) -> Self {
+        #[cfg(feature = "types")]
+        match &api.openapi {
+            Some(served) => served.complete(&api.more_operations, &api.undescribed),
+            None => assert!(
+                api.more_operations.is_empty(),
+                "corten: a routes module of App::api({prefix:?}) adds its routes to the OpenAPI document at {}, but the API serves none: add the module that has that route to the API too",
+                api.more_operations[0].0
+            ),
+        }
         Mount {
             prefix,
             origins: api.origins.clone(),
@@ -496,24 +614,42 @@ impl Mount {
         self.middleware = outer.middleware.iter().chain(self.middleware.iter()).cloned().collect();
     }
 
-    pub fn origins(&self) -> &[String] {
+    pub fn origins(&self) -> &Origins {
         &self.origins
     }
 
-    /// The request's `Origin` when it is one of this mount's, for the CORS headers.
+    /// The request's `Origin` when it is one this mount allows, for the CORS headers and for a
+    /// write the same-origin check is then not asked of.
     pub fn allowed_origin<'h>(&self, origin: Option<&'h HeaderValue>) -> Option<&'h HeaderValue> {
         let origin = origin?;
-        let text = origin.to_str().ok()?.trim_end_matches('/');
-        self.origins.iter().any(|o| o.eq_ignore_ascii_case(text)).then_some(origin)
+        match &self.origins {
+            Origins::None => None,
+            Origins::Named(origins) => {
+                let text = origin.to_str().ok()?.trim_end_matches('/');
+                origins.iter().any(|o| o.eq_ignore_ascii_case(text)).then_some(origin)
+            }
+            Origins::Any => Some(origin),
+        }
     }
 
-    /// The answer to a CORS preflight from one of this mount's origins.
+    /// True when the request's `Origin` is one this mount allows and it carries no cookies: a site
+    /// allowed for an API authenticates with a token, so what it sends with the user's cookies (a
+    /// `SameSite=None` session and `credentials: "include"`) is refused like any cross-site write.
+    pub fn admits(&self, headers: &HeaderMap) -> bool {
+        !headers.contains_key(header::COOKIE) && self.allowed_origin(headers.get(header::ORIGIN)).is_some()
+    }
+
+    /// The answer to a CORS preflight from one of this mount's origins (`origin`, which
+    /// [`Mount::allowed_origin`] gave), or to any where it allows every origin. The method and the
+    /// headers are the ones asked for and never `*`, which would leave `Authorization` out.
     pub fn preflight(&self, method: &Method, headers: &HeaderMap, origin: Option<&HeaderValue>) -> Option<Response> {
         if method != Method::OPTIONS {
             return None;
         }
         let asked = headers.get(header::ACCESS_CONTROL_REQUEST_METHOD)?.clone();
-        let origin = origin?.clone();
+        // One that allows any origin reads none, so the answer varies on none.
+        let (origin, vary) =
+            if matches!(self.origins, Origins::Any) { (ANY, ANY_PREFLIGHT_VARY) } else { (origin?.clone(), PREFLIGHT_VARY) };
         let mut res = StatusCode::NO_CONTENT.into_response();
         let out = res.headers_mut();
         out.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
@@ -522,24 +658,52 @@ impl Mount {
             out.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, asked.clone());
         }
         out.insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("3600"));
-        out.insert(header::VARY, HeaderValue::from_static(PREFLIGHT_VARY));
+        out.insert(header::VARY, HeaderValue::from_static(vary));
         Some(res)
     }
 
-    /// Adds the CORS headers to a response, when this mount allows any origin.
+    /// Adds the CORS headers to a response, when this mount allows an origin. One that allows any
+    /// says so to every request, so its answer is the same whoever asked and varies on no origin.
     pub fn cors(&self, origin: Option<HeaderValue>, res: &mut Response) {
-        if self.origins.is_empty() {
-            return;
-        }
         let headers = res.headers_mut();
-        headers.append(header::VARY, HeaderValue::from_static("origin"));
+        let origin = match &self.origins {
+            Origins::None => return,
+            Origins::Named(_) => {
+                headers.append(header::VARY, HeaderValue::from_static("origin"));
+                origin
+            }
+            Origins::Any => Some(ANY),
+        };
         if let Some(origin) = origin {
             headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+            // Appended, so names the app exposes itself stay.
+            for (name, exposed) in &EXPOSED {
+                if headers.contains_key(name) {
+                    headers.append(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static(exposed));
+                }
+            }
         }
     }
 }
 
+/// The headers of an answer a script on an allowed origin may read beyond the few a browser always
+/// shows it (Fetch, "CORS-safelisted response-header name"), named in an answer that has them:
+/// where a new record is, when to try again, how to authenticate (for an MCP client,
+/// where to get a token) and the name of a file. Each is one Corten writes, or gives a handler a
+/// way to write, for the client to act on; an app exposes others, its own, itself.
+static EXPOSED: [(HeaderName, &str); 4] = [
+    (header::LOCATION, "location"),
+    (header::RETRY_AFTER, "retry-after"),
+    (header::WWW_AUTHENTICATE, "www-authenticate"),
+    (header::CONTENT_DISPOSITION, "content-disposition"),
+];
+
 const PREFLIGHT_VARY: &str = "origin, access-control-request-method, access-control-request-headers";
+const ANY_PREFLIGHT_VARY: &str = "access-control-request-method, access-control-request-headers";
+
+/// `Access-Control-Allow-Origin` of an API that allows any ([`Api::allow_any_origin`]). A browser
+/// refuses it for a request sent with cookies (Fetch, CORS check).
+const ANY: HeaderValue = HeaderValue::from_static("*");
 
 /// Whether `route`, a path as written outside `prefix`, can match a path under `prefix`: its
 /// text before the first parameter leads to the prefix (`/` and `/api/` lead to `/api/items`).
@@ -720,10 +884,15 @@ pub(crate) fn render_json_failure(res: Response, dev: bool, shape: Option<&Error
         detail
     };
     let shown = shown(status, detail, dev);
+    // Only what the client may see: a hidden 5xx's message is not replaced by a stand-in.
+    let open = dev || !status.is_server_error();
+    // Of the refusal alone: an answer a middleware wrote over it has none.
+    let fields = crate::extract::RefusedField::of(&res).filter(|_| shape.is_none()).map_or_else(String::new, |field| {
+        format!(r#","fields":{{{}:{}}}"#, json_string(&field.name), json_string(&field.message))
+    });
     let body = match shape {
         Some(ErrorShape(write)) => write(status, shown),
-        // Only a detail the client may see: a hidden 5xx's message is not replaced by a stand-in.
-        None => problem(status, detail.filter(|_| dev || !status.is_server_error()).unwrap_or(""), "").into_bytes(),
+        None => problem(status, detail.filter(|_| open).unwrap_or(""), &fields).into_bytes(),
     };
     let (mut parts, _) = res.into_parts();
     parts.headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(if shape.is_some() { JSON } else { PROBLEM }));
@@ -938,7 +1107,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "corten: Api::allow_origin takes one origin")]
+    #[should_panic(expected = "corten: Api::allow_origin takes one origin, not \"*\": Api::allow_any_origin allows every one")]
     fn an_allowed_origin_is_one_origin() {
         let _ = Api::<ApiRoot>::new().allow_origin("*");
     }
@@ -987,17 +1156,21 @@ mod tests {
             .allow_origin("capacitor://localhost:80");
         assert_eq!(
             api.origins,
-            [
-                "https://partner.example",
-                "https://a.example:8443",
-                "http://[::1]",
-                "https://my_app.partner.example",
-                "capacitor://localhost",
-                "tauri://localhost",
-                "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
-                "moz-extension://0b7d2b6e-6d2f-4b8e-9f0a-1c2d3e4f5a6b",
-                "capacitor://localhost:80",
-            ]
+            Origins::Named(
+                [
+                    "https://partner.example",
+                    "https://a.example:8443",
+                    "http://[::1]",
+                    "https://my_app.partner.example",
+                    "capacitor://localhost",
+                    "tauri://localhost",
+                    "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+                    "moz-extension://0b7d2b6e-6d2f-4b8e-9f0a-1c2d3e4f5a6b",
+                    "capacitor://localhost:80",
+                ]
+                .map(String::from)
+                .to_vec()
+            )
         );
     }
 

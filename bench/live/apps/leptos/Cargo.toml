@@ -10,7 +10,7 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-leptos = "=0.8.22"
+leptos = "=0.8.23"
 leptos_axum = { version = "=0.8.10", optional = true }
 axum = { version = "0.8", optional = true }
 any_spawner = { version = "0.3", features = ["tokio"], optional = true }

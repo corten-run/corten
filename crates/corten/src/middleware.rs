@@ -8,7 +8,10 @@
 //! 1. Compression is negotiated (`Accept-Encoding`); it is applied last.
 //! 2. A request for a host the app does not answer to gets `421` and nothing else, and one HTTP
 //!    does not allow `400` ([`crate::security::Policy::host`]); a write another site sent is refused
-//!    ([`crate::Failure::CrossSite`]).
+//!    ([`crate::Failure::CrossSite`]), but a post to a route that says `without(same_origin)`,
+//!    which goes on without its `Cookie` and `Authorization` ([`crate::stage::WithoutSameOrigin`]),
+//!    and any to a relay that says `unchecked_origin`, whose handler alone finds the two
+//!    ([`crate::stage::UncheckedOrigin`]).
 //! 3. The request gets its [`crate::Signal`], its nonce and the app.
 //! 4. The deadline and the panic catch start ([`crate::Failure::TimedOut`],
 //!    [`crate::Failure::Panicked`]).
@@ -28,7 +31,8 @@
 //!    A [`crate::Public`] page, JSON, text or file the app has kept is given here in the handler's place
 //!    ([`crate::App::kept_answers`], `docs/design.md#choice-kept-pages`): 1 to 5 ran for its
 //!    request as for any other, and 7 and 8 follow, so a middleware meets every request and sees
-//!    the kept page as it would the handler's answer.
+//!    the kept page as it would the handler's answer. That holds past its lifetime too, for one
+//!    given in a failed handler's place; one made again in the background meets no middleware.
 //! 7. A failure becomes its route's answer: JSON for a JSON route or a data client, the app's
 //!    error page for a browser ([`crate::App::error_page`]). For a failure the request is at fault
 //!    for (an unknown URL, a wrong method, a method no route in the app has (the router's 501), a
@@ -52,11 +56,12 @@
 //! added to the MCP request). The MCP request that asked for it met the app's middleware before,
 //! so the call carries `agent::ToolCall` in its extensions, which only Corten constructs. A limit
 //! the MCP request went through too (a rate limit of each client's requests) may skip counting
-//! the call, and a concurrency limit whose place the MCP request holds should not take a second
-//! one for it; a limit of a route's or a method's requests, which never counted the MCP request,
-//! counts and limits the call. One that only adds headers to its answer may pass the call on,
-//! since a tool's result takes nothing of them. The mark is no authorization. An [`crate::App::layer`] does not
-//! see the call, so a check by path or method belongs here, in middleware.
+//! the call only where it counted the MCP request against the same client, and a concurrency
+//! limit whose place the MCP request holds until it is answered should not take a second one for
+//! it; a limit of a route's or a method's requests, which never counted the MCP request, counts
+//! and limits the call. One that only adds headers to its answer may pass the call on, since a
+//! tool's result takes nothing of them. The mark is no authorization. An [`crate::App::layer`]
+//! does not see the call, so a check by path or method belongs here, in middleware.
 //!
 //! Whatever a middleware answers (a 429) leaves through 7 and 8 like a handler's answer. A header
 //! it sets on a failure (a request id, `Retry-After`) stays on the error page. A middleware that
@@ -225,6 +230,10 @@ pub(crate) trait Erased: Send + Sync + 'static {
 
     /// Its type's name, for a refusal at startup that names it.
     fn name(&self) -> &'static str;
+
+    /// The stages of a scope whose first middleware this is, with its future in theirs and not in
+    /// a box of its own: made here, the one place that knows its type once it is erased.
+    fn around(self: Arc<Self>, around: crate::app::Around<'_>) -> Arc<dyn crate::router::Stages>;
 }
 
 impl<M: Middleware> Erased for M {
@@ -234,6 +243,10 @@ impl<M: Middleware> Erased for M {
 
     fn name(&self) -> &'static str {
         std::any::type_name::<M>()
+    }
+
+    fn around(self: Arc<Self>, around: crate::app::Around<'_>) -> Arc<dyn crate::router::Stages> {
+        around.first(self)
     }
 }
 

@@ -123,7 +123,10 @@ impl Module {
             }
         }
         let keeps = keeps(&source).map_err(at)?;
-        let served = crate::comments::strip(&source);
+        let mut served = crate::comments::strip(&source);
+        if opens_no_stream(std::env::var("CARGO_PKG_NAME").ok().as_deref()) {
+            served.push_str(OPENS_NO_STREAM);
+        }
         Ok(Module { name, file, path: path.display().to_string(), served, handlers, groups, keeps, imports, siblings })
     }
 
@@ -340,8 +343,9 @@ fn param_path(param: &Param) -> TokenStream {
     }
 }
 
-/// A group: `pub struct Selection<A0: Arg<..>, ..> { pub rows: A0, .. }`, a marker type its
-/// handlers' parameters name, and how it is written: `{rows:*row,all:@all}`.
+/// A group: `pub struct Selection<__CortenA0: Arg<..>, ..> { pub rows: __CortenA0, .. }`, a marker
+/// type its handlers' parameters name, and how it is written: `{rows:*row,all:@all}`. The script
+/// names the struct, and could name it `A0`, so the type parameters have reserved names.
 fn group(g: &ArgGroup, file: &str, site: Option<&str>) -> TokenStream {
     let name: TokenStream = TokenTree::Ident(Ident::new(&g.name, Span::call_site())).into();
     let marker = param_path(&Param::Group(g.name.clone()));
@@ -350,7 +354,7 @@ fn group(g: &ArgGroup, file: &str, site: Option<&str>) -> TokenStream {
     let mut fields = TokenStream::new();
     let mut writes = TokenStream::new();
     for (i, (field, param)) in g.fields.iter().enumerate() {
-        let ty: TokenStream = TokenTree::Ident(Ident::new(&format!("A{i}"), Span::call_site())).into();
+        let ty: TokenStream = TokenTree::Ident(Ident::new(&format!("__CortenA{i}"), Span::call_site())).into();
         let path = param_path(param);
         let ident: TokenStream = TokenTree::Ident(rust_ident(field, i)).into();
         bounded.extend(q("__A0: __A1,", &[ty.clone(), argument_bound(param, site)]));
@@ -377,9 +381,9 @@ fn group(g: &ArgGroup, file: &str, site: Option<&str>) -> TokenStream {
     )
 }
 
-/// `[package.metadata.corten] scripts = "ui"` in the crate's Cargo.toml: a library's prefix for
-/// the names it puts in the page, its scripts (`ui.combo_box`) and its components' roots
-/// (`data-scope="ui-combo-box"`), so they never meet an app's.
+/// `[package.metadata.corten] scripts = "shop"` in the crate's Cargo.toml: a library's prefix for
+/// the names it puts in the page, its scripts (`shop.combo_box`) and its components' roots
+/// (`data-scope="shop-combo-box"`), so they never meet an app's.
 pub fn prefix() -> Option<String> {
     let dir = std::env::var("CARGO_MANIFEST_DIR").ok()?;
     let manifest = std::fs::read_to_string(Path::new(&dir).join("Cargo.toml")).ok()?;
@@ -402,21 +406,25 @@ pub fn prefix() -> Option<String> {
     None
 }
 
+/// What a script of corten-ui's ends with. The runtime takes an `on:connect` of a module that exports
+/// it to open no stream (`streams` in `corten.js`), and of any other, whatever its name, to open one.
+/// A function, as an MCP App view takes a script's exports to be.
+const OPENS_NO_STREAM: &str = "export function $opensNoStream() {}\n";
+
+/// Whether the scripts of `package`, the crate being built, open no stream: corten-ui's.
+fn opens_no_stream(package: Option<&str>) -> bool {
+    package == Some("corten-ui")
+}
+
 /// A JavaScript name as a Rust identifier: as is, raw for a Rust keyword, `a{i}` otherwise.
 fn rust_ident(name: &str, i: usize) -> Ident {
-    const KEYWORDS: &[&str] = &[
-        "as", "async", "await", "break", "const", "continue", "dyn", "else", "enum", "extern", "fn", "for", "if", "impl", "in",
-        "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static", "struct", "trait", "type", "unsafe",
-        "use", "where", "while", "yield", "macro", "box", "priv", "final", "override", "abstract", "become", "do", "typeof",
-        "unsized", "virtual", "try", "gen",
-    ];
     let plain = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     if !plain {
         Ident::new(&format!("a{i}"), Span::call_site())
     } else if matches!(name, "self" | "Self" | "super" | "crate" | "_") {
         Ident::new(&format!("{name}_"), Span::call_site())
-    } else if KEYWORDS.contains(&name) {
+    } else if crate::names::KEYWORDS.contains(&name) {
         Ident::new_raw(name, Span::call_site())
     } else {
         Ident::new(name, Span::call_site())
@@ -2927,6 +2935,14 @@ export function toggled(event, sel, c, level, done, cleared, n) {}
         // A type imported in JSDoc alone loads nothing.
         let typed = "/** @import { ScreenUrl } from \"corten/read\" */\nexport function f() {}\n";
         assert!(parse_all(typed).unwrap().3.is_empty());
+    }
+
+    /// By the crate, not by its scripts' prefix: another library with `scripts = "ui"` builds, and
+    /// what its `on:connect` opens counts.
+    #[test]
+    fn only_corten_ui_s_scripts_open_no_stream() {
+        assert!(opens_no_stream(Some("corten-ui")));
+        assert!(!opens_no_stream(Some("shop-ui")) && !opens_no_stream(Some("corten-ui-extra")) && !opens_no_stream(None));
     }
 
     #[test]

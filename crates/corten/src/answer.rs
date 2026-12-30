@@ -1731,9 +1731,12 @@ impl Answer for StatusCode {
 /// was written for (its scripts' nonces and hosts). Without one, the app's applies. Corten does
 /// not compress it: its encoding is the upstream's (forward the client's `Accept-Encoding` to
 /// have the upstream compress, with an HTTP client that does not decode the body: for reqwest,
-/// without its `gzip`, `brotli` and `zstd` features). When the client
-/// leaves, the body is dropped, and with it the upstream request. What else to drop
-/// (`Set-Cookie`, say) is the route's to decide before it builds the answer.
+/// without its `gzip`, `brotli` and `zstd` features). When the client leaves, a body marked with
+/// [`Body::ends_with_client`] is dropped once its output has flushed, and with it the upstream
+/// request; an unmarked body keeps the ordinary half-close rule. Mark an open stream, such as an
+/// event stream, and not a file or another answer that ends by itself, which a client may still be
+/// reading after it closes its sending side. What else to drop (`Set-Cookie`, say) is the route's
+/// to decide before it builds the answer. The request to pass on is a [`crate::RelayRequest`].
 ///
 /// ```
 /// use corten::{http::{Body, HeaderMap, StatusCode}, prelude::*, Relay};
@@ -1751,30 +1754,7 @@ pub struct Relay(Response);
 impl Relay {
     /// The answer with `status`, `headers` (hop-by-hop ones removed) and `body`.
     pub fn new(status: StatusCode, mut headers: http::HeaderMap, body: Body) -> Self {
-        use http::header;
-        let named: Vec<String> = headers
-            .get_all(header::CONNECTION)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(','))
-            .map(|name| name.trim().to_ascii_lowercase())
-            .filter(|name| !name.is_empty())
-            .collect();
-        for name in &named {
-            headers.remove(name.as_str());
-        }
-        for name in [
-            header::CONNECTION,
-            header::PROXY_AUTHENTICATE,
-            header::PROXY_AUTHORIZATION,
-            header::TE,
-            header::TRAILER,
-            header::TRANSFER_ENCODING,
-            header::UPGRADE,
-        ] {
-            headers.remove(name);
-        }
-        headers.remove("keep-alive");
+        crate::relay::leave_out_the_connections(&mut headers);
         let features = headers.contains_key("permissions-policy");
         let mut res = Response::new(body);
         *res.status_mut() = status;
@@ -1822,7 +1802,8 @@ impl Answer for Relay {
 /// as any `Public` handler cannot. A [`Public::new`] one of 1,024 bytes or more, whatever its
 /// type (a CSV, an SVG, a PNG, a PDF), is kept by the app
 /// as `Public` text is, with its headers, and given again in the handler's place to a request
-/// that shows nothing about who asks, until its lifetime ends
+/// that shows nothing about who asks, for its lifetime and past it as its `stale_while_revalidate`
+/// and `stale_if_error` say
 /// ([`App::kept_answers`](crate::App::kept_answers)): the app then holds a second copy of its
 /// bytes while it is kept, and makes its `ETag` once and not for each such request. Any other from such
 /// a route is the handler's for every request: a smaller one, a stream, an immutable one, one
@@ -2259,6 +2240,28 @@ pub(crate) struct Relayed {
 /// Fragments streamed to `<corten-live>`: what [`crate::live`] gives.
 pub struct LiveResponse(pub(crate) Response);
 
+impl LiveResponse {
+    /// Marks this stream as ending when its client closes, as [`Body::ends_with_client`] does a
+    /// body: for a [`crate::live`] stream that never ends by itself, such as one of every later
+    /// message in a room. [`crate::live_watch`] marks its own.
+    ///
+    /// Do not mark a stream that ends (a part sent when it is ready, a job's progress): a client
+    /// that closed only its sending side would lose the fragments it still waits for.
+    ///
+    /// ```
+    /// use corten::LiveResponse;
+    /// use futures_util::{stream, StreamExt};
+    ///
+    /// async fn open() -> LiveResponse {
+    ///     let first = stream::iter([String::from("<p id=\"n\">1</p>")]);
+    ///     corten::live(first.chain(stream::pending())).ends_with_client()
+    /// }
+    /// ```
+    pub fn ends_with_client(self) -> Self {
+        LiveResponse(self.0.map(Body::ends_with_client))
+    }
+}
+
 impl IntoResponse for LiveResponse {
     #[inline]
     fn may_share() -> sealed::MayShare {
@@ -2460,6 +2463,8 @@ impl<A: Shareable> Public<A> {
     }
 
     /// After `max_age`, a cache may still serve it for up to `stale` while it fetches a fresh one.
+    /// The app does so with an answer it keeps ([`crate::App::kept_answers`]), whose handler makes
+    /// it again in the background; not with `shared`, as for `stale_if_error`.
     pub fn stale_while_revalidate(mut self, stale: Duration) -> Self {
         self.cache = self.cache.stale_while_revalidate(stale);
         self
@@ -2472,7 +2477,8 @@ impl<A: Shareable> Public<A> {
     /// the answer is sent privately, since RFC 5861 does not limit it to shared caches.
     /// `s-maxage` forbids a shared cache to serve the response stale (RFC 9111, 5.2.2.10), so a
     /// shared cache that follows RFC 9111 serves neither stale directive on an answer that also has
-    /// `shared`.
+    /// `shared`. The app follows it too with an answer it keeps ([`crate::App::kept_answers`]),
+    /// given when the handler answers one of those, panics or passes its deadline.
     pub fn stale_if_error(mut self, if_error: Duration) -> Self {
         self.cache = self.cache.stale_if_error(if_error);
         self
@@ -2690,8 +2696,9 @@ impl<A: Answer + Shareable> Answer for Public<A> {
 
 /// An answer nothing may keep, not even the browser's own cache (`Cache-Control: private, no-store`,
 /// `private` for a CDN that ignores a bare `no-store`): a statement, a one-time code.
-/// `async fn statement(req: Req) -> NoStore<HtmlResult>`. The browser's back/forward cache may not
-/// restore the page either. It applies to a failure the handler returns too: the error page that
+/// `async fn statement(req: Req) -> NoStore<HtmlResult>`. Back asks the server again for a page that
+/// holds one the runtime drew; for one the browser loaded in full, its back/forward cache decides
+/// (Chromium may show it again until a cookie changes). It applies to a failure the handler returns too: the error page that
 /// replaces it is `private, no-store`. A request refused before the handler runs
 /// (a path that does not parse), a handler that panics and one past its deadline never reach it:
 /// their error page is never shared either, but is `private, no-cache` unless a middleware's
@@ -2970,6 +2977,7 @@ macro_rules! holds {
     ([$($before:ident)*] [] [$($at:tt)*]) => {};
     ([$($before:ident)*] [$here:ident $($after:ident)*] [$at:tt $($rest:tt)*]) => {
         impl<T, $($before,)* $($after,)*> Holds<T, At<$at>> for ($($before,)* T, $($after,)*) {}
+        impl<T, $($before,)* $($after,)*> held::Sealed<T, At<$at>> for ($($before,)* T, $($after,)*) {}
         holds!([$($before)* $here] [$($after)*] [$($rest)*]);
     };
 }
@@ -2998,8 +3006,8 @@ macro_rules! arities {
         impl<$($ty: Unstaged,)*> AllUnstaged for ($($ty,)*) {}
         impl<const DEADLINE: bool, const ERROR_PAGES: bool, $($ty: crate::stage::Reads<DEADLINE, ERROR_PAGES>,)*>
             crate::stage::AllRead<DEADLINE, ERROR_PAGES> for ($($ty,)*) {}
-        // A handler's `Signature` names how its last argument is read first: from the head alone.
-        impl<M: crate::stage::FromTheHead, $($ty,)*> crate::stage::ReadsNoBody for (M, $($ty,)*) {}
+        impl<const SAME_ORIGIN: bool, $($ty: crate::stage::Crosses<SAME_ORIGIN>,)*> crate::stage::AllCross<SAME_ORIGIN> for ($($ty,)*) {}
+        impl<$($ty: crate::stage::UncheckedOrigin,)*> crate::stage::AllUnchecked for ($($ty,)*) {}
 
         holds!([] [$($ty)*] [0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15]);
     };
@@ -3028,19 +3036,45 @@ pub struct At<const N: usize>;
 
 /// The handler's arguments include `T` (`I` is where, found by the compiler). A routes module
 /// with `caller = Viewer` holds every handler in it to taking `Caller<Viewer>`, and a route with a
-/// parameter in its path its handlers to taking its `Params`.
+/// parameter in its path its handlers to taking its `Params`. Sealed, so an app cannot say a handler
+/// takes what it does not:
+///
+/// ```compile_fail,E0277
+/// use corten::{http::Method, prelude::*, Params};
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/figure/{id}", get = figure)]
+///     pub struct Figure {
+///         pub id: u64,
+///     }
+/// }
+///
+/// struct Mine;
+/// impl corten::answer::Holds<Params<url::Figure>, Mine> for (Method,) {}
+///
+/// async fn figure(_: Method) -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = App::new(url::router()).router(); }
+/// ```
 #[doc(hidden)]
 #[diagnostic::on_unimplemented(
     message = "this handler's route needs `{T}`, and the handler does not take it",
     label = "this handler",
     note = "add `{T}` to the handler's arguments: every route of a module with `caller = ..` takes its `Caller<..>`, and a route with a parameter in its path its own `Params<..>`"
 )]
-pub trait Holds<T, I> {}
+pub trait Holds<T, I>: held::Sealed<T, I> {}
 
 /// No requirement: `()`.
 #[doc(hidden)]
 pub struct Free;
 impl<A> Holds<(), Free> for A {}
+
+mod held {
+    pub trait Sealed<T, I> {}
+    impl<A> Sealed<(), super::Free> for A {}
+}
 
 /// On a failed response from a JSON route, before or after its handler ran (a path that does not
 /// parse too): the route answers JSON.
@@ -3400,6 +3434,54 @@ mod tests {
             let value = disposition("inline", name);
             assert!(value.bytes().all(|b| (0x20..0x7f).contains(&b)), "{value}");
             assert!(http::HeaderValue::try_from(value).is_ok());
+        }
+    }
+
+    /// An apostrophe separates the parts of `filename*` (RFC 8187), so one in the name is encoded.
+    #[test]
+    fn an_apostrophe_in_an_encoded_name_does_not_end_its_language() {
+        assert_eq!(
+            super::disposition("attachment", "Ash's café.csv"),
+            r#"attachment; filename="Ash's caf_.csv"; filename*=UTF-8''Ash%27s%20caf%C3%A9.csv"#
+        );
+    }
+
+    /// A relayed answer keeps what the upstream says of the answer, and none of what it says of its
+    /// connection: the hop-by-hop headers, and each one its `Connection` names, on any line.
+    #[test]
+    fn a_relayed_answer_leaves_every_hop_by_hop_header_behind() {
+        let mut headers = http::HeaderMap::new();
+        for (name, value) in [
+            ("connection", "close, X-Hop"),
+            ("connection", "x-other-hop"),
+            ("x-hop", "1"),
+            ("x-other-hop", "1"),
+            ("keep-alive", "timeout=5"),
+            ("proxy-authenticate", "Basic"),
+            ("proxy-authorization", "Basic YTpi"),
+            ("te", "trailers"),
+            ("trailer", "expires"),
+            ("transfer-encoding", "chunked"),
+            ("upgrade", "h2c"),
+            ("etag", "\"1\""),
+            ("x-kept", "1"),
+        ] {
+            headers.append(http::HeaderName::from_static(name), http::HeaderValue::from_static(value));
+        }
+        let relay = super::Relay::new(http::StatusCode::OK, headers, crate::body::Body::from("x"));
+        let mut kept: Vec<&str> = relay.0.headers().keys().map(http::HeaderName::as_str).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ["etag", "x-kept"]);
+    }
+
+    /// A stream that makes fewer or more bytes than it said ends as a failure, never as a whole body.
+    #[tokio::test]
+    async fn a_stream_that_does_not_keep_its_stated_size_fails() {
+        for (said, whole) in [(6, true), (7, false), (5, false), (0, false)] {
+            let chunks = futures_util::stream::iter(["abc", "def"].map(|part| Ok::<_, std::io::Error>(bytes::Bytes::from(part))));
+            let res = super::IntoResponse::into_response(super::Media::stream_sized("text/csv", said, chunks));
+            let read = http_body_util::BodyExt::collect(res.into_body()).await;
+            assert_eq!(read.is_ok(), whole, "it said {said}");
         }
     }
 

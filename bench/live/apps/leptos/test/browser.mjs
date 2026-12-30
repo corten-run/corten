@@ -23,8 +23,8 @@ try {
     assert.equal(await page.locator('#effect-count').textContent(), '0');
     console.log(`Leptos native ${profile}: initial keyed HTML works without JavaScript`);
   } finally { await plain.close(); }
-  for (const scenario of selection?.split(',') ?? scenarios('recoverable-live')) {
-    assert.ok(scenarios('recoverable-live').includes(scenario));
+  for (const scenario of selection?.split(',') ?? scenarios) {
+    assert.ok(scenarios.includes(scenario));
     const workload = workloadFor(profile), settings = settingsFor('recoverable-live', scenario, profile);
     let journey;
     try {

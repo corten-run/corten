@@ -54,13 +54,20 @@
 //! headers went out, so they carry no such mark.
 //!
 //! The app is the first shared cache of its own `Public` pages, JSON, text and files: the whole document
-//! or body one made for a request without credentials is kept for its shared lifetime and given
-//! again in the handler's place ([`crate::App::kept_answers`], `docs/design.md#choice-kept-pages`), and goes out through
+//! or body one made for a request without credentials is kept for its shared lifetime, and past it as
+//! its stale directives say, and given again in the handler's place
+//! ([`crate::App::kept_answers`], `docs/design.md#choice-kept-pages`), and goes out through
 //! the same checks as the handler's own answer.
+//!
+//! A cache adds the headers of a `304` to the copy its tag names, so the tag Corten makes says whether
+//! a shared cache may hold the answer (`docs/design.md#choice-tag-says-who-holds-it`): one
+//! visitor's answer and everyone's never have the same one. An answer a cache joins to its copy
+//! without such a tag (a `304`, a `206`, a `HEAD`'s) sets no cookie where a shared cache may hold it.
 //!
 //! A `Public` handler cannot read a cookie or a header through an extractor of the app's own unless
 //! the app marks it [`crate::answer::Anonymous`]. A `Cache-Control` written by hand is the app's
-//! own choice apart from the rules above. A cache in front must key on `Vary` (`corten`, `accept`,
+//! own choice apart from the rules above, and one that says `private` or `no-store` on a failure
+//! holds for the error page in its place. A cache in front must key on `Vary` (`corten`, `accept`,
 //! `accept-encoding`, `cookie` on an answer to a request without one, and `accept-language` with
 //! [`crate::App::messages`] unless the handler took the locale from the URL,
 //! [`crate::Req::set_locale`]); the deploy guide names the setting for nginx, Cloudflare and CloudFront.
@@ -138,7 +145,7 @@ impl Cache {
     }
 
     /// Nothing keeps the response, not even the browser's own cache (a statement, a one-time
-    /// code). The browser's back/forward cache may not restore such a page either.
+    /// code). What its back/forward cache does with such a page: [`crate::NoStore`].
     pub(crate) fn no_store() -> Self {
         Cache { kind: Kind::NoStore }
     }
@@ -149,12 +156,23 @@ impl Cache {
         Cache { kind: Kind::Immutable }
     }
 
-    /// How long a shared cache may keep it, in seconds: `s-maxage` where it has one, else
-    /// `max-age` (RFC 9111 section 4.2.1). 0 for one nothing keeps, or that its URL names.
-    fn lifetime(self) -> u64 {
-        match self.kind {
-            Kind::Public { max_age, shared, .. } => shared.unwrap_or(max_age),
-            Kind::NoStore | Kind::Immutable => 0,
+    /// The mark of an answer with this: for how long a shared cache may keep it (`s-maxage` where
+    /// it has one, else `max-age`, RFC 9111 section 4.2.1), 0 for one nothing keeps or that its URL
+    /// names, and for how long after that it may give it stale. With `s-maxage` that is never: it
+    /// says what `proxy-revalidate` does (sections 5.2.2.10 and 4.2.4).
+    fn typed(self) -> Typed {
+        let (lifetime, stale, if_error) = match self.kind {
+            Kind::Public { shared: Some(shared), .. } => (shared, 0, 0),
+            Kind::Public { max_age, shared: None, stale, if_error } => (max_age, stale, if_error),
+            Kind::NoStore | Kind::Immutable => (0, 0, 0),
+        };
+        let seconds = |said: u64| u32::try_from(said).unwrap_or(u32::MAX);
+        Typed {
+            named: self.kind == Kind::Immutable,
+            no_store: self.kind == Kind::NoStore,
+            lifetime: seconds(lifetime),
+            stale: seconds(stale),
+            if_error: seconds(if_error),
         }
     }
 
@@ -206,11 +224,7 @@ impl Cache {
     /// Sets the response's `Cache-Control` to this, as [`settle`] reads it.
     pub(crate) fn apply(self, res: &mut Response) {
         self.write_header(res.headers_mut());
-        res.extensions_mut().insert(Typed {
-            named: self.kind == Kind::Immutable,
-            no_store: self.kind == Kind::NoStore,
-            lifetime: self.lifetime(),
-        });
+        res.extensions_mut().insert(self.typed());
     }
 }
 
@@ -219,7 +233,7 @@ impl IntoResponseParts for Cache {
 
     fn into_response_parts(self, mut res: ResponseParts) -> Result<ResponseParts, Self::Error> {
         self.write_header(res.headers_mut());
-        res.extensions_mut().insert(Typed { named: false, no_store: self.kind == Kind::NoStore, lifetime: self.lifetime() });
+        res.extensions_mut().insert(Typed { named: false, ..self.typed() });
         Ok(res)
     }
 }
@@ -232,16 +246,39 @@ pub(crate) struct Typed {
     named: bool,
     /// A [`Cache::no_store`] answer: no cache, and so no CDN, may keep it.
     no_store: bool,
-    /// [`Cache::lifetime`], for the app's own keeping of the answer ([`crate::kept`]).
-    lifetime: u64,
+    /// For the app's own keeping of the answer ([`crate::kept`]), in seconds: its lifetime, and
+    /// how long past it `stale-while-revalidate` and `stale-if-error` let a shared cache give it
+    /// ([`Cache::typed`]). More than a `u32` holds (136 years) is the most it holds.
+    lifetime: u32,
+    stale: u32,
+    if_error: u32,
 }
 
 impl Typed {
+    pub(crate) fn lifetime(self) -> u64 {
+        self.lifetime.into()
+    }
+
+    /// How long past its lifetime it may be given while it is made again.
+    pub(crate) fn stale(self) -> u64 {
+        self.stale.into()
+    }
+
+    /// How long past its lifetime it may be given in a failure's place.
+    pub(crate) fn if_error(self) -> u64 {
+        self.if_error.into()
+    }
+
+    /// How long it may be given for at all: its lifetime and the longer of its windows past it.
+    pub(crate) fn lasts(self) -> u64 {
+        self.lifetime() + self.stale().max(self.if_error())
+    }
+
     /// `res`'s mark and its lifetime in seconds, when it is an answer a shared cache may keep for
     /// one: what the app itself keeps ([`crate::kept`]).
     pub(crate) fn shared(res: &Response) -> Option<(Typed, u64)> {
         let typed = *res.extensions().get::<Typed>()?;
-        (!typed.named && typed.lifetime > 0).then_some((typed, typed.lifetime))
+        (!typed.named && typed.lifetime > 0).then_some((typed, typed.lifetime()))
     }
 
     /// Whether `res` is a [`crate::NoStore`] answer: the error page that replaces it is marked
@@ -260,7 +297,12 @@ impl Typed {
 
     #[cfg(test)]
     pub(crate) fn for_test() -> Self {
-        Typed { named: false, no_store: false, lifetime: 60 }
+        Typed::windowed(60, 0, 0)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn windowed(lifetime: u32, stale: u32, if_error: u32) -> Self {
+        Typed { named: false, no_store: false, lifetime, stale, if_error }
     }
 }
 
@@ -275,7 +317,8 @@ pub(crate) const PRIVATE_NO_STORE: HeaderValue = HeaderValue::from_static("priva
 /// `CDN-Cache-Control`, Cloudflare's and Vercel's own, `Surrogate-Control`, Akamai's `Edge-Control`
 /// and nginx's `X-Accel-Expires`. [`settle`] removes them from a personal answer, a `NoStore` one
 /// and a `Public` one it sends as the browser's alone, a refused write's page and the error page
-/// for a failure no handler answered lose them, an unstaged route's answer that sets a cookie or is
+/// for a failure no handler answered lose them, the error page in place of any failure that names
+/// `private` or `no-store` does too ([`kept_from_shared`]), an unstaged route's answer that sets a cookie or is
 /// `NoStore` loses them and any other `*cache-control`, and a
 /// [`crate::Public`] answer may not set one. A name a deployment configures for itself (RFC 9213
 /// allows one) is the deployment's.
@@ -682,8 +725,9 @@ fn settle_typed_no_store(res: &mut Response, seen: Seen, typed: Typed, drew_key:
 /// [`Unshared`] does: another Corten app whose staged middleware relays it inline, as it is or
 /// changed in place (its cookie taken off included), settles it as personal too ([`settle`]),
 /// though that app's own request read no caller, so a middleware there cannot give it a CDN's
-/// lifetime. An answer made in its place is its own, and an answer nothing made personal is not
-/// marked. Only in process: an app that relays it over HTTP sees its headers alone.
+/// lifetime. The answer Corten makes in its place there (the error page, for a failure) takes the
+/// mark ([`Marks`]); one a middleware makes in its place is its own, and an answer nothing made
+/// personal is not marked. Only in process: an app that relays it over HTTP sees its headers alone.
 #[derive(Clone, Copy)]
 pub(crate) struct Personal;
 
@@ -699,13 +743,86 @@ pub(crate) fn personal(mut res: Response) -> Response {
 /// Removes the caching headers a CDN reads before `Cache-Control` ([`CDN_CACHING`]) from an
 /// answer no shared cache may keep.
 pub(crate) fn drop_cdn_caching(headers: &mut HeaderMap) {
-    // One pass comparing names first: the usual answer has none of them, and a lookup of each
-    // costs more than that pass.
-    if headers.keys().any(|name| CDN_CACHING.contains(&name.as_str())) {
+    if has_cdn_caching(headers) {
         for name in &CDN_HEADERS {
             headers.remove(name);
         }
     }
+}
+
+/// Whether an answer has a caching header a CDN reads before `Cache-Control` ([`CDN_CACHING`]). One
+/// pass comparing names: the usual answer has none of them, and a lookup of each costs more.
+fn has_cdn_caching(headers: &HeaderMap) -> bool {
+    // A bit for each length one of them has, which tells most names apart by one test.
+    const LENGTHS: u32 = {
+        let (mut lengths, mut i) = (0, 0);
+        while i < CDN_CACHING.len() {
+            lengths |= 1 << CDN_CACHING[i].len();
+            i += 1;
+        }
+        lengths
+    };
+    headers.keys().any(|name| {
+        let name = name.as_str();
+        name.len() < 32 && LENGTHS >> name.len() & 1 == 1 && CDN_CACHING.contains(&name)
+    })
+}
+
+/// Whether an answer with these lines is one a shared cache may hold ([`Form::of`]). `unsaid`: what
+/// an answer with no `Cache-Control` and no caching header a CDN reads first is.
+fn shareable(headers: &HeaderMap, unsaid: bool) -> bool {
+    match headers.contains_key(header::CACHE_CONTROL) {
+        true => matches!(Form::of(headers, false), Form::Shared | Form::SharedOptedOut),
+        false => unsaid || has_cdn_caching(headers),
+    }
+}
+/// Whether a `Cache-Control` of this one line says a plain `private` or `no-store` every reader
+/// sees. A `private` counts where it comes before a quoted value or a byte that is not text, as the
+/// one [`private`] writes does, which keeps the directives after it.
+#[inline(never)]
+fn bars_shared(line: &HeaderValue) -> bool {
+    let line = line.as_bytes();
+    // As [`Cache`] writes a public one: told apart without reading its directives where no `p` or
+    // `n` follows, so neither does a `private` or a `no-store`, which [`settle`] trusts as written.
+    if line.strip_prefix(b"public, ").is_some_and(|rest| !rest.iter().any(|b| matches!(b | 0x20, b'p' | b'n'))) {
+        return false;
+    }
+    let plain = match line.iter().position(|&b| b == b'"' || !(b == b'\t' || (b' '..=b'~').contains(&b))) {
+        None => line,
+        Some(at) => &line[..line[..at].iter().rposition(|&b| b == b',').unwrap_or(0)],
+    };
+    let says = says(plain);
+    // Beside `must-understand` a cache may ignore `no-store` (RFC 9111 5.2.2.3).
+    says.private || (says.no_store && !says.must_understand && plain.len() == line.len())
+}
+/// Whether `res`, not settled yet, may lose its cookies ([`drop_joined_cookies`]): it sets one, it
+/// is of a kind a cache joins to an answer it holds, and without the cookie a shared cache may hold
+/// that answer. `whole`: the answer a `GET` that names no validator gets. Any other `200` (a
+/// `HEAD`'s, or a file's whose condition is settled after the stages) may be joined, as every `304`
+/// and `206` is (RFC 9111 4.3.4, 4.3.5 and 3.4). `unsaid`: whether an answer that says nothing of
+/// caching goes out so.
+#[inline]
+pub(crate) fn joins_shared(res: &Response, whole: bool, unsaid: bool) -> bool {
+    (!whole || matches!(res.status(), StatusCode::NOT_MODIFIED | StatusCode::PARTIAL_CONTENT))
+        && res.headers().contains_key(header::SET_COOKIE)
+        && shareable(res.headers(), unsaid)
+}
+
+/// Takes the cookies off an answer [`joins_shared`] found, and says whether it is still one
+/// visitor's. A cache adds the header lines of such an answer to the one it holds, and that one
+/// goes to everyone: taken off before the answer is settled, a `304` or a `200` keeps the
+/// `Cache-Control` everyone's has. Any other stays the visitor's ([`Personal`]): a part has bytes
+/// the app set a cookie beside, and an app that relays a failure draws its error page in its place.
+/// An answer with a tag [`tag`] made keeps its cookies: that tag names no answer a shared cache may
+/// hold ([`Form`]).
+#[cold]
+pub(crate) fn drop_joined_cookies(res: &mut Response) -> bool {
+    res.headers_mut().remove(header::SET_COOKIE);
+    let personal = !matches!(res.status(), StatusCode::OK | StatusCode::NOT_MODIFIED);
+    if personal {
+        res.extensions_mut().insert(Personal);
+    }
+    personal
 }
 
 /// Removes from an answer that drew a form's new submit key what would let it be given again: the
@@ -791,34 +908,53 @@ pub(crate) fn unshared_in_place_of(answer: &http::Extensions, mut failed: Respon
 }
 
 /// What an answer's replacement keeps of it, read from the answer it replaces: that it is no
-/// handler's own ([`Unshared`]) and that it is a [`crate::NoStore`] answer. The error page in a
-/// failure's place, the plain text in a failed error page's, and a debug build's diagnostic in an
-/// answer's each read them with [`Marks::of`] and put them on what they send ([`Marks::put`]), so
-/// [`settle`] holds the replacement to what held the answer, whatever a middleware made of its
-/// headers.
-#[derive(Clone, Copy)]
+/// handler's own ([`Unshared`]), that it is a [`crate::NoStore`] answer, and that it is one
+/// visitor's ([`Personal`]) or drew a form's new submit key ([`Unrepeatable`]), as another Corten
+/// app this one relays inline marked it. The error page in a failure's place, the plain text in a
+/// failed error page's, and a debug build's diagnostic in an answer's each read them with
+/// [`Marks::of`] and put them on what they send ([`Marks::put`]), so [`settle`] holds the
+/// replacement to what held the answer, whatever a middleware made of its headers. A replacement
+/// has no key of the answer's, but one in place of a handler's failure that drew a key is settled
+/// as if it had, as when this app drew the key (its signal says so, `middleware::Keyed`): it keeps
+/// no lifetime, tag or date of its own. In place of a relayed failure that is [`Unshared`] too,
+/// the key is not looked for and the replacement keeps a tag or a date it brought: it is private
+/// all the same, and holds no key for a `304` to give again.
+#[derive(Clone, Copy, Default)]
 #[must_use = "put the marks on the answer that replaces the one they were read from"]
 pub(crate) struct Marks {
     pub(crate) unshared: bool,
     pub(crate) no_store: bool,
+    pub(crate) personal: bool,
+    pub(crate) keyed: bool,
 }
 
 impl Marks {
-    /// The marks of the answer whose extensions are `answer`.
+    /// The marks of the answer whose extensions are `answer`. One that is [`Unshared`] is not
+    /// looked up for what makes it a visitor's: that mark alone keeps it from every shared cache.
     #[inline]
     pub(crate) fn of(answer: &http::Extensions) -> Self {
+        let unshared = answer.get::<Unshared>().is_some();
         Marks {
-            unshared: answer.get::<Unshared>().is_some(),
+            unshared,
             no_store: answer.get::<Typed>().is_some_and(|typed| typed.no_store),
+            personal: !unshared && answer.get::<Personal>().is_some(),
+            keyed: !unshared && answer.get::<Unrepeatable>().is_some(),
         }
     }
 
     /// Puts the marks on `res`, the answer that replaces the one they were read from: [`Unshared`],
-    /// and a `NoStore` one's storage restriction and mark, not its compression policy.
+    /// [`Personal`], [`Unrepeatable`], and a `NoStore` one's storage restriction and mark, not its
+    /// compression policy.
     #[inline]
     pub(crate) fn put(self, res: &mut Response) {
         if self.unshared {
             res.extensions_mut().insert(Unshared);
+        }
+        if self.personal {
+            res.extensions_mut().insert(Personal);
+        }
+        if self.keyed {
+            unrepeatable(res);
         }
         if self.no_store {
             Cache::no_store().apply(res);
@@ -893,7 +1029,7 @@ fn unread(mut parts: http::response::Parts) -> Response {
     // stream), and this answer replaces a body that was never the app's to hand over whole.
     let mut res = Response::from_parts(parts, Body::received(bytes::Bytes::new()));
     drop_cdn_caching(res.headers_mut());
-    Marks { unshared: true, no_store: true }.put(&mut res);
+    Marks { unshared: true, no_store: true, ..Marks::default() }.put(&mut res);
     res
 }
 
@@ -1019,7 +1155,8 @@ pub(crate) fn unrepeatable(res: &mut Response) {
 /// the answer alone. The route's answer, with the mark, marks the signal the stages hold as it
 /// comes back past the app's middleware (`middleware::Keyed`, on whatever thread polled it), which
 /// they read before [`settle`]: so a middleware that rebuilds the response, and the request it
-/// gives `next` too, does not take the mark away.
+/// gives `next` too, does not take the mark away. The error page in place of a relayed failure that
+/// has the mark takes it too ([`Marks`]), though it holds no such value.
 #[derive(Clone, Copy)]
 pub(crate) struct Unrepeatable;
 
@@ -1029,8 +1166,11 @@ pub(crate) struct Unrepeatable;
 /// for it, or the kept answer given in its place, `crate::kept`), so a `304` says the
 /// client's copy is what it would get now, whoever is asking. The runtime's headers count because
 /// a cache keeps a stored header the `304` does not send (RFC 9111 4.3.4): a copy that came with a
-/// notice or a place to go must not be reused for an answer without one. Weak, since the body is
-/// compressed per request. Only an answer the client may keep, revalidates and is all there (an
+/// notice or a place to go must not be reused for an answer without one. Whether a shared cache may
+/// hold the answer counts too ([`Form`]): it adds the lines of a `304` to the answer the tag names,
+/// so one visitor's `304` never names the answer it gives everyone.
+///
+/// Weak, since the body is compressed per request. Only an answer the client may keep, revalidates and is all there (an
 /// exact size: never a stream) is tagged, and one that has a tag or an encoding of its own, or a
 /// value drawn for this request ([`Unrepeatable`]), is left as it is. An answer compression sends
 /// as it is (an image, a PDF, `no-transform`) is tagged too: its `304` saves no compression but the
@@ -1061,10 +1201,17 @@ pub(crate) struct Unrepeatable;
 /// which is why [`untagged`] is kept in line.
 ///
 /// `said` is the route's words ([`crate::stage::Words`]): a `304` to a route without compression
-/// names no coding in `Vary`, as its `200` does not.
-pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&BesideATag>, said: crate::stage::Words) -> Response {
-    let known_opt_out = given.and_then(|lines| lines.0);
-    let ready = known_opt_out.is_some();
+/// names no coding in `Vary`, as its `200` does not. `bare`: the answer is known to have no caching
+/// header a CDN reads first ([`Form::of`]).
+pub(crate) async fn tag(
+    res: Response,
+    has: &[HeaderValue],
+    given: Option<&BesideATag>,
+    said: crate::stage::Words,
+    bare: bool,
+) -> Response {
+    let known = given.and_then(|lines| lines.0);
+    let ready = known.is_some();
     if res.status() != StatusCode::OK
         || (!ready && untagged(res.headers()))
         || res.extensions().get::<crate::answer::Relayed>().is_some()
@@ -1075,12 +1222,11 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
     }
     let (mut parts, body) = res.into_parts();
     let validator = |parts: &http::response::Parts, bytes: &bytes::Bytes| {
-        let opted_out = cfg!(feature = "compress-rust")
-            && known_opt_out.unwrap_or_else(|| no_transform(parts.headers.get_all(header::CACHE_CONTROL).iter()));
-        (crate::kept::Kept::validator(&parts.extensions, bytes, &parts.headers, ready, opted_out), opted_out)
+        let form = known.unwrap_or_else(|| Form::of(&parts.headers, bare));
+        (crate::kept::Kept::validator(&parts.extensions, bytes, &parts.headers, ready, form), form)
     };
     // An exact size is not necessarily one frame. Only a body held whole can be hashed in place.
-    let ((tag, _opted_out), body, collected) = if let Some(bytes) = body.held() {
+    let ((tag, _form), body, collected) = if let Some(bytes) = body.held() {
         (validator(&parts, bytes), if bytes.is_empty() { Body::empty() } else { body }, None)
     } else if !has.iter().any(|line| names_any(line.as_bytes()))
         || http_body::Body::size_hint(&body).exact().is_none_or(|size| size > READ_FOR_A_TAG as u64)
@@ -1100,7 +1246,7 @@ pub(crate) async fn tag(res: Response, has: &[HeaderValue], given: Option<&Besid
         #[cfg(not(feature = "compress-rust"))]
         let _ = said;
         #[cfg(feature = "compress-rust")]
-        if !_opted_out
+        if !_form.opted_out()
             && !said.has(crate::stage::Words::COMPRESSION)
             && crate::compress::supports(parts.headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or(""))
         {
@@ -1150,13 +1296,15 @@ impl http_body::Body for Unsized {
     }
 }
 
-/// `W/"..."`: 64 bits of the hash of the body (with its length), its `Content-Type` (a `304` leaves the stored one)
-/// and the `corten-*` headers (each name and value, with their lengths) under [`TAG_KEY`], in hex.
+/// `W/"..."`: 64 bits of the hash of the body (with its length), its `Content-Type` (a `304` leaves the stored one),
+/// the `corten-*` headers (each name and value, with their lengths) and its [`Form`] under [`TAG_KEY`], in hex.
 #[cfg(test)]
 fn weak_tag(body: &[u8], headers: &HeaderMap) -> [u8; 20] {
     let body = bytes::Bytes::copy_from_slice(body);
-    let opted_out = cfg!(feature = "compress-rust") && no_transform(headers.get_all(header::CACHE_CONTROL).iter());
-    crate::kept::Kept::validator(&http::Extensions::new(), &body, headers, false, opted_out).as_bytes().try_into().unwrap()
+    crate::kept::Kept::validator(&http::Extensions::new(), &body, headers, false, Form::of(headers, false))
+        .as_bytes()
+        .try_into()
+        .unwrap()
 }
 
 /// Whether a header line of an answer leaves it without a tag ([`tag`]): a tag or an encoding of
@@ -1185,22 +1333,75 @@ pub(crate) fn counts(name: &header::HeaderName) -> bool {
     name == header::CONTENT_TYPE || name.as_str().starts_with("corten-")
 }
 
+/// What an answer's lines say of the answer a cache holds under its tag, beside the lines that
+/// count in the tag themselves ([`counts`]): whether a shared cache may hold it ([`shareable`]), and
+/// whether it opts out of compression. Part of the tag, so two answers of the same bytes that
+/// differ in it never stand for each other. A `304` to one visitor carries their `Set-Cookie` and
+/// `private`, and a cache adds those to the answer the tag names (RFC 9111 4.3.4), leaving a CDN's
+/// own caching header the `304` lacks as it was: so one visitor's tag is never that of an answer
+/// given to everyone, nor the other way round. The copy in that visitor's browser has their tag,
+/// and is answered `304`.
+///
+/// The usual answer, `private, no-cache`, is `Private`, which adds nothing to the hash.
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub(crate) enum Form {
+    Private = 0,
+    PrivateOptedOut = 1,
+    Shared = 2,
+    SharedOptedOut = 3,
+}
+
+impl Form {
+    /// How many there are, each its own place among a kept answer's tags.
+    pub(crate) const COUNT: usize = 4;
+
+    /// The form of an answer with these lines, settled ([`settle`]). A shared cache may hold it
+    /// unless its `Cache-Control` is one line that says a plain `private` or `no-store`
+    /// ([`bars_shared`]) and it has no caching header a CDN reads first; one that says nothing of
+    /// caching once settled, a cache may hold by its own rules. `bare`: it is known to have none of
+    /// a CDN's ([`crate::security::Applied::defer_document`] names every line it may have).
+    #[inline]
+    fn of(headers: &HeaderMap, bare: bool) -> Self {
+        let mut lines = headers.get_all(header::CACHE_CONTROL).iter();
+        let (private, opted_out) = match (lines.next(), lines.next()) {
+            (None, _) => return Form::Shared,
+            // The default, and most answers have it: compared, not searched.
+            (Some(line), None) if *line == PRIVATE => (true, false),
+            (Some(line), None) => (bars_shared(line), no_transform(std::iter::once(line))),
+            (Some(_), Some(_)) => (false, no_transform(headers.get_all(header::CACHE_CONTROL).iter())),
+        };
+        let opted_out = cfg!(feature = "compress-rust") && opted_out;
+        match (private && (bare || !has_cdn_caching(headers)), opted_out) {
+            (true, false) => Form::Private,
+            (true, true) => Form::PrivateOptedOut,
+            (false, false) => Form::Shared,
+            (false, true) => Form::SharedOptedOut,
+        }
+    }
+
+    #[cfg(feature = "compress-rust")]
+    fn opted_out(self) -> bool {
+        matches!(self, Form::PrivateOptedOut | Form::SharedOptedOut)
+    }
+}
+
 /// Whether a scope's lines ([`crate::security::Applied::lines`]) are beside the tag of an answer
 /// they are given to: none leaves it untagged ([`untagged`]) and none is part of its tag
-/// ([`counts`]). Made only by [`BesideATag::of`], from the lines it is given and by the two tests
-/// [`tag`] makes of an answer's lines, once for each scope when the router is built: so it is
+/// ([`counts`]), and then the [`Form`] they give it. Made only by [`BesideATag::of`], from the
+/// lines it is given and by the two tests [`tag`] makes of an answer's lines, once for each scope when the router is built: so it is
 /// true to the lines it is given whatever a later change makes them (that they are the scope's
 /// own is `Scopes::new`'s, which makes both in one closure), and it is what lets `tag` make
 /// neither test of an answer whose other lines are its scope's. No line a scope has today does
 /// either, so it holds of every scope; where a line comes to, its scope's answers are searched
 /// as any other's.
 #[derive(Clone, Copy)]
-pub(crate) struct BesideATag(Option<bool>);
+pub(crate) struct BesideATag(Option<Form>);
 
 impl BesideATag {
     pub(crate) fn of(lines: &HeaderMap) -> Self {
         let beside = !untagged(lines) && !lines.keys().any(counts);
-        BesideATag(beside.then(|| cfg!(feature = "compress-rust") && no_transform(lines.get_all(header::CACHE_CONTROL).iter())))
+        BesideATag(beside.then(|| Form::of(lines, false)))
     }
 
     #[cfg(test)]
@@ -1213,7 +1414,7 @@ impl BesideATag {
 /// ([`crate::kept::Kept::validator`]), and the headers that count, in the order the answer has them:
 /// found among all of them, or, for an answer whose other lines are beside a tag (`ready`,
 /// [`tag`]), its `Content-Type` alone, the one line of such an answer that can count.
-pub(crate) fn tagged(mut hasher: std::hash::DefaultHasher, headers: &HeaderMap, ready: bool, opted_out: bool) -> [u8; 20] {
+pub(crate) fn tagged(mut hasher: std::hash::DefaultHasher, headers: &HeaderMap, ready: bool, form: Form) -> [u8; 20] {
     use std::hash::Hasher;
     let mut line = |name: &header::HeaderName, value: &HeaderValue| {
         hasher.write_usize(name.as_str().len());
@@ -1232,9 +1433,10 @@ pub(crate) fn tagged(mut hasher: std::hash::DefaultHasher, headers: &HeaderMap, 
             }
         }
     }
-    // A 304 must not leave a previously coded body under a new Vary without Accept-Encoding.
-    if opted_out {
-        hasher.write_u8(1);
+    // A 304 must not leave a previously coded body under a new Vary without Accept-Encoding, nor
+    // one visitor's lines on an answer a shared cache gives everyone.
+    if !matches!(form, Form::Private) {
+        hasher.write_u8(form as u8);
     }
     let hash = hasher.finish();
     let mut tag = *b"W/\"0000000000000000\"";
@@ -1302,6 +1504,31 @@ fn names_list<const STRONG: bool>(line: &[u8], is: impl Fn(&[u8]) -> bool) -> Op
 pub(crate) fn mentions_no_store(line: &[u8]) -> bool {
     // Only where an `n` is: most lines have few.
     memchr::memchr2_iter(b'n', b'N', line).any(|at| line.get(at..at + 8).is_some_and(|w| w.eq_ignore_ascii_case(b"no-store")))
+}
+
+/// [`mentions_no_store`], for `private`: with a value (`private="set-cookie"`) or inside a quoted
+/// one too, where [`says`] finds only the plain directive.
+pub(crate) fn mentions_private(line: &[u8]) -> bool {
+    memchr::memchr2_iter(b'p', b'P', line).any(|at| line.get(at..at + 7).is_some_and(|w| w.eq_ignore_ascii_case(b"private")))
+}
+
+/// Whether a failed answer's headers keep the page in its place out of every shared cache, and then
+/// whether out of the browser's too: its `Cache-Control`, or a caching header a CDN reads first
+/// ([`CDN_CACHING`]), names `private` or `no-store` on any of its lines, however a reader could find
+/// it (`private="set-cookie"` and a `private` beside `public` included). A CDN's header speaks to
+/// shared caches alone, so only a `no-store` in `Cache-Control` is the browser's too.
+pub(crate) fn kept_from_shared(headers: &HeaderMap) -> Option<bool> {
+    let (mut private, mut no_store) = (false, false);
+    for (name, line) in headers {
+        let line = line.as_bytes();
+        if *name == header::CACHE_CONTROL {
+            no_store |= mentions_no_store(line);
+            private |= mentions_private(line);
+        } else if CDN_CACHING.contains(&name.as_str()) {
+            private |= mentions_no_store(line) || mentions_private(line);
+        }
+    }
+    (private || no_store).then_some(no_store)
 }
 
 const NO_STORE: HeaderValue = HeaderValue::from_static("no-store");
@@ -1737,6 +1964,16 @@ mod tests {
     }
 
     #[test]
+    fn a_private_is_found_wherever_a_reader_could_find_it() {
+        for line in ["private", "public, PRIVATE", "Private=\"set-cookie\"", "note=\"a, private\"", "pprivate"] {
+            assert!(mentions_private(line.as_bytes()), "{line}");
+        }
+        for line in ["", "p", "privat", "public, max-age=60, proxy-revalidate", "no-store"] {
+            assert!(!mentions_private(line.as_bytes()), "{line}");
+        }
+    }
+
+    #[test]
     fn if_none_match_names_a_tag_weakly_in_a_list_that_parses() {
         let ours = br#""0123456789abcdef""#;
         for line in [r#""0123456789abcdef""#, r#"W/"0123456789abcdef""#, r#" "a" ,, W/"b",  "0123456789abcdef" "#, "*", " * "] {
@@ -1965,6 +2202,22 @@ mod tests {
         let n = u64::MAX;
         let text = format!("public, max-age={n}, s-maxage={n}, stale-while-revalidate={n}, stale-if-error={n}");
         assert_eq!((longest.to_str().ok(), text.len()), (Some(text.as_str()), LONGEST));
+    }
+
+    /// The windows the app keeps an answer past its lifetime for are the header's; none with
+    /// `s-maxage`, which forbids a shared cache to give it stale, and none for an answer at a URL
+    /// that names its content.
+    #[test]
+    fn the_stale_windows_the_app_keeps_by_are_the_header_s_but_under_s_maxage() {
+        let (minute, day) = (Duration::from_secs(60), Duration::from_secs(86_400));
+        let windows = |cache: Cache| (cache.typed().stale(), cache.typed().if_error());
+        assert_eq!(windows(Cache::public(minute)), (0, 0));
+        assert_eq!(windows(Cache::public(minute).stale_while_revalidate(minute).stale_if_error(day)), (60, 86_400));
+        assert_eq!(windows(Cache::public(minute).stale_if_error(day).shared(day)), (0, 0));
+        assert_eq!(windows(Cache::public(minute).shared(day).stale_while_revalidate(minute)), (0, 0));
+        assert_eq!(windows(Cache::immutable().stale_if_error(day)), (0, 0));
+        let far = Duration::from_secs(u64::from(u32::MAX) + 7);
+        assert_eq!(windows(Cache::public(minute).stale_if_error(far)), (0, u64::from(u32::MAX)), "held to 32 bits");
     }
 
     #[test]

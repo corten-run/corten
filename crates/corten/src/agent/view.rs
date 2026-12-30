@@ -800,7 +800,7 @@ fn tag(html: &str, mut at: usize) -> (String, Vec<(&str, &str)>, usize) {
 /// `marks` are [`whole_only`]'s.
 fn refuse_tag(tag: &str, attrs: &[(&str, &str)], marks: &[(Option<&str>, Option<&str>)]) -> Result<(), String> {
     let has = |name: &str| attrs.iter().any(|(a, _)| a.eq_ignore_ascii_case(name));
-    if let Some(mark) = marks.iter().find(|(t, a)| t.is_none_or(|t| t == tag) && a.is_none_or(&has)) {
+    if let Some(mark) = marks.iter().find(|(t, a)| t.is_none_or(|t| t == tag) && a.is_none_or(has)) {
         return Err(format!(
             "it has a <{tag}>{}, which only the whole runtime reads, from the app's server: a view's document holds the handlers runtime and reaches no server",
             mark.1.map(|a| format!(" with {a}")).unwrap_or_default()

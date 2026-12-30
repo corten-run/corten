@@ -558,6 +558,7 @@ pub mod middleware;
 pub mod openapi;
 mod page;
 pub mod pwa;
+mod relay;
 mod response;
 pub mod route;
 mod router;
@@ -566,6 +567,7 @@ pub mod security;
 pub mod seo;
 mod signal;
 mod sse;
+mod stack;
 pub mod stage;
 pub mod style;
 mod task;
@@ -601,7 +603,7 @@ pub use answer::{
 #[cfg(feature = "json")]
 pub use answer::{JsonError, JsonResponse, JsonResult};
 pub use api::Api;
-pub use app::{listeners, serve, serve_on, serve_wrapped, serve_wrapped_with, App, Area, Server};
+pub use app::{listeners, serve, serve_on, serve_wrapped, serve_wrapped_with, App, Area, Serve, Server};
 pub use caller::{Caller, Challenge, Identify, Refused};
 pub use client::{ClientIp, ClientZone, ConnectionInfo, PeerAddr};
 /// Form field names as constants: `#[derive(Fields)] struct AlertInput { email: String }`
@@ -804,8 +806,9 @@ pub use page::{
     Action, Corten, DrawnPatch, ErrorPageFn, Failure, FormPatch, Mode, Nav, NavLink, NavLinks, NavTarget, NavTo, Notice,
     ReadAgain, ReadAgainFrom, ReadAgainWithoutJavaScript, ReadNow, Req, MODE_HEADER,
 };
+pub use relay::RelayRequest;
 pub use route::{routes, Elsewhere, Href, Local, Methods, OnSite, Params, ParamsRejection, Prefix, Route, Routes, UrlValue};
-pub use router::Router;
+pub use router::{Router, RouterError};
 pub use script::{event, Handler, Ref, Script};
 pub use signal::{Abort, Shutdown, Signal};
 pub use style::Style;
@@ -848,8 +851,8 @@ pub mod prelude {
         style::ClassList,
         view::Id,
         AnyStep, Api, App, Area, Bounds, Caller, Challenge, Corten, Document, Entry, Errors, Failure, FieldName, Fields, Files,
-        Form, FromRef, HtmlResult, Identify, Methods, Middleware, Mode, Next, NoStore, Notice, Params, Patch, Patches, Public,
-        ReadAgain, Refused, Render, Req, Route, Routes, SubmitKey, Upload, UploadError, UrlValue, Within,
+        Form, FromRef, Href, HtmlResult, Identify, Methods, Middleware, Mode, Next, NoStore, Notice, Params, Patch, Patches,
+        Public, ReadAgain, Refused, Render, Req, Route, Routes, SubmitKey, Upload, UploadError, UrlValue, Within,
     };
     #[cfg(feature = "json")]
     pub use crate::{FromJson, Json, JsonLd, JsonResult, Mixed, ToJson};
@@ -870,6 +873,11 @@ pub const HANDLERS_JS: &str = include_str!("../js/dist/handlers.js");
 /// `scripts/build-js.mjs`, served beside the runtime at [`part_path`] and loaded only by a page
 /// that draws such a part.
 pub(crate) const PART_JS: &str = include_str!("../js/dist/part.js");
+
+/// What a button's `command` does to a dialog or a popover: `js/commands.js` minified by
+/// `scripts/build-js.mjs`, served beside the runtime at [`commands_path`] and loaded only by a
+/// browser without Invoker Commands (docs/design.md#choice-command-fallback).
+pub(crate) const COMMANDS_JS: &str = include_str!("../js/dist/commands.js");
 
 /// The runtime's checks under `corten dev` (`js/dev.js`), served at `/corten/dev.js` by a dev
 /// server only.
@@ -900,11 +908,15 @@ pub(crate) mod fnv {
     }
 }
 
-const CLIENT_HASH: u64 = fnv::extend(fnv::extend(fnv::hash(RUNTIME_JS.as_bytes()), PART_JS.as_bytes()), HANDLERS_JS.as_bytes());
+const CLIENT_HASH: u64 = fnv::extend(
+    fnv::extend(fnv::extend(fnv::hash(RUNTIME_JS.as_bytes()), PART_JS.as_bytes()), HANDLERS_JS.as_bytes()),
+    COMMANDS_JS.as_bytes(),
+);
 static CLIENT_VERSION: LazyLock<String> = LazyLock::new(|| format!("{:012x}", CLIENT_HASH >> 16));
 static RUNTIME_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/corten.js", runtime_version()));
 static HANDLERS_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/handlers.js", runtime_version()));
 static PART_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/part.js", runtime_version()));
+static COMMANDS_URL: LazyLock<String> = LazyLock::new(|| format!("/corten/{}/commands.js", runtime_version()));
 
 /// Content hash of the client code Corten serves; it changes whenever the runtime does.
 pub fn runtime_version() -> &'static str {
@@ -947,6 +959,12 @@ pub(crate) fn part_path() -> &'static str {
     &PART_URL
 }
 
+/// URL of the button commands' module ([`COMMANDS_JS`]), beside the runtime, which imports it from
+/// there: `/corten/{version}/commands.js`, cached forever.
+pub(crate) fn commands_path() -> &'static str {
+    &COMMANDS_URL
+}
+
 /// Streams fragments to `<corten-live src="...">` as server-sent events. Each item is applied like a
 /// form patch: top-level elements replace the elements with the same `id`. In debug builds a
 /// fragment with a top-level element the browser would drop (no id, or text outside an element)
@@ -957,7 +975,15 @@ pub(crate) fn part_path() -> &'static str {
 ///
 /// When `fragments` ends, the element closes its connection instead of reconnecting, so a stream
 /// of one item is a part of the page sent when it is ready. When the server shuts down the stream
-/// ends without that, and the browser reconnects (to another instance, or this one restarted).
+/// ends without that, and the browser reconnects (to another instance, or this one restarted):
+/// at the process's drain, or at the stop of the server that accepted its connection where
+/// that is another (a [`Server`] given the app or its router with a `stop` of the caller's).
+/// A stream made on another task than the connection's (in a request a tower layer of the
+/// app's moved there, or in the handler's own `tokio::spawn`) is known to no server: it ends
+/// at the process's drain alone, and at a server's own stop holds that server to the
+/// request's deadline.
+/// A stream that never ends by itself is marked with [`LiveResponse::ends_with_client`], or it
+/// can stay open about 30 seconds after its client closes.
 ///
 /// A fragment is text, so it carries no note of a form's new submit key (`SubmitKey::field`) it
 /// holds, and the stream's headers go out before it is rendered: Corten cannot make the stream
@@ -1000,7 +1026,19 @@ where
     let patches = shared.clone().watch(patches);
     // An event with no data is never dispatched, so `end` carries some.
     let end = futures_util::stream::once(async { Event::new().event("end").data("end") });
-    let res = unbuffered(sse::response(patches.chain(end).take_until(signal::draining())));
+    // It ends as the process drains, and at the stop of the server that accepted its
+    // connection: asked for here, where the handler makes it, so no other answer pays for it.
+    let stop = task::Finishing::stop_here();
+    let ended = async move {
+        match stop {
+            Some(stop) => tokio::select! {
+                _ = signal::draining() => {}
+                _ = stop.aborted() => {}
+            },
+            None => _ = signal::draining().await,
+        }
+    };
+    let res = unbuffered(sse::response(patches.chain(end).take_until(ended)));
     #[cfg(debug_assertions)]
     let res = {
         let mut res = res;
@@ -1058,11 +1096,13 @@ impl LiveShared {
 /// page already showing the current one (`since`, [`LiveSince`]) gets nothing until the next
 /// change, and one that is behind gets the current value first. Values the browser missed in
 /// between are skipped: it only ever needs the latest. The stream ends when the channel's sender
-/// is dropped. Each change is cloned out for each page before it renders, so the sender never
-/// waits on a render; a large value goes in an `Arc`. `view` runs for each page, as what a page
-/// is sent may depend on its request; a part that is the same on every page is rendered once by
-/// the task that sends the value, sent with it (`(cursor, Arc<value>, Arc<str>)`), and `view`
-/// copies it out, while the page renders its own from the value (see the live data guide).
+/// is dropped, or when its client closes, even its sending side alone, which then gets no later
+/// value ([`LiveResponse::ends_with_client`]). Each change is cloned out for each page before it
+/// renders, so the sender never waits on a render; a large value goes in an `Arc`. `view` runs for
+/// each page, as what a page is sent may depend on its request; a part that is the same on every
+/// page is rendered once by the task that sends the value, sent with it
+/// (`(cursor, Arc<value>, Arc<str>)`), and `view` copies it out, while the page renders its own
+/// from the value (see the live data guide).
 ///
 /// ```
 /// use corten::{prelude::*, LiveResponse, LiveSince};
@@ -1100,6 +1140,7 @@ where
         let value = values.borrow_and_update().clone();
         Some((Fragment::new(view(&value)).cursor(cursor(&value).to_string()), (values, cursor, view)))
     }))
+    .ends_with_client()
 }
 
 /// One item of a [`live`] stream: rendered HTML, and the app's cursor after it.
@@ -1199,13 +1240,15 @@ impl<S: Send + Sync> crate::extract::FromRequestParts<S> for LiveSince {
     }
 }
 
-/// The runtime's route, at [`runtime_path`], the handlers runtime's, at [`handlers_path`], and the
-/// part module's, at [`part_path`], versioned and cached forever.
+/// The runtime's route, at [`runtime_path`], the handlers runtime's, at [`handlers_path`], the part
+/// module's, at [`part_path`], and the button commands', at [`commands_path`], versioned and cached
+/// forever.
 pub(crate) fn runtime_routes() -> router::Table {
     router::Table::new()
         .route(runtime_url(), router::get(|headers: HeaderMap| async move { RUNTIME.respond(&headers) }))
         .route(handlers_path(), router::get(|headers: HeaderMap| async move { HANDLERS.respond(&headers) }))
         .route(part_path(), router::get(|headers: HeaderMap| async move { PART.respond(&headers) }))
+        .route(commands_path(), router::get(|headers: HeaderMap| async move { COMMANDS.respond(&headers) }))
 }
 
 const JS: &str = "text/javascript; charset=utf-8";
@@ -1220,6 +1263,7 @@ struct Served {
 static RUNTIME: Served = Served::new(RUNTIME_JS);
 static HANDLERS: Served = Served::new(HANDLERS_JS);
 static PART: Served = Served::new(PART_JS);
+static COMMANDS: Served = Served::new(COMMANDS_JS);
 
 impl Served {
     const fn new(source: &'static str) -> Self {
@@ -1621,8 +1665,10 @@ impl Error {
 #[cfg(test)]
 mod tests;
 
-/// The README and the guides as doctests: `cargo test` compiles every `rust` block in them that
-/// is not marked `ignore`, so the documented examples cannot drift from the API.
+/// The README, the guides and the start pages as doctests: `cargo test` compiles every `rust`
+/// block in them that is not marked `ignore`, so the documented examples cannot drift from the API.
+/// A start page's block is a whole app marked `test_harness`, so its `#[tokio::test]` runs. The
+/// start pages that use a database are doctests of `examples/auction-room`.
 #[cfg(all(doctest, feature = "json"))]
 mod doc_examples {
     #[doc = include_str!("../../../README.md")]
@@ -1649,6 +1695,13 @@ mod doc_examples {
     struct Ui;
     #[doc = include_str!("../../../docs/guide/views.md")]
     struct Views;
+    #[cfg(feature = "agent")]
+    #[doc = include_str!("../../../docs/start/api.md")]
+    struct StartApi;
+    #[doc = include_str!("../../../docs/start/forms.md")]
+    struct StartForms;
+    #[doc = include_str!("../../../docs/start/live.md")]
+    struct StartLive;
 }
 
 /// Runs `render` with `slot` holding `Some(start)` and returns what it returned and what the slot

@@ -108,7 +108,7 @@ function byteChild(command, args) {
  * environment holds. With `callgrind`, under callgrind writing its profiles to `callgrind.out`,
  * with `callgrind.options` more.
  * @param {string} binary @param {import("./requests.mjs").Case["configuration"]} configuration
- * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, strict?: boolean, accessLog?: boolean, idleMemory?: boolean, byteFile?: string, syscallLog?: string, callgrind?: { out: string, options?: string[], noPageDecay?: boolean }, deadline?: AbortSignal }} how
+ * @param {{ cpu: string, port: number, hosts?: string, own?: boolean, strict?: boolean, accessLog?: boolean, idleMemory?: boolean, byteFile?: string, syscallLog?: string, callgrind?: { out: string, options?: string[], noPageDecay?: boolean, wideCache?: boolean }, deadline?: AbortSignal }} how
  */
 export async function start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, callgrind, idleMemory = false, byteFile, syscallLog, deadline }) {
   const under = callgrind ? ["valgrind", "--tool=callgrind", `--callgrind-out-file=${callgrind.out}`, ...(callgrind.options ?? [])] :
@@ -116,6 +116,7 @@ export async function start(binary, configuration, { cpu, port, hosts, own, stri
   /** @type {NodeJS.ProcessEnv} */
   const env = { ...process.env, ...ALLOCATOR };
   if (callgrind?.noPageDecay) env.MALLOC_CONF += ",dirty_decay_ms:-1,muzzy_decay_ms:-1";
+  if (callgrind?.wideCache) env.MALLOC_CONF += ",abort_conf:true,tcache_nslots_small_min:1024,tcache_nslots_small_max:1024";
   delete env.HOSTS;
   delete env.PROBE_IDLE_MEMORY;
   delete env.PROBE_REQUESTED_BYTES;
@@ -534,7 +535,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const directory = mkdtempSync(join(scratch, "run-"));
   const out = join(directory, "callgrind");
   const options = ["--separate-threads=yes", "--compress-strings=no", "--compress-pos=no"];
-  const { configuration, hosts, own, accessLog, turnover, afterPost, parkedFin, quiet, replyAfterFin, discardUpload, closingDrain, bodyReset, stalledOffer, request } = /** @type {typeof cases[string]} */ (cases[name]);
+  const { configuration, hosts, own, accessLog, turnover, afterPost, parkedFin, quiet, replyAfterFin, discardUpload, closingDrain, bodyReset, stalledOffer, wideCache, request } = /** @type {typeof cases[string]} */ (cases[name]);
   const fin = quiet || replyAfterFin;
   const watchClose = parkedFin ? "parked" : Boolean(afterPost && own);
   if (turnover && depth !== 1) throw new Error(`${name} sends one request per connection`);
@@ -549,7 +550,7 @@ export async function counted(binary, name, { cpu, port, depth, scratch, allocat
   const byteFile = requestedBytes ? join(directory, "requested-bytes") : undefined;
   /** @type {(number[] | null)[] | undefined} */
   const cuts = byteFile ? [] : undefined;
-  const probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, byteFile, callgrind: { out, options, noPageDecay: bodyReset || headReset } });
+  const probe = await start(binary, configuration, { cpu, port, hosts, own, strict, accessLog, byteFile, callgrind: { out, options, noPageDecay: bodyReset || headReset, wideCache } });
   /** The files of a dump, one a thread: `callgrind.<part>-<thread>`. */
   const written = (/** @type {number} */ part) => readdirSync(directory).filter((file) => new RegExp(`^callgrind\\.${part}-\\d+$`).test(file));
   const read = (/** @type {string} */ file) => readFileSync(join(directory, file), "latin1");

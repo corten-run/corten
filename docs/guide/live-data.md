@@ -69,10 +69,19 @@ Another source (a database's change stream, a queue) does the same with `corten:
 `since` with the version the part is at, send the current part first only when they differ, and
 give each fragment its version with `Fragment::cursor`.
 
+A `live_watch` stream also ends as soon as its client closes. A `corten::live` stream may be one
+that ends by itself, so it is not cut there, and one that never does can stay open, with its
+connection, about 30 seconds after its page has gone. End that one with its client:
+`corten::live(stream).ends_with_client()`. Leave a stream that ends unmarked, or a client that
+closed only its sending side loses the fragments it still waits for
+([connection behavior](app.md#cortens-own-connection), item 8).
+
 A job another process runs (a worker writing to a shared database, a third party's job API) has
 no channel to watch, only a read to repeat. When many pages can follow the same job, one task
 of the app's ([`App::task`](app.md#tasks)) reads it on an interval into a `watch` channel, and
 each page's stream is `live_watch` over it: one read per interval however many pages are open.
+A page keeps its sending side open until it leaves, so it gets the settled state. A client that
+closes that side while it still waits for the state needs an unmarked `corten::live` stream.
 A job only one page follows reads in its own stream, with `corten::live` over a loop that reads,
 sends the part only when its version moved, ends after the state that settles it, and after a
 few failed reads in a row draws that the job could not be read before it ends:
@@ -137,10 +146,116 @@ A cursor the app no longer knows (too old, another deploy's) is the handler's to
 the part as it is now is always correct. A cursor with a line break or NUL would end its event,
 so `cursor` refuses it (a panic in debug builds; in release the fragment goes without it).
 
-[examples/watchlist](../../examples/watchlist) has this running for everyone.
+### A chat or a log
+
+A list that only grows is sent a piece at a time: each event adds the rows the page does not have
+with `view::Append`, and its cursor is the number of the last one. `Append` does not check what the
+list has already, so the cursor is what keeps a row from being shown twice after a reconnect. A row
+sent with an id the page has is warned of in the browser console under `corten dev`.
+
+```rust
+use std::{collections::HashMap, sync::Arc};
+
+use corten::{prelude::*, view::Append, Error, Fragment, LiveResponse, LiveSince};
+use futures_util::stream;
+use tokio::sync::watch;
+
+/// Each room's messages, oldest first. An app keeps them in its database; its channel then holds
+/// the newest one's number, and the stream reads the rows after the one the page has.
+#[derive(Clone)]
+struct Rooms(Arc<HashMap<u32, watch::Sender<Vec<String>>>>);
+
+#[corten::routes(state = Rooms)]
+mod url {
+    #[route("/rooms/{id}", get = room)]
+    pub struct Room { pub id: u32 }
+
+    #[route("/rooms/{id}/live", get = room_live)]
+    pub struct RoomLive { pub id: u32 }
+}
+
+#[derive(Id)]
+struct MessagesId;
+
+#[component]
+fn Messages(texts: &[String]) -> impl Patch {
+    html! { <ol id={MessagesId}>for text in texts { <li>{text}</li> }</ol> }
+}
+
+async fn room(req: Req, State(rooms): State<Rooms>, Params(at): Params<url::Room>) -> HtmlResult {
+    let texts = rooms.0.get(&at.id).ok_or_else(Error::not_found)?.borrow().clone();
+    req.page(html! {
+        <Layout title="Room">
+            // The list and its cursor come from one read, so no message falls between them.
+            <corten-live src={url::RoomLive { id: at.id }} since={texts.len()}>
+                <Messages texts={&texts} />
+            </corten-live>
+        </Layout>
+    })
+}
+
+async fn room_live(
+    State(rooms): State<Rooms>,
+    Params(at): Params<url::RoomLive>,
+    since: LiveSince,
+) -> corten::Result<LiveResponse> {
+    // No such room: a 404, and the browser does not ask again.
+    let room = rooms.0.get(&at.id).ok_or_else(Error::not_found)?.subscribe();
+    // How many messages the page has. `None` for a cursor this server does not know.
+    let has: Option<usize> = since.0.and_then(|n| n.parse().ok()).filter(|n| *n <= room.borrow().len());
+    Ok(corten::live(stream::unfold((room, has), |(mut room, has)| async move {
+        // A reference, since the markup below takes what it names.
+        let texts = &room.wait_for(|texts| has.is_none_or(|n| n < texts.len())).await.ok()?.clone();
+        let html = match has {
+            Some(n) => Append(MessagesId, html! { for text in &texts[n..] { <li>{text}</li> } }).to_html(),
+            None => Messages { texts }.to_html(), // the whole list, in place of the one shown
+        };
+        Some((Fragment::new(html).cursor(texts.len().to_string()), (room, Some(texts.len()))))
+    }))
+    .ends_with_client()) // the room stays open, so only its reader ends the stream
+}
+# #[component]
+# fn Layout(title: &str, children: impl Render) -> impl Document {
+#     html! { <html lang="en"><head><title>{title}</title><Corten /></head><body><main>{children}</main></body></html> }
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+#     use corten::http::HeaderName;
+#     let sender = watch::Sender::new(vec!["Hello".to_string(), "Anyone?".to_string()]);
+#     let rooms = Rooms(Arc::new(HashMap::from([(1, sender)])));
+#     let app = App::new(url::router(rooms)).test();
+#     assert!(app.get(&url::Room { id: 1 }).await.text().contains(r#"since="2""#));
+#     assert_eq!(app.get(&url::RoomLive { id: 2 }).await.status(), 404);
+#     for (last, sent) in [
+#         ("1", r#"<template id="messages" data-append><li>Anyone?</li></template>"#),
+#         ("9", r#"<ol id="messages"><li>Hello</li><li>Anyone?</li></ol>"#),
+#     ] {
+#         let ask = app.get(&url::RoomLive { id: 1 }).header(HeaderName::from_static("last-event-id"), last);
+#         let event = ask.stream().await.next().await.unwrap();
+#         assert_eq!((event.id(), event.text()), (Some("2"), sent));
+#     }
+# }
+```
+
+A stream's handler refuses as a page's does: return `corten::Result<LiveResponse>`, and an
+`Error::not_found()` or a `Refused::forbidden()` is the answer instead of the stream. The element's
+`status` is then `closed` and it does not ask again, so give it something to show in that state
+([Connection](#connection)).
+
+A test reads the stream with the client it posts with, an event at a time
+([Testing an app](app.md#testing-an-app)).
+
+### The examples
+
+[examples/watchlist](../../examples/watchlist) streams the last trade to everyone, with `live_watch`.
 [examples/auction-room](../../examples/auction-room) also streams each bidder's own notices (you
 were outbid, you won): the route takes the `Caller`, so each stream is that caller's own `watch`
-channel.
+channel. A stream belongs to whoever opened it for as long as it is open. One in the layout is closed,
+and the new visitor's opened, by the page that a sign-in or a sign-out leads to, which loads in full.
+So answer those with a redirect: after a patch, the write's own page or a `204`, the stream of the
+last visitor goes on delivering on the page shown until the next navigation. Every form that changes
+a cookie's value costs that full load under such a layout, a session given a new value on each write
+too. What counts, and what the runtime cannot see, is in [The document](views.md#the-document).
 
 ### Connection
 
@@ -218,7 +333,10 @@ that decodes to more than 16 KiB only when more of the stream arrives, so the la
 quiet spell would show late ([design Choice 32](../design.md#choice-stream-coding)). Each open
 stream holds about 0.5 MB (zstd) or 0.35 MB (gzip) while it is open; past 256 MiB for all of them
 (about 546 zstd streams, or 728 gzip ones), new streams go out uncompressed. An app in less memory
-sets that budget lower with `App::compressed_streams(bytes)` ([sizing it](app.md#stream-coders)). A
+sets that budget lower with `App::compressed_streams(bytes)` ([sizing it](app.md#stream-coders)).
+Since later events are compressed against earlier ones, their sizes depend on both: do not send a
+secret on a compressed stream that also carries text from someone else, or leave compression out of
+that stream's route with `without(compression)`. A
 build with `compress-rust` alone has no zstd, so every browser that accepts gzip gets gzip, Chromium
 and Firefox included ([deploy guide](deploy.md#response-compression)).
 
@@ -385,8 +503,9 @@ To track presence or metrics around the stream, take the status, headers and bod
 `into_http().into_parts()`. Use `corten::http::Body::wrap_feed(body, your_wrapper)`, where
 `your_wrapper` takes the feed body and returns an HTTP body that polls and owns it, then return
 `Relay::new(parts.status, parts.headers, wrapped)`. Reboxing the raw feed with `Body::new` or
-making an ordinary stream with `Body::from_stream` does not preserve idle-disconnect behavior.
-Finite replies and other event streams keep the ordinary rule
+making an ordinary stream with `Body::from_stream` does not preserve idle-disconnect behavior; a
+stream of the app's own that ends only when its client leaves asks for it with
+`Body::ends_with_client()`. Finite replies and unmarked event streams keep the ordinary rule
 ([connection behavior](app.md#cortens-own-connection)).
 
 A row derives `Row` beside `Clone` and `Serialize`, and marks the field that keys it, the id its
@@ -461,11 +580,12 @@ the first and a disconnected client cannot resume on the old rows. At Rust's las
 This is not a browser cursor guarantee: the JavaScript client accepts only safe integer sequences.
 With a Postgres-backed clustered feed, `Write::commit` rolls the transaction back if an upsert's
 key differs from its row's id. A follower also refuses a live or retained patch with mismatched
-ids, reporting `ApplyError::RowIdMismatch`. A mismatched next patch makes the clustered follower
-reload from Postgres even if no later update arrives. `Feed::backfill` requires rows that can be
-deserialized so it can check older patch values before admitting them to replay. If a clustered
-feed loads rows successfully but refuses the retained patch batch, clients needing that history
-load a new snapshot instead.
+ids, reporting `ApplyError::RowIdMismatch`. A mismatched next patch, or one it cannot read
+(`ApplyError::Invalid`) and does not have already, makes the clustered follower reload from Postgres
+even if no later update arrives. `Feed::backfill` requires rows that can be deserialized so it can
+check older patch values before admitting them to replay. If a clustered feed loads rows
+successfully but refuses the retained patch batch, clients needing that history load a new
+snapshot instead.
 
 Once the upgraded server is serving trusted rows, refresh any replica that may have loaded an
 affected snapshot or applied a patch with mismatched ids. A replica can hold the wrong row even
@@ -505,11 +625,22 @@ A plain `string` is not a `FeedUrl`, so a script cannot follow a feed whose rows
 `examples/deck-builder` follows its saved deck this way, so a save made in another tab reaches a
 page that is open.
 
-`snapshot` also gets the write's `seq` and the feed's generation, `epoch` (`Feed::generation`).
+`subscribe()` calls these, of which `status` may be left out:
+
+| Call | What it gets |
+|---|---|
+| `snapshot(rows, seq, epoch)` | every row, in place of what the script had: first, and again when the stream cannot go on from where the page is. `seq` is the number of the last write in them, `epoch` the feed's generation (`Feed::generation`) |
+| `patch(changes, seq, receivedAt)` | one later write and its number. A change is `{ op: "upsert", id, value }`, with the whole row as `value`, or `{ op: "remove", id }`. `receivedAt` is when it arrived, on `performance.now()`'s clock |
+| `status(state)` | `"syncing"` while a snapshot loads, `"live"` once the stream is open, `"reconnecting"` after the stream drops or is answered with an HTTP error, until it is open again |
+
+A snapshot the server refuses (a 403, a 404) leaves the state at `"syncing"`: `subscribe()` logs the
+error in the console and asks again, after the waits given below, until `signal` aborts. No call tells
+the script of the refusal.
+
 A script that uses the feed's `seq` as a version (the deck builder sends it with a save, so a save
-built on an older deck is refused) compares the pair: `seq` only counts writes within one
-generation, and after a restart (a `Feed::new` feed) the new `seq` may be lower, equal or higher
-than one the page holds without being the same deck. Render the generation next to the version,
+built on an older deck is refused) compares the pair, `seq` and `epoch`: `seq` only counts writes
+within one generation, and after a restart (a `Feed::new` feed) the new `seq` may be lower, equal or
+higher than one the page holds without being the same deck. Render the generation next to the version,
 and treat a snapshot from another generation as news whatever its `seq`. `reset` keeps the
 generation, so a feed that starts following another log is a new `Feed::follow` with that log's
 generation, not a `reset`. A generation is ASCII letters, digits, `.` and `_` (`deploy.3`, a
@@ -569,7 +700,12 @@ measurement of the current prompt retry.
 
 `corten-cluster` runs one feed across instances (Postgres outbox, a leased relay to NATS
 JetStream). The integration tests use PostgreSQL 19 and NATS JetStream. The crate uses
-async-nats 0.53 and SQLx 0.8 ([Choice 51](../design.md#choice-msrv) says why).
+async-nats 0.53 and SQLx 0.8 ([Choice 51](../design.md#choice-msrv) says why). Give it a pool
+without idle and lifetime limits: [SQLx 0.8's sweep for them can spin](app.md#sqlx-pool-sweep).
+That pool connects to Postgres directly or through a pooler in session
+mode: the relay keeps session state (`LISTEN`, which 0.7.0 used too, and a lock), so behind one in
+transaction mode, such as PgBouncer's, it loses its lease again and again and patches arrive late.
+A lost lease can also leave a lock on one of the pooler's server connections until that closes.
 An app upgrading `corten-cluster` must set async-nats 0.53 in its own `Cargo.toml` too, since
 `Cluster::start` takes its `async_nats::Client`. Take the features the cluster takes, not
 async-nats's defaults, which Cargo would otherwise turn back on for the whole build:
@@ -582,6 +718,59 @@ An app that authenticates with an NKey, a JWT or credentials (including an auth 
 signs the server's nonce), or uses key-value, object store, the service API or WebSockets, adds
 those features (`nkeys`, `kv`, `object-store`, `service`, `websockets`) to that line itself.
 Without `nkeys`, a signing auth callback still compiles but its connection is refused.
+
+<a id="nats-crypto-provider"></a>
+**Choose the cryptography when the build has two.** The line above turns on rustls's `ring`.
+Another crate can turn on its `aws_lc_rs`, as tokio-rustls does by default. rustls then chooses
+neither, and connecting to NATS over TLS panics with "Could not automatically determine the
+process-level CryptoProvider"
+([nats.rs #1705 TLS connect panics when ring and aws-lc-rs are both built and no default provider is installed](https://github.com/nats-io/nats.rs/issues/1705)).
+In such an app, choose first thing in `main` (a test that connects over TLS needs it too, once in
+its process):
+
+```rust,ignore
+async_nats::rustls::crypto::aws_lc_rs::default_provider()
+    .install_default()
+    .expect("no provider is installed yet");
+```
+
+<a id="cluster-deployments"></a>**Give each deployment its own NATS account.** An app that
+keeps the defaults publishes on the stream `CORTEN_FEEDS` under the subject prefix
+`corten.feeds`, so two deployments on one account (staging beside production, or two apps)
+share a stream. Where they must share an account, give each its own stream and its own prefix:
+
+```rust,ignore
+let options = corten_cluster::Options {
+    stream: "SHOP_STAGING_FEEDS".into(),
+    subject_prefix: "shop-staging.feeds".into(),
+    ..Default::default()
+};
+```
+
+Set both: JetStream refuses a second stream on the same subjects, and a stream that already exists
+keeps the subjects it was made with. Every instance on one database must use the same two, since
+one relay publishes for all of them, so stop them all to change these on a running deployment.
+
+A follower applies only the patches that its own database's relay sent, so deployments that share a
+stream by mistake do not show each other's rows, also when one database is a restored copy of the
+other. An instance logs `another database's patches are on this stream` at warn level on
+`corten::feed` only when such a patch is for a feed it serves, so a quiet log does not prove that
+the stream is not shared. Treat the warning as an error in the setup: the patches still pass through
+both apps' servers, and the stream's limits and its outages are shared. Nothing has to be set for this. Each time a relay takes
+the lease, it takes a Postgres lock on a new random term and marks its messages with it. A follower
+applies the patches of a term that is locked in its own database, which a copy's never is, and
+answers any other message for a feed it serves by comparing the feed with Postgres
+([Choice 99](../design.md#choice-cluster-relay-terms)). An instance of `corten-cluster` 0.7.0 or
+older marks nothing and takes every message. While one of them holds a deployment's relay lease, as
+in a rolling deploy, that deployment's newer instances take unmarked messages too. A deployment
+is separate once all its own instances are upgraded: one still on 0.7.0 goes on showing the
+upgraded one's rows until it is upgraded too.
+
+**Restart the instances when the database goes back in time:** after a restore in place, and after a
+failover that lost commits. Until then they serve rows the database no longer has, and skip new
+patches up to the sequence they had reached. A move, a rename, an upgrade or a failover that lost
+nothing needs no step. Stop the old primary in a failover: a relay still connected to it goes on
+publishing, and followers that already knew its term take those patches.
 
 **Keep TLS failover when upgrading.** In
 [async-nats 0.53](https://github.com/nats-io/nats.rs/releases/tag/async-nats%2Fv0.53.0),
@@ -652,8 +841,9 @@ Size the JetStream stream's `MaxMsgSize` and every eligible NATS broker's
 including NATS headers. Leave `MaxMsgSize` unlimited or set it to at least that size; keep
 the same broker limit on all servers the relay can connect to. Both limits must at least
 fit a reload marker for the longest feed key you use: the key's length in bytes plus up to
-135 bytes of header overhead (1,159 bytes for a 1,024-byte key). The overhead is 65 fixed
-bytes plus two copies each of the generation and sequence. Look on `corten::feed` for these cases:
+152 bytes of header overhead (1,176 bytes for a 1,024-byte key). The overhead is 65 fixed
+bytes, 17 for the relay's term, and two copies each of the generation and sequence. Look on
+`corten::feed` for these cases:
 
 - JetStream's per-publish `10054` acknowledgement logs `published reload marker: JetStream
   size refusal (10054); patch kept for inspection` at error level after a new marker is
@@ -682,7 +872,9 @@ a late reply to an abandoned attempt cannot retire a row. At a tiny client
 `subscription_capacity`, a pipelined burst can fill the queue and the client drops
 replies. If some patch replies arrive but others time out, the whole selection is retried,
 including rows JetStream already stored. This adds broker work even when JetStream
-deduplicates by message ID within its configured window. The relay publisher then keeps
+deduplicates by message ID within its configured window. (A relay that takes the lease
+again keeps its message IDs if nothing else happened to the lease; another relay has its own, so
+JetStream can store a batch twice when the lease moves, and followers ignore the copies.) The relay publisher then keeps
 one patch reply outstanding at a time for its remaining lifetime, without opening more
 subscriptions. It bounds each serial pass by the lease, retires acknowledged rows while
 still holding it, and continues pending rows on later passes. No minimum
@@ -814,8 +1006,8 @@ Next to the `JSON.parse` it follows, its cost was within a timing's noise in Chr
 snapshot, a snapshot that is not one and a patch that is not one is checked in Chromium, Firefox and WebKit by `scripts/smoke.mjs`, and from a `sync`
 in all three except a `sync` on a stream already open, which WebKit skips. What the cluster does on the
 way is logged through the app's subscriber, as the feed's own events are (target `corten::feed`,
-fields `instance` and `feed`): a warning for a gap in a feed's patches (`have`, `got`) and the
-reload it starts, a patch dropped as invalid, a reload, the JetStream consumer or a resubscribe
+fields `instance` and `feed`): a warning for a gap in a feed's patches (`have`, `got`) or a patch
+it cannot read and the reload either starts, a reload, the JetStream consumer or a resubscribe
 that failed, and a feed loaded with no replay log (clients that move to the instance resync), and
 `relay active` and `relay standing by` as the relay's lease moves, so a log pipeline counts gaps
 and failovers. `Cluster::start` starts the relay before `serve` installs Corten's default
@@ -838,16 +1030,23 @@ Corten has two kinds of push of its own, chosen by who keeps what is sent:
 
 1. The server can draw the part: `<corten-live>`. A job's progress is a `<progress value max>`
    the stream draws again as the job moves; a growing log or a generated answer is a
-   `view::Append(id, lines)` per piece, so each event carries only what is new.
+   `view::Append(id, lines)` per piece, so each event carries only what is new
+   ([A chat or a log](#a-chat-or-a-log)).
 2. A script keeps the data: a feed, whose rows are typed from the route to the script. One job
    followed by a script is a feed of one row, keyed by the job. A feed does not end on its own:
    the script subscribes with `AbortSignal.any([signal, done.signal])`, a controller `done` of its
    own beside the signal it was given, and calls `done.abort()` when the row says the job is done.
 
+A started feed subscription and a `corten::live_watch` stream end when their client closes. A
+`corten::live` stream does once it is marked, `corten::live(stream).ends_with_client()`
+([Resuming](#resuming)).
+
 A stream in a format someone else defines (server-sent events a partner's client already reads)
 is that protocol, not a page's, and the app writes it: a `Relay` of its own body
-(`Body::from_stream`, `text/event-stream`). Corten adds none of what it gives its own streams,
-so the app does three things itself:
+(`Body::from_stream`, `text/event-stream`). A stream that ends only when its client leaves
+is marked with `Body::ends_with_client()`, so it and any upstream request behind it end when the
+client closes; one that ends by itself is not, or a client could lose its tail. Corten adds none of what it
+gives its own streams, so the app does three things itself:
 
 1. Sends `X-Accel-Buffering: no` in the `Relay`'s headers and writes a comment line (`:`) on a
    quiet stream at least every 15 seconds, or a proxy in front holds the events back or closes

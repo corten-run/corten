@@ -59,6 +59,8 @@ The scoper also refuses a custom property value with a `{ ... }` block at its ou
 rather than treating it as a nested rule. Removing the braces would turn the block's
 declarations into real ones, so put such a declaration in the app's `static/style.css`. A block
 inside a function or square brackets (`--x: f({ .. })`) is kept as written.
+A class that would be `None`, `Some`, `Ok` or `Err` in Rust (`.none`) does not compile, since the
+constant would hide Rust's own in the component: name it `.is-none`.
 Component class names use ASCII without escapes; a nonbreaking space is part of a
 CSS name, not a separator, including in at-rule names, `@scope` roots and limits, and next to
 `to`. A non-ASCII at-rule name does not compile; the diagnostic escapes the name so an
@@ -106,7 +108,7 @@ to upgrade the copy while retaining nonconflicting local edits.
 
 Variants are Rust: `match tone { Tone::Danger => Danger, Tone::Neutral => Neutral }` picks the
 class, so adding a variant without a rule does not compile. A component library is a crate that
-exports `pub const COMPONENTS: &[Component]`; the app passes it to `App::components`.
+exports `pub const COMPONENTS: &[corten::Component]`; the app passes it to `App::components`.
 
 A misspelled token (`var(--color-primary-contrast)` where the file has
 `--color-primary-foreground`) would make the declaration invalid and the property inherit, which

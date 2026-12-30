@@ -8,7 +8,6 @@
 //! wrote in it.
 
 use std::{
-    hash::{Hash, Hasher},
     net::{IpAddr, SocketAddr},
     sync::Arc,
 };
@@ -142,7 +141,9 @@ impl<S: Send + Sync, T: Clone + Send + Sync + 'static> OptionalFromRequestParts<
 /// reports them as `::ffff:a.b.c.d`.
 ///
 /// It tells who is asking, so a [`Public`](crate::Public) handler cannot take it, and an answer
-/// that read it is private to that address:
+/// that read it is private to that address. The address is not in the page's key, as a
+/// [`crate::Caller`] is: a page that reads it takes the place of one that does not without a full
+/// load, so an element of the layout that draws from the address is marked `page`.
 ///
 /// ```compile_fail,E0277
 /// use std::time::Duration;
@@ -191,40 +192,40 @@ impl ClientIp {
         Ok(found)
     }
 
-    /// The address, and whether it was looked up now (to be kept for the next read): once per
-    /// request, since a second read must not mark the caller again.
+    /// The address, and whether it was looked up now (to be kept for the next read). Every read of
+    /// one makes the answer private, whichever signal the request has by then.
     fn look(extensions: &Extensions, headers: &HeaderMap) -> Result<(Option<Self>, bool), Error> {
+        let (signal, found, fresh) = Self::search(extensions, headers)?;
+        // Private, but not part of the page's key: a write often passes the address on where the page
+        // its form is on never read it, and a key of its own would have the runtime load that page
+        // again in place of what the write answered (#3810).
+        if found.is_some() {
+            match extensions.get::<crate::layout::Asking>() {
+                // A layout read's: private when its value is drawn.
+                Some(asking) => asking.mark(),
+                None => signal.mark_personal(),
+            }
+        }
+        Ok((found, fresh))
+    }
+
+    /// The address without the mark that makes the answer private to it, for a request passed on
+    /// to another server, whose own `Cache-Control` speaks for its answer
+    /// ([`crate::RelayRequest`]).
+    pub(crate) fn unmarked(extensions: &Extensions, headers: &HeaderMap) -> Result<Option<Self>, Error> {
+        Self::search(extensions, headers).map(|(_, found, _)| found)
+    }
+
+    /// The request's signal, the address, and whether it was looked up now and not kept from an
+    /// earlier read.
+    fn search<'a>(extensions: &'a Extensions, headers: &HeaderMap) -> Result<(&'a Signal, Option<Self>, bool), Error> {
         let missing = || Error::corten("corten::ClientIp: missing the deadline stage's trusted proxies");
         let signal = extensions.get::<Signal>().ok_or_else(missing)?;
         let proxies = &signal.shared().ok_or_else(missing)?.proxies;
         if let Some(Found(found)) = extensions.get::<Found>() {
-            return Ok((*found, false));
+            return Ok((signal, *found, false));
         }
-        // An address the request was given first (a test's, or a server's of the app's own),
-        // then the connection's.
-        let peer = match extensions.get::<PeerAddr>() {
-            Some(PeerAddr(peer)) => Peer::Ip(peer.ip()),
-            None => PEER.get(),
-        };
-        let forwarded = headers.get_all("x-forwarded-for").iter().rev().flat_map(|value| {
-            // A value that is not text ends the walk where it is, like an entry that is not an address.
-            value.to_str().map_or_else(|_| "?".split(','), |value| value.split(',')).rev()
-        });
-        let found = client(peer, forwarded, proxies).map(ClientIp);
-        // The answer is for this address: private, and keyed by it like a caller.
-        if let Some(ClientIp(ip)) = found {
-            match extensions.get::<crate::layout::Asking>() {
-                // A layout read's: private when its value is drawn, not part of the key.
-                Some(asking) => asking.mark(),
-                None => {
-                    let mut hasher = std::hash::DefaultHasher::new();
-                    "corten::ClientIp".hash(&mut hasher);
-                    ip.hash(&mut hasher);
-                    signal.mark_caller(hasher.finish());
-                }
-            }
-        }
-        Ok((found, true))
+        Ok((signal, Found::walk(extensions, headers, proxies).0, true))
     }
 }
 
@@ -237,10 +238,69 @@ pub struct PeerAddr(pub SocketAddr);
 
 /// The request's [`ClientIp`], once looked up.
 #[derive(Clone, Copy)]
-struct Found(Option<ClientIp>);
+pub(crate) struct Found(Option<ClientIp>);
+
+/// Not parsed for each request, as a name given as text is.
+static FORWARDED_FOR: http::HeaderName = http::HeaderName::from_static("x-forwarded-for");
+
+impl Found {
+    fn walk(extensions: &Extensions, headers: &HeaderMap, proxies: &[Network]) -> Self {
+        let lines = (!proxies.is_empty()).then(|| headers.get_all(&FORWARDED_FOR));
+        Self::of(peer(extensions), lines.iter().flat_map(|lines| lines.iter()), proxies)
+    }
+
+    fn of<'a>(peer: Peer, lines: impl DoubleEndedIterator<Item = &'a http::HeaderValue>, proxies: &[Network]) -> Self {
+        let forwarded = lines.rev().flat_map(|value| {
+            // A value that is not text ends the walk where it is, like an entry that is not an address.
+            value.to_str().map_or_else(|_| "?".split(','), |value| value.split(',')).rev()
+        });
+        Self(client(peer, forwarded, proxies).map(ClientIp))
+    }
+}
+
+/// An address the request was given first (a test's, or a server's of the app's own), then the
+/// connection's.
+fn peer(extensions: &Extensions) -> Peer {
+    match extensions.get::<PeerAddr>() {
+        Some(PeerAddr(peer)) => Peer::Ip(peer.ip()),
+        None => PEER.get().peer,
+    }
+}
+
+/// The visitor's address as the request came in, kept for the error page. The request made again for
+/// that page ([`crate::page::Asked`]) has neither `X-Forwarded-For` nor a [`PeerAddr`]. Keeping it
+/// marks nothing, as nothing has read it yet.
+pub(crate) enum Before {
+    Found(Found),
+    /// Behind a proxy, from the request's one `X-Forwarded-For` line, which is read only where an
+    /// error page is drawn.
+    Line(Peer, http::HeaderValue),
+}
+
+impl Before {
+    pub(crate) fn of(extensions: &Extensions, headers: &HeaderMap, proxies: &[Network]) -> Self {
+        if let Some(found) = extensions.get() {
+            return Self::Found(*found);
+        }
+        if !proxies.is_empty() {
+            let mut lines = headers.get_all(&FORWARDED_FOR).iter();
+            if let (Some(line), None) = (lines.next(), lines.next()) {
+                return Self::Line(peer(extensions), line.clone());
+            }
+        }
+        Self::Found(Found::walk(extensions, headers, proxies))
+    }
+
+    pub(crate) fn found(self, proxies: &[Network]) -> Found {
+        match self {
+            Self::Found(found) => found,
+            Self::Line(peer, line) => Found::of(peer, std::iter::once(&line), proxies),
+        }
+    }
+}
 
 impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
-    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN_WITH_ADDRESS;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Response> {
@@ -257,7 +317,7 @@ impl<S: Send + Sync> FromRequestParts<S> for ClientIp {
 }
 
 impl<S: Send + Sync> OptionalFromRequestParts<S> for ClientIp {
-    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN;
+    const __FILLED: crate::handler::Filled = crate::handler::Filled::BY_CORTEN_WITH_ADDRESS;
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Option<Self>, Self::Rejection> {
@@ -386,12 +446,38 @@ pub(crate) enum Peer {
     Unknown,
 }
 
+/// A connection's peer with the number of the server that accepted it: what its task lends
+/// the thread while it polls a request. The number is two bytes after the peer's seventeen,
+/// in what was padding in the connection's service and the request's future. The task itself
+/// keeps the peer alone and takes the number from what its server gives every connection
+/// ([`crate::app::OwnHttp1`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Accepted {
+    pub(crate) peer: Peer,
+    pub(crate) server: crate::task::Serves,
+}
+
+impl Accepted {
+    const NONE: Accepted = Accepted { peer: Peer::Unknown, server: crate::task::Serves::NONE };
+}
+
+/// The number of the server that accepted the connection of the request being polled on this
+/// thread ([`crate::task::Serves`]).
+pub(crate) fn server() -> crate::task::Serves {
+    PEER.get().server
+}
+
 std::thread_local! {
-    /// The peer of the request being polled on this thread, while [`WithPeer`] polls it.
-    static PEER: std::cell::Cell<Peer> = const { std::cell::Cell::new(Peer::Unknown) };
+    /// The peer of the request being polled on this thread, and its server's number, while
+    /// [`WithPeer`] polls it.
+    static PEER: std::cell::Cell<Accepted> = const { std::cell::Cell::new(Accepted::NONE) };
     /// Where the request being polled on this thread tells its connection its deadline, while
     /// [`WithPeer`] polls it, in an app whose routes' deadlines differ.
     static BOUND: std::cell::Cell<Option<Arc<Bound>>> = const { std::cell::Cell::new(None) };
+
+    /// Whether the poll is of a route a tool's call reaches ([`Unbound`]).
+    #[cfg(feature = "agent")]
+    static FOR_TOOL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 pin_project_lite::pin_project! {
@@ -399,7 +485,7 @@ pin_project_lite::pin_project! {
     /// tell the connection the request's deadline ([`answering`]) where it keeps one. What the
     /// request moves to another task (a layer that spawns its call) does not have them there.
     pub(crate) struct WithPeer<F> {
-        peer: Peer,
+        peer: Accepted,
         bound: Option<Arc<Bound>>,
         #[pin]
         inner: F,
@@ -407,7 +493,7 @@ pin_project_lite::pin_project! {
 }
 
 impl<F> WithPeer<F> {
-    pub(crate) fn new(peer: Peer, bound: Option<Arc<Bound>>, inner: F) -> Self {
+    pub(crate) fn new(peer: Accepted, bound: Option<Arc<Bound>>, inner: F) -> Self {
         WithPeer { peer, bound, inner }
     }
 }
@@ -417,7 +503,7 @@ impl<F: std::future::Future> std::future::Future for WithPeer<F> {
 
     fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
         /// Puts back what the thread had, also when the poll panics.
-        struct Restore(Peer);
+        struct Restore(Accepted);
         impl Drop for Restore {
             fn drop(&mut self) {
                 PEER.set(self.0);
@@ -443,7 +529,7 @@ impl<F: std::future::Future> std::future::Future for WithPeer<F> {
 /// A request Corten makes while it answers another on the same connection (a route-derived MCP
 /// tool's call, `crate::router::Reentry`), polled without the place [`answering`] tells the
 /// connection a deadline: the connection keeps the deadline of the request it read, not that of
-/// the route the request reaches.
+/// the route the request reaches. While it is polled, [`for_tool`] says so.
 #[cfg(feature = "agent")]
 pub(crate) struct Unbound<F>(pub(crate) F);
 
@@ -452,16 +538,25 @@ impl<F: std::future::Future + Unpin> std::future::Future for Unbound<F> {
     type Output = F::Output;
 
     fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
-        /// Puts the connection's place back, also when the poll panics.
-        struct Restore(Option<Arc<Bound>>);
+        /// Puts back what the thread had, also when the poll panics.
+        struct Restore(Option<Arc<Bound>>, bool);
         impl Drop for Restore {
             fn drop(&mut self) {
                 BOUND.set(self.0.take());
+                FOR_TOOL.set(self.1);
             }
         }
-        let _restore = Restore(BOUND.take());
+        let _restore = Restore(BOUND.take(), FOR_TOOL.replace(true));
         std::pin::Pin::new(&mut self.0).poll(cx)
     }
+}
+
+/// Whether what is polled now is a route a tool's call reaches, whose JSON the call reads
+/// ([`crate::body::Body::json`]). An answer made on another thread hears no.
+#[cfg(feature = "agent")]
+#[inline]
+pub(crate) fn for_tool() -> bool {
+    FOR_TOOL.get()
 }
 
 /// Tells the connection of the request being polled the request's deadline, for shutdown
@@ -574,7 +669,7 @@ mod tests {
         };
         let bound = Arc::new(Bound::new());
         let mut request = WithPeer::new(
-            Peer::Unknown,
+            Accepted::NONE,
             Some(bound.clone()),
             std::future::poll_fn(|_| -> Poll<()> {
                 assert!(lent(), "the thread has it while the request is polled");
@@ -591,7 +686,8 @@ mod tests {
 
     /// A request Corten makes while it answers another (a route tool's call) does not tell the
     /// connection its own deadline: the connection keeps the one of the request it read, and has
-    /// its place back after each poll, also when the poll panics.
+    /// its place back after each poll, also when the poll panics. The thread says a tool's call
+    /// reads the answer during those polls alone.
     #[cfg(feature = "agent")]
     #[test]
     fn a_request_made_inside_another_keeps_the_connection_s_deadline() {
@@ -602,14 +698,17 @@ mod tests {
         BOUND.set(Some(Arc::clone(&bound)));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         let mut inner = Unbound(std::future::poll_fn(|_| -> Poll<()> {
+            assert!(for_tool());
             answering(Some(Duration::from_secs(90)));
             Poll::Ready(())
         }));
+        assert!(!for_tool());
         assert!(std::pin::Pin::new(&mut inner).poll(&mut cx).is_ready());
+        assert!(!for_tool());
         assert_eq!(format!("{bound:?}"), read, "the inner request's deadline does not reach it");
         let mut panics = Unbound(std::future::poll_fn(|_| -> Poll<()> { panic!("the route's handler panics") }));
         let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| std::pin::Pin::new(&mut panics).poll(&mut cx)));
-        assert!(polled.is_err());
+        assert!(polled.is_err() && !for_tool());
         // The outer request still tells it its own.
         answering(Some(Duration::from_secs(90)));
         assert_ne!(format!("{bound:?}"), read, "the place is back on the thread");
@@ -626,6 +725,28 @@ mod tests {
 
     fn of(peer: Peer, forwarded: &str, proxies: &[&str]) -> Option<IpAddr> {
         client(peer, forwarded.split(',').rev().filter(|e| !e.is_empty()), &nets(proxies))
+    }
+
+    /// A zone's name is 1 to 64 letters, digits and `/`, `_`, `+` and `-`, and starts with none of
+    /// `/`, `-` and `+`. The cookie it comes from is the client's to write, and [`ZoneName`] has
+    /// room for 64 bytes.
+    #[test]
+    fn a_zone_name_is_up_to_64_bytes_of_a_zones_letters() {
+        let longest = "A".repeat(64);
+        for name in ["UTC", "America/Argentina/Buenos_Aires", "America/Port-au-Prince", "Etc/GMT+5", "Etc/GMT-14", &longest] {
+            assert!(zone_name(name), "{name}");
+        }
+        let longer = "A".repeat(65);
+        for name in ["", "/etc/localtime", "-UTC", "+05:00", "+05", "../UTC", "Europe/Z\u{fc}rich", "UTC ", "Etc.UTC", &longer] {
+            assert!(!zone_name(name), "{name}");
+        }
+        #[cfg(feature = "zones")]
+        for (name, kept) in [(&longest, Some(&longest)), (&longer, None)] {
+            let mut headers = HeaderMap::new();
+            headers.insert(http::header::COOKIE, format!("{ZONE_COOKIE}={name}").parse().unwrap());
+            let read = ZoneName::of(headers.get_all(http::header::COOKIE).iter());
+            assert_eq!(read.as_ref().map(ZoneName::as_str), kept.map(String::as_str), "{} bytes", name.len());
+        }
     }
 
     #[test]

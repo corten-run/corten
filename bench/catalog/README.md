@@ -155,13 +155,13 @@ unbounded search across runtimes, compilers or framework internals.
 | ASP.NET Razor | Minimum request/response data rates unset; native Kestrel header/keepalive timers remain at their defaults after infinite timers caused early connection closure in Linux checks. Razor rendering, source failures and logging remain. |
 | Express | Production EJS view cache; no ETag generation or HTTP header/request/keepalive timers; fresh response rendering remains. |
 | FastAPI | Uvicorn access logging disabled; error logging, worker count, event loop and parser selection unchanged. |
-| Gin | Release mode with `gin.New()` plus panic recovery, without the per-request access logger. |
+| Gin | Release mode with `gin.New()` plus panic recovery, without the per-request access logger or the 10-second header timer Gin's `Run` sets from 1.13. |
 | Drogon | Gzip/Brotli disabled; warning/error logging, release build and existing thread selection retained. |
 
 These use public [Node HTTP options](https://nodejs.org/api/http.html),
 [Kestrel limits](https://learn.microsoft.com/aspnet/core/fundamentals/servers/kestrel/options),
 [Uvicorn settings](https://uvicorn.dev/settings/),
-[Gin router constructors](https://github.com/gin-gonic/gin/blob/v1.12.0/gin.go)
+[Gin router constructors](https://github.com/gin-gonic/gin/blob/v1.13.0/gin.go)
 and [Drogon configuration](https://github.com/drogonframework/drogon/blob/v1.9.14/lib/inc/drogon/HttpAppFramework.h).
 Different stacks still retain different mandatory stages and transport behavior;
 settings not safely supported as disabled stay unchanged. In particular, Uvicorn's
@@ -414,6 +414,24 @@ is retained, including phases after an observed timed request failure. No app,
 pass or unsuccessful request is filtered or retried. Request settings, CPU and
 memory budgets, duration, warmup, fixed rate and pass count are unchanged.
 
+<a id="connection-lead-in"></a>
+The warmup, 64-user and 256-user phases open their connections before they are timed. Each
+user sends one `GET /health/live` in a three-second lead-in, and the timed scenario then starts
+on those connections. Many servers accept one connection per event-loop turn: when 256 users
+connected at once to a busy app, the last ones waited past the 10-second request timeout
+([#3667 Catalog Page FastAPI loses requests at 256 users](https://github.com/corten-run/corten/issues/3667)).
+The lead-in is in no request count, rate, latency or failure; its few requests are in the app's
+CPU counter. Any answer opens the connection, and a user the app has not accepted by then
+connects in the timed phase, where its wait counts. The fixed-rate phase has no lead-in. Do not
+compare the 64-user and 256-user rows of rounds before this change with later ones: a user who
+was never served left the others a shorter queue.
+
+FastAPI's page over HTTP can still time out at 256 users, later in the phase. That is its client's
+own behavior and stays in the results: HTTPX's connection pool can give one idle connection to
+several waiting reads, only one of them gets it, and the others have to try again. The slowest
+reads are those that lose most often. The app keeps HTTPX's pool as it is, because a FastAPI app
+with the same client meets the same limit.
+
 The k6 producer adds exhaustive counters for successful responses, request
 timeouts (native error code 1050), HTTP 429/5xx responses, and invalid/unclassified
 responses. HTTP errors may use a different representation, such as Problem JSON
@@ -446,9 +464,14 @@ this is not an increase in container memory. There is no respawn, retry,
 adaptive worker count, proxy allocation or app/load budget change. JSON API uses
 the same worker protocol for each payload.
 
-Record GETs retain the encoded-byte fast path and local exact counters. Cluster
-distributes connections, not individual HTTP requests over IPC. Administrative
-operations alone cross worker IPC. Reset/status/override freezes both workers,
+Record GETs retain the encoded-byte fast path and local exact counters. The
+coordinator accepts connections and hands them to the two workers in strict turns,
+so the workers' open connections start equal; how evenly reads follow depends on how each app
+reuses its connections. Node's cluster round robin does not take strict turns: a worker gets the
+next waiting connection as soon as it acknowledges its last, and in one measured burst of 64 one
+worker ended up with 38. The coordinator passes
+connections, never individual HTTP requests; otherwise only administrative
+operations cross worker IPC. Reset/status/override freezes both workers,
 applies one shared epoch, requires both acknowledgements, then releases queued
 requests. GET control takes a frozen snapshot and sums each worker once. The
 control response adds the epoch, coordinator identity and both worker receipts;
@@ -503,7 +526,8 @@ across in-app catalog transitions. Script and stylesheet failures still fail the
 
 Each source, app and target starts a fresh container per pass, measures container-start to
 first complete 200 response, warms for 30 seconds, then runs 60-second fixed-rate (150/s),
-64-user and 256-user phases. `--duration`, `--warmup`, `--rate` and `--passes` allow bounded
+64-user and 256-user phases, with [a lead-in](#connection-lead-in) before each except the
+fixed-rate one. `--duration`, `--warmup`, `--rate` and `--passes` allow bounded
 development runs; they are recorded and must match for a comparison. Cold start is **not**
 process-exec time: it includes Docker's container startup and the probe's polling interval.
 Load requests use identity encoding, no validators and no response-body cache. CPU comes from
@@ -553,8 +577,7 @@ other shared inputs, to an app directory the matrix does not list yet, or to the
 selects them all. Editing the Catalog policy (`scripts/catalog-scope.mjs`) or shared scope
 script selects every app. Request Cost does not load the Catalog policy; an edit confined
 to it does not count requests. Editing only the tests runs them in `npm run check` without
-selecting an app. A pull request that edits only the Catalog policy, the shared scope script, its
-test and this guide can reuse the Rust jobs from a `codex/catalog-scope-` branch ([Checks](../../CONTRIBUTING.md#checks)).
+selecting an app.
 A manual run or a push without a usable base and diff also selects them all;
 a change to none of these builds none
 ([Checks](../../CONTRIBUTING.md#checks)).

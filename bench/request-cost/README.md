@@ -72,7 +72,19 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `words-deadline` | `words-api`: an API with no allowed origin and no middleware | `GET /wait?a=1&b=2` with only `Host`, to a route whose handler waits once (it yields to the runtime) and, where the commit has the words, says `without(deadline)` | `3` |
 | `words-compression` | `words-api` | `GET /coded?a=1&b=2` with a browser's `Accept-Encoding`, to a route that, where the commit has the words, says `without(compression)` | `3`, not coded |
 | `words-origins` | `words-cors`: an API that names one allowed origin | The `get` request, with no `Origin` and a handler that reads only the typed query, to a route that, where the commit has the words, says `without(allowed_origins)` | `3` |
+| `words-write` | `words-write`: an API that names one allowed origin, with a route tree of its own | The `post` request, with no `Origin` and a handler that reads the typed query and the body as a `String`, to a route that, where the commit lets a write name the stages it goes without, says `without(allowed_origins)`: with the word it takes the planned write, which an API that names an origin gives none of its routes | `23` |
 | `words-error-pages` | `words-pages`: an app without an API | The `text` request, to a route that, where the commit has the words, says `without(error_pages)` | `ok` |
+| `relay-client` | `relay`: an app without an API | `GET /old`, to a route that reads the visitor's address with `ClientIp`, writes it in the headers it would pass on, and answers a `Relay` made in the probe: no other server is asked | `127.0.0.1`, `Cache-Control: private, no-cache` |
+| `relay-unchecked` | `relay` | `GET /left/account/orders` with `Cookie: session=1`, to an `any` relay of every path under a prefix that, where the commit has the word, says `unchecked_origin`: the path is also read as the server behind may read it | `session=1`, `Cache-Control: private, no-cache` |
+| `relay-unchecked-post` | `relay` | `POST /left/account/orders` with `Cookie: session=1` and the body `20`, to the same relay: where the commit has the word, the cookie is also held from the app's code until the handler has it | `session=1`, `Cache-Control: private, no-cache` |
+| `server-tower-get` | `server-tower`: a tower service of the probe's own on `Server::serve_on`, with no `App`; it reads nothing of the request | The `pipeline` request | `ok` |
+| `server-router-get` | `server-router`: the `api` configuration's router, taken out of its app with `App::router`, on `Server::serve_on` | The `get` request | `3` |
+| `server-app-get` | `server-app`: the `api` configuration's app on the server it gives, `app.server().serve_on(listeners, app, stop)`, where the commit's Corten has `App::server`, and on `serve_on` where it has not | The `get` request | `3` |
+| `layer-get` | `api-layer`: the `api` configuration's app inside a tower layer that does nothing (`App::layer` with `tower_layer::Identity`) | The `get` request | `3` |
+| `middleware-get` | `api-middleware`: the `api` configuration's app, whose API has one middleware that passes each request on (`Api::middleware`) | The `get` request | `3` |
+| `error-page` | `error-pages`: an app whose handlers fail, with an error page | `GET /failure`, whose handler's failure says nothing of caching | `500`, the app's error page, `Cache-Control: private, no-cache` |
+| `error-page-private` | `error-pages` | `GET /private-failure`, whose handler's own failure says `Cache-Control: private` | As `error-page` |
+| `error-page-relayed` | `error-pages` | `GET /relayed-failure`, which a middleware answers with another Corten app's failure: that app is in the same process and its own middleware read a `Caller` | As `error-page` |
 | `get-10`, `get-10-own` | `api`, with `App::own_http1` off and on, respectively | As `get`, but HTTP/1.0 with `Connection: keep-alive`, one request at a time on a kept connection | `HTTP/1.0 200 OK`, `Connection: keep-alive`, `Content-Length: 1`, `3` |
 | `get-log` | `api`, with `App::access_log(true)` and `App::own_http1` off | As `get` | As `get` |
 | `get-10-log-own` | `api`, with `App::access_log(true)` and `App::own_http1(true)` | As `get-10` | As `get-10` |
@@ -101,12 +113,15 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `idle-feed-own` | `idle-feed`, Corten's native HTTP/1 connection | HTTP/1.1 `GET /feed`, then FIN after the opening chunk of an idle subscription | Chunked `200 text/event-stream`, exactly one `retry: 1000` frame and clean EOF without a terminating chunk |
 | `abandoned-upload-cap-own` | `discard`, with `App::own_http1(true)` and a 4 ms send timeout | An HTTP/1.1 POST with `Expect: 100-continue`: send one byte to the handler, then 24 KiB to discard, without completing the body or sending FIN | One exact interim 100, then an empty 503 with `Cache-Control: private, no-store` and `Connection: close`, then clean EOF |
 | `closing-drain-own` | `switch`, with `App::own_http1(true)` over plain TCP | `GET /socket` with `Connection: close`, then 128 queued GETs and FIN on that socket | One length-framed 200 with `ok` and `Connection: close`, then clean EOF |
+| `tunnel-own` | `tunnel`: an app with `App::connect`, on Corten's native HTTP/1 connection | `CONNECT localhost:<port>`, once per connection | 200 with no framing and no `Connection` field, `open` from the tunnel's own work, then EOF |
 | `body-reset-own` | `api`, with `App::own_http1(true)` | `POST /baseline11?a=1&b=2` with `Expect: 100-continue`, one byte of the declared 400, then TCP reset after that byte is read | One exact `100 Continue` before the reset; no final reply is expected |
 | `stalled-offer-own` | `stalled-offer`, with `App::own_http1(true)` and a probe-only transport wrapper | Sixteen small numbered GETs, then FIN; the wrapper keeps the writer pending until it presents the read error | Sixteen whole 200s with bodies 1 to 16 in order, then clean EOF |
 | `unstaged` | `api` | `GET /unstaged11?a=1&b=2`: the same answer from a route that says `unstaged` | `3` |
 | `pipeline` | `api` | `GET /pipeline`: an `unstaged` route | `ok` |
 | `text` | `pages` | `GET /text` | `ok` |
 | `page` | `pages` | `GET /page` | A page of about 12 KB |
+| `patch-cookie` | `cost-patch` | `POST /patch` with `Cookie: theme=dark` and `Corten: action`: a patch that sets a session cookie the browser did not have, as a sign-in does | The saved patch, exactly one `Set-Cookie` and `corten-cookies: changed` |
+| `page-layout` | `cost-layout` | `GET /page` with `Cookie: session=1`: a full load whose layout reads a count for the caller beside the handler | The items page with `Count 7` in its layout and a name for whom it was read (`corten-callers`) |
 | `page-public` | `public-page` | `GET /page` | The same page; requires a single `Cache-Control: public, max-age=60` and no `Age` (a kept hit has one even in its first second) |
 | `page-prose` | `prose` | `GET /prose` | An Items page with four item descriptions escaped as HTML paragraphs |
 | `prefill-f32` | `prefills` | `GET /prefill-f32`: a large stepped `f32` on a zero-based grid that needs a repaired spelling | HTML with the exact native prefill `335545.10` and its bounds |
@@ -142,6 +157,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `get-browser`, `text-browser`, `page-browser` | as above | The same with the seven header lines a browser sends with a navigation | The same; the page compressed with zstd |
 | `page-caller-browser` | `caller-page` | As `page-browser` with `Cookie: session=1`, to a page whose handler reads its `Caller` | The page compressed with zstd |
 | `page-304-browser` | `pages` | As `page-browser` with `If-None-Match: *`, which matches whatever tag the page has | An empty 304 |
+| `page-caller-cookie` | `caller-page` | `GET /page/cookie` with `Cookie: session=1` and no coding offered, to a page whose handler reads its `Caller` and sets a cookie | The page of `page`, with exactly one `Set-Cookie` |
 | `get-any`, `unstaged-any` | `api`, `HOSTS=*` | As `get` and `unstaged` | `3` |
 | `get-any-last`, `unstaged-any-last` | `api`, `HOSTS=*` | As `get` and `unstaged` with the browser's seven lines before `Host`, which is the last of eight | `3` |
 | `unstaged-any-name` | `api`, `HOSTS=*` | As `unstaged` to `Host: shop-2.example-cdn.region-9.example.test` and the port, a name of 40 bytes | `3` |
@@ -350,12 +366,28 @@ read plan ([design Choice 28](../../docs/design.md#choice-fixed-stages)). `text-
 adds a session cookie, which the plan admits, counting a signed-in caller's read of the same
 route. Each adds an
 answer capture, three instruction windows and one allocation window per build, without changing
-`get` or its controls. The four `words-` cases each count a route that names one stage it goes
-without ([Router layers](../../docs/router-layers.md#the-order-it-is-built-in), step 5). The
+`get` or its controls. The five `words-` cases each count a route that names one stage it goes
+without ([Router layers](../../docs/router-layers.md#the-order-it-is-built-in), steps 5 and 6). The
 probe's `build.rs` reads whether the built commit's Corten has the words (its
-`crates/corten/src/stage.rs`): with them each route names its word, and without them the same
-route keeps every stage, so a pull request that adds a word, or changes what one saves, is
-counted against the same request through the full stack. The chunked pair uses the historical handler: it collects the
+`crates/corten/src/stage.rs`) and whether a write may name them: with them each route names its
+word, and without them the same route keeps every stage, so a pull request that adds a word, or
+changes what one saves, is
+counted against the same request through the full stack. The two `server-` cases count
+Corten's connection with no `App` around it
+([#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030)):
+`server-tower-get` a service that does nothing, so what it counts is the connection and what
+`Server` adds to it, and `server-router-get` the request and the routes `get` counts, served as
+a service. What the second reads above `get` is not `Server`'s alone: the router `App::router`
+gives away keeps the app's stages but not the direct way to the wire that `serve` gives it. A
+change to how `Server` is given what it serves is read in these two beside `get` and
+`pipeline`. Where the commit's Corten serves a router given to a `Server` on the app's
+connection (`corten::Serve`), `server-router-get` counts that connection, and
+`server-app-get` counts the app itself on the server it gives, which is `get`'s work by
+another way in. `layer-get` is `get` through a tower layer of the app's, the one place a
+request passes the structure that holds the layer. `middleware-get` is `get` through an API's
+own middleware, which no other case has. A `Server`
+has no `App::own_http1` to turn, and where the commit's Corten has no `Server` the probe has
+neither configuration. The chunked pair uses the historical handler: it collects the
 whole body as a `String`, parses the 18 digits and adds the two query values. Losing any
 chunk or reordering chunks so the byte sequence changes gives a different answer. This reads
 per-chunk handling, 18 size lines and their line ends, not bulk body bytes; use a
@@ -375,6 +407,21 @@ the handler returns `ok`. The client waits for server EOF in both cases; the pla
 controls for connection turnover without a protocol switch. Each adds one answer capture, three
 depth-one instruction windows and one allocation window per build. There are no depth-16 or
 idle runs for them.
+
+`tunnel-own` is the same reading of an accepted `CONNECT`, where `connect-tunnel` and
+`connect-portless` read refusals: the endpoint admits the request, the handler accepts it without
+looking at the target, and the tunnel's work writes four bytes and drops the stream. The bytes
+prove the work was given the socket, not just that a `200` was sent. The client sends nothing
+behind its head and waits for EOF. It adds one answer capture, three depth-one instruction
+windows and one allocation window per build to the hosted job, and no depth-16 or idle run.
+
+The three `error-page` cases count a page route's failure and the small error page the app draws in
+its place, in an app with one middleware. They differ in what the failure says of caching, which
+the page keeps: nothing, `private` in its own `Cache-Control`, or the mark another Corten app put
+on one visitor's failure. The last counts both apps' work. A middleware relays it because an app
+that relays in a route's handler takes the visitor the other app read for one its own route read,
+and marks the page itself. All three answers have the same status, body and `Cache-Control`, so a
+check of the answer does not show which way it was made.
 
 The eight head turnover cases also count accepting the connection and closing it. The client
 reads through server EOF, with both 300-byte writes stopping at the size limit so no excess
@@ -487,7 +534,12 @@ crates differ. Use one checkout of the kit and one directory for every commit of
 has that API; v0.2.0 does not. To compare a commit without it, use the same compatible
 older kit for both builds and compare only the cases that kit supports.
 
-Compiling the probe does not mean an older commit can answer every case. For example, v0.3.0
+Compiling the probe does not mean an older commit can answer every case. A commit whose routes
+cannot say `without(error_pages)`, as those before v0.6.0 cannot, has no `error-pages`
+configuration: a pull request's comparison has no figure for its three cases there, and a release
+comparison, which needs every case's answer, refuses a tag that old, so comparing one takes the kit
+as it was before those cases. The two `server-` configurations are likewise only on a commit
+whose Corten has `Server`. For example, v0.3.0
 and v0.3.1 can render the numeric fields but lack the later exact-grid spellings required by
 the repaired `f32` and finer-origin `f64` cases. The ordinary oracle refuses those old answers
 even when both sides send the same bytes. The [release comparison](#compare-a-release-with-its-candidate)
@@ -553,6 +605,13 @@ counters still take the remaining cases before reporting the failure. A failed k
 the command. The hosted job counts one case an invocation. `idle.mjs` prints its line once the
 probe has stopped.
 
+### What a build costs
+
+A generic layer or a second copy of the connection can leave every count where it was and still
+make the probe larger or slower to build. No job reads either. Read them by hand: `time` a
+`build.sh` of each commit into a new directory, with no compiler cache and the crates already
+downloaded, and `wc -c` on each `<directory>/bin/<commit>`. Two builds of one commit differ too,
+by a few hundred bytes and by tens of seconds on a busy machine.
 ### Strict pipelining
 
 To measure `App::strict_pipelining(true)` on a commit with that method, build a separate probe
@@ -696,9 +755,14 @@ agree after removing only the declared change and any verified build markers. An
 unexplained difference fails. Other cases must give the same complete answer with
 `Date` masked and `ETag` masked except for static files. To normalize a build-identity difference, the reader
 checks each probe's shell key and versioned runtime URLs against its own page,
-and the import-map hash in its CSP against that page's actual map. It reports
-those differences only when every other header and body byte matches, with the
-same original encoded length for a compressed page. Every
+and the import-map hash in its CSP against that page's actual map. A page that reads
+its `Caller`, an error page and `page-layout`, which have layouts of their own, have keys of their
+own, each checked against its own document. The name of whom a layout's reads found
+(`corten-callers`) is compared by how it differs from that key, since both have the build in them.
+It reports those differences only when every other header and body byte matches. The key alone
+moves a compressed page's length by a few bytes, so that length is compared as what
+the build sent beyond the kit's own zstd of the same document, and the frame's
+descriptor must match. Every
 planned reading must be valid. A deadline, missing reading or unexplained
 difference does not establish readiness. As with
 ordinary readings, retry a refused reading, not a figure you did not like.
@@ -733,13 +797,19 @@ it does not measure latency or the quiet bound's cost in isolation.
 
 The idle feed uses a real [subscription](../../docs/guide/live-data.md#rows-feeds) at the
 current cursor of an empty feed. There is no replay or publisher. Only the native connection
-has this FIN policy; it is also the default now. In a count (`idle-feed-fin/v1`), the client
+has this FIN policy; it is also the default now. In a count (`idle-feed-fin/v2`), the client
 waits for the accepted socket's first read to return would-block before sending the request.
 It reads the entire opening chunk before sending FIN. At both boundaries, after the missed
-read and after the successful write, it waits through one ready reactor turn until the
-next blocking poll entry. The serving thread's syscall log must show both waits returning
-one event each, the whole request in one read, one write, then EOF and close on that socket
-before the next accept. The answer-only capture checks the wire without the reactor waits.
+read and after the successful write, it waits through the ready reactor turns until the
+next blocking poll entry. If the serving thread writes the eight-byte eventfd wake after
+reading the request, the log must show two post-write turns. A coalesced wake may omit
+that write and has one post-write turn instead. The first counted connection selects the
+choice, and every connection in the window must show the same choice. The whole request
+must still be read in one read, followed by one write, EOF and close on that socket before
+the next accept, and nothing else may be written before it. The process writes its signal pipe
+and log only after the last close, when it is told to stop. The answer-only capture checks the
+wire without the reactor waits. The wake and its extra turn are the serving thread's work, so
+they are in the count. The two choices can be compared because the request, the answer and the order on the socket are the same in both.
 An extra event, a keep-alive comment, a chunk terminator or a reset is not the expected answer.
 
 The handler checks that no previous reader or guard remains. In each warm and counted
@@ -796,11 +866,16 @@ The body reset uses the ordinary route that reads a full text body. After exactl
 `100 Continue`, the client sends one byte, waits for it to be read, then resets the TCP
 connection instead of sending FIN. The count requires the serving thread to read that
 byte and then get Linux `ECONNRESET` on the same accepted socket while the declared body
-is still incomplete. In counted windows (`parked-upload-reset/v5`), each successful accept
+is still incomplete. In counted windows (`parked-upload-reset/v6`), each successful accept
 is followed by epoll registration, TCP socket setup and one would-block accept on the same
 listener before the accepted socket's first read. The client holds the head until that socket reads would-block and the reactor
-finishes its first ready turn and waits again. It holds the body byte through the same two
-waits after the interim write. After the byte is read, the next blocking poll releases the reset.
+finishes its first ready turn and waits again. After the interim write, the trace may either
+show the eight-byte eventfd wake followed by two ready turns, or the coalesced `sendto`
+followed by one ready turn. The first counted connection selects the choice and every
+connection in the window must match it. The driver releases the body byte at the selected
+turn's poll entry, which makes that turn observe the byte rather than waiting for another
+reactor turn.
+After the byte is read, the next blocking poll releases the reset.
 Each intervening poll must return one ready event. Between connections, the trace must
 show a close, a blocking poll and its one-event result before the next accept, without
 an extra poll. The kit records byte offsets immediately before and after **both** dump
@@ -814,8 +889,8 @@ After the last close, no ready result is allowed through the counted dump's end.
 The witness reads Valgrind's `--trace-syscalls=yes` log with no syscall-name filter.
 From the first accept entry through the counted dump it checks every serving-thread
 entry **and** result against the Linux x86-64 sequence in [body-reset.mjs](body-reset.mjs).
-That includes the monotonic clock reads around each turn, the 8-byte wake write before
-the interim send, the failed write-side shutdown after reset, epoll removal and close.
+That includes the monotonic clock reads around each turn, the optional 8-byte wake write
+before the interim send, the failed write-side shutdown after reset, epoll removal and close.
 One coarse-clock read can occur between the listener's would-block and the first socket
 read. Only the decoded `epoll_wait` form with a nonzero wait is supported; another
 reactor call, an unknown trace form, or an unmatched completion refuses the count.
@@ -1156,6 +1231,22 @@ probe refuses to start when jemalloc is not the allocator in use. With the 64 Ki
 earlier images the nine cases measured then counted up to 22 instructions fewer (`get` 18,972 against 18,987,
 `unstaged` 12,838 against 12,860, `page-browser` the same).
 
+`json-value` alone is counted with a larger thread cache for small blocks
+(`tcache_nslots_small_min:1024,tcache_nslots_small_max:1024`), and with `abort_conf:true`, so
+jemalloc stops the probe if it does not know those settings. With the default cache the count moved in
+steps with the number of routes the app registers, which this request does not use: with 0 to 32 more
+routes, `019e0af56e` read from 406,736 to 418,925 instructions a request, and now reads from 368,807 to
+369,088
+([#3683 Request Cost's json-value count steps by 1% to 3% with the number of routes the app registers, so a change that adds no work can fail it](https://github.com/corten-run/corten/issues/3683)).
+The likely cause, which was not traced to a block size, is that one of these requests takes more small
+blocks than the default cache keeps, so each sent some back to the arena and fetched them again, at a
+cost that followed what startup had left there. Limits of 128, 200, 256 and 512 still stepped within
+33 more routes; 1,024 reads within one instruction of 2,048 at every number tried up to 256. So the
+figure leaves out work an app's allocator does have, about 9% of the whole request's instructions,
+and a change that alters only the sizes or the reuse of this case's blocks, and not their number, can
+pass unseen here. The allocations are counted as before. Do not compare the figure with one taken
+before this.
+
 ## What a count is not
 
 1. Not a property of Corten alone. The count is of this probe's binary, run one way. Beside
@@ -1254,12 +1345,12 @@ turnover instructions and the remaining turnover allocations use the other.
    A failed answer capture leaves later cases eligible for capture. A kept answer is saved only
    after the socket closes with no bytes left over.
 3. Each reader samples the clock just before starting `timeout` and starts no reading at or
-   past `STOP_AT`, 36 minutes from its own first step. This keeps each reader's checkout,
+   past `STOP_AT`, 45 minutes from its own first step. This keeps each reader's checkout,
    tool setup and download within its budget. The split addresses the earlier serial run that spent
    its budget before completing allocation rows ([#2848 Request Cost can spend its 36-minute budget before counting every allocation row](https://github.com/corten-run/corten/issues/2848)).
    Otherwise the job gives the reading the
    remaining time at that sample, at most 120 seconds. A launch can cross the cutoff after
-   the sample, and a stopped run can take 10 more seconds to end. The 42-minute job limit
+   the sample, and a stopped run can take 10 more seconds to end. The 51-minute job limit
    leaves time to seal and upload the part, not a guarantee.
    A failed reading, including a turnover allocation window with a non-multiple, gets one
    retry (at most two attempts) in the same job if time remains. The job keeps the status
@@ -1352,7 +1443,8 @@ order, each checked against its request. An abandoned-upload capture keeps the e
 100 before its length-framed 503; neither frame may be missing. A switch capture contains the 101 head and exactly
 the expected WebSocket close frame. There is no `Content-Length` or `Transfer-Encoding` on
 that 101: the client reads through EOF, and the comparator bypasses the length parser and checks
-the complete saved bytes with the case oracle. The unsendable head capture also bypasses the
+the complete saved bytes with the case oracle. `tunnel-own` is read and checked so too, its 200
+without framing and the four bytes behind it. The unsendable head capture also bypasses the
 length parser: it must exist and hold exactly zero bytes. The `idle-feed-own` capture also
 bypasses it: it must hold exactly the opening SSE chunk and then clean EOF after the client's
 FIN. Anything else is no figure or no answer, and a
@@ -1395,7 +1487,9 @@ line of its own, and where the description speaks of the line, write it inside a
 The verdict says what was read: the way and its line's number, that there is no declaration
 line, or how many there are and at which lines. When two different binaries answer differently,
 those cases are named above the table and fail nothing: a change may be meant to change an
-answer, and the review weighs a count of two different jobs.
+answer, and the review weighs a count of two different jobs. A page names its build by a hash, in
+the runtime's URL and in its shell key. Pages that differ in that alone are the same answer, and
+the verdict lists them on their own.
 
 **One binary.** Hosted `job.sh read --reuse-identical` rehashes both probes. If their
 checked SHA-256 and exact HTTP/1 capability records match, the checkout's kit and runner use

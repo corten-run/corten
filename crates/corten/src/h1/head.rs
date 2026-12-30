@@ -502,6 +502,7 @@ impl Fields {
 
     /// How many lines there are, as `HeaderMap::len` counts them once they are in the map.
     #[inline]
+    #[cfg(any(test, feature = "compress-rust"))]
     pub(crate) fn len(&self) -> usize {
         self.lines.len()
     }
@@ -833,12 +834,7 @@ fn build<const DEFER: bool>(
     let (mut parts, ()) = http::Request::new(()).into_parts();
     parts.method = method;
     parts.uri = uri;
-    parts.version = if http11 {
-        Version::HTTP_11
-    } else {
-        parts.extensions.insert(OwnHttp10);
-        Version::HTTP_10
-    };
+    parts.version = if http11 { Version::HTTP_11 } else { Version::HTTP_10 };
     // The map `Request::new` made holds nothing and has no room: `HeaderMap::new` does not
     // allocate. It is let go rather than dropped, an out-of-line call that would free nothing.
     debug_assert_eq!(parts.headers.capacity(), 0);
@@ -1116,11 +1112,6 @@ pub(crate) struct Asked {
     pub keep_alive: bool,
 }
 
-/// An HTTP/1.0 request whose answer Corten, not hyper, will encode. The access log needs this
-/// distinction because hyper can send a `101` in HTTP/1.0 and this connection cannot.
-#[derive(Clone)]
-pub(crate) struct OwnHttp10;
-
 /// The final status when an HTTP/1 encoder has to substitute an empty `500` for an interim answer.
 ///
 /// `write` sends that `500` with none of the answer's headers and closes the connection after
@@ -1376,7 +1367,7 @@ pub(crate) fn write(
         }
         last = true;
     } else if status == StatusCode::SWITCHING_PROTOCOLS {
-        // A final 101 ends HTTP, with or without a committed switch.
+        // A final 101 ends HTTP. The connection sends one for a committed switch alone.
         last = true;
     }
     let replaced = sent != status;
@@ -2117,10 +2108,15 @@ mod tests {
             "Connection: close\r\nConnection: keep-alive\r\n",
             "Connection: keep-alive\r\nConnection: close\r\n",
             "Connection: keep-alive, CLOSE\r\n",
+            "Connection: close\r\nConnection: Keep-Alive\r\n",
+            "Connection: close\r\nConnection: x-hop, keep-alive\r\n",
         ] {
             assert!(!read(lines).unwrap().1, "{lines:?}");
             assert!(!read_10(lines).unwrap().1, "{lines:?}");
         }
+        // A line that is not text says nothing, as in hyper.
+        assert!(read("Connection: \u{e9}, close\r\n").unwrap().1);
+        assert!(!read_10("Connection: \u{e9}, keep-alive\r\n").unwrap().1);
         assert_eq!(read("content-length: 0\r\n").unwrap(), (Framing::None, true, false, 1));
         assert_eq!(read("content-length: 5\r\n").unwrap(), (Framing::Length(5), true, false, 1));
         assert_eq!(read("content-length: 5\r\nContent-Length: 05\r\n").unwrap(), (Framing::Length(5), true, false, 1));
@@ -2157,9 +2153,58 @@ mod tests {
             "transfer-encoding: chunked, gzip\r\n",
             "transfer-encoding: chunked,\r\n",
             "transfer-encoding: chunked;q=1\r\n",
+            "transfer-encoding: \u{e9}, chunked\r\n",
             "transfer-encoding:\r\n",
         ] {
             assert_eq!(read(bad).err(), Some(Refusal::Bad), "{bad:?}");
         }
+    }
+
+    /// A refused head whose next bytes are an HTTP/2 preface is closed without a status, empty
+    /// lines before the preface or not; the `501` of a coding stays, whatever comes behind it.
+    #[test]
+    fn a_preface_behind_a_refused_head_is_known_past_empty_lines() {
+        for lines in ["", "\r\n", "\n\n", "\r\n\r\n\r\n"] {
+            let unread = [lines.as_bytes(), H2_PREFACE].concat();
+            assert_eq!(Refusal::Bad.after_taken_head(&unread), Refusal::Http2, "{lines:?}");
+            assert_eq!(Refusal::NotImplemented.after_taken_head(&unread), Refusal::NotImplemented, "{lines:?}");
+            assert_eq!(Refusal::Bad.after_taken_head(&unread[..unread.len() - 1]), Refusal::Bad, "{lines:?}");
+        }
+        assert_eq!(Refusal::Bad.after_taken_head(b" PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), Refusal::Bad);
+    }
+
+    /// The head `write` makes of an answer with no body, on an HTTP/1.1 connection that closes after it.
+    fn wrote_last(
+        status: StatusCode,
+        lines: &[(HeaderName, &'static str)],
+        policy: Option<&crate::security::DeferredPolicy>,
+    ) -> String {
+        let mut headers = HeaderMap::new();
+        for (name, value) in lines {
+            headers.append(name.clone(), HeaderValue::from_static(value));
+        }
+        let asked = Asked { head: false, http11: true, keep_alive: false };
+        let mut out = Vec::new();
+        write(&mut out, status, Version::HTTP_11, &mut headers, Known::Nothing, asked, policy).unwrap();
+        String::from_utf8(out).unwrap()
+    }
+
+    /// An answer that says `close` itself is not given a second one.
+    #[test]
+    fn a_closing_answer_says_so_once() {
+        for said in [&[][..], &[(header::CONNECTION, "close")], &[(header::CONNECTION, "x-hop, Close")]] {
+            let head = wrote_last(StatusCode::OK, said, None);
+            assert_eq!(head.to_ascii_lowercase().matches("close").count(), 1, "{said:?}: {head}");
+        }
+    }
+
+    /// The `500` an interim status becomes has none of the answer's lines, its page's policy among
+    /// them.
+    #[test]
+    fn a_replaced_answer_keeps_no_line() {
+        let policy = crate::security::DeferredPolicy::new(b"x-policy: 1\r\n".to_vec(), false);
+        assert!(wrote_last(StatusCode::OK, &[], Some(&policy)).contains("\r\nx-policy: 1\r\n"));
+        let head = wrote_last(StatusCode::CONTINUE, &[(header::LINK, "</a.css>")], Some(&policy));
+        assert!(head.starts_with("HTTP/1.1 500 ") && !head.contains("x-policy") && !head.contains("link"), "{head}");
     }
 }

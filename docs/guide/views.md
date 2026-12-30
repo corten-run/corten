@@ -20,12 +20,70 @@ render of that component reserves that size once (a 1-byte render right after a 
 | `"Price"` | text (source whitespace between tags is never output) |
 | `{expr}` | an expression, escaped: anything that implements `Render` (strings, numbers, `Option`, other views) or else `Display`. `raw(html)` prints trusted HTML; markup a view rendered ahead goes in `req.rendered(view)` (a `corten::Rendered`) instead, which keeps the sizes and scripts its render noted. Not inside `<script>` or `<style>`: their text must be literal |
 | `href={url::Item { id: &id }}`, `aria-label={("Remove ", &item.name)}` | an attribute: a link is a route, and a tuple prints its parts without building a string. A path in the app written as text (`href="/items"`, `action="/watch"`) does not compile ([below](#typed-links-and-messages)) |
-| `hidden={flag}`, `class={maybe}` | `bool` prints the bare name or nothing; `None` leaves the attribute out |
+| `hidden={flag}`, `class={maybe}` | `bool` prints the bare name or nothing, but in `value` it prints `true` or `false`, which a form's `bool` field reads; `None` leaves the attribute out |
 | `class={selected.then_some(Selected)}` | the component's scoped class when selected. In a `#[component(view)]`, [a handler can switch it](scripts.md#reading-and-writing) with `row.selected = true`, and a `#[local] selected: bool` parameter keeps it on the row's element, out of the row's data; use `selected.then_some("danger")` for a fixed name from an outside stylesheet |
 | `<input {..e.aria(field)}>` | spreads `Attrs` |
 | `for`, `if`/`else`, `match`, `let` | as in Rust, with markup in the braces; patterns too (`if let Shape::Circle { r } = shape`) |
 | `<Card title="x" compact>children</Card>` | a component: a struct with those fields (`compact` is `true`), children in `children` |
 | `<>...</>`, `<!DOCTYPE html>`, `<input>` | fragments, the doctype, void elements without a closing tag |
+
+## What markup takes and what it borrows
+
+The view `html!` makes is a closure that runs when the page is drawn. Like any `move` closure it
+takes each local it names, the one in `{&name}` too. A local that is already a reference is copied,
+so the original stays usable. Most errors the compiler gives about an `html!` come from this, and
+they say "closure".
+
+One kind of `html!` is different: one that is a single component, `html! { <Card text={&text} /> }`.
+Its props are evaluated where the `html!` is written, so `&text` there is an ordinary borrow of a
+local. The markup inside the component, its children, is still a closure.
+
+| The compiler says | What to write |
+|---|---|
+| "borrow of moved value: `said`", "variable moved due to use in closure" (E0382) | The markup took `said` and a later line uses it. Make a reference before the `html!`, `let said = &said;`, and both use that. |
+| "cannot move out of `found` because it is borrowed", "move occurs due to use in closure" (E0505) | The markup names `found` and also something borrowed from it. Put `let found = &found;` before the line that borrows. |
+| "cannot return value referencing local variable `text`", "cannot return value referencing temporary value" (E0515). With no lifetime in the return type (`-> impl Render`): "`text` does not live long enough" (E0597), "temporary value dropped while borrowed" (E0716) | The function returns one component and gives it a borrowed local or a borrowed `format!(..)`. Put a `let` for it inside the `html!`, and the view owns it. |
+| "hidden type for `impl corten::Document` captures lifetime that does not appear in bounds" (E0700) | The function puts two borrowed arguments in one struct and gives that to a component, or gives them to two parameters that share a lifetime. Give both one named lifetime: `fn page<'a>(req: &'a Req, talk: &'a Talk) -> impl Document + 'a`. |
+| "use of moved value", "does not implement the `Copy` trait" (E0382), for a route | A route is used up by the first component it is given to. Add `#[derive(Clone, Copy)]` to the route's struct. |
+
+```rust,edition2024
+use corten::prelude::*;
+
+struct Board { name: String, cards: Vec<String> }
+
+fn board_page(req: &Req, board: &Board) -> impl Document {
+    html! {
+        <Layout req={req} title={&board.name}>
+            let count = format!("{} cards", board.cards.len()); // the view owns it
+            <p>{&count}</p>
+            for card in &board.cards { <p>{card}</p> }
+        </Layout>
+    }
+}
+
+async fn rename(req: Req, Form(form): Form<Rename>) -> HtmlResult {
+    let said = format!("Renamed to {}.", form.name);
+    let said = &said; // the markup takes the reference, and the redirect still has one
+    let note = html! { <p id={NoteId}>{said}</p> };
+    req.patch_or(note, || async { req.redirect_with_notice(&url::Home, said) }).await
+}
+# #[derive(Fields)] struct Rename { name: String }
+# #[derive(Id)] struct NoteId;
+# #[corten::routes] mod url { #[route("/", get = home, post = rename)] pub struct Home; }
+# async fn home(req: Req) -> HtmlResult {
+#     let board = Board { name: "Home".into(), cards: vec![] };
+#     req.page(board_page(&req, &board))
+# }
+# #[component]
+# fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
+#     html! { <html lang={req.lang()}><head><title>{title}</title><Corten /></head><body><main>{children}</main></body></html> }
+# }
+# let _ = App::new(url::router()).router();
+```
+
+What a view given to a prop owns or borrows is [below](#components-and-what-they-hold).
+
+## Markup that does not compile
 
 An emitted HTML attribute name is written once per element, case-insensitively:
 `name="a" NAME={b}` does not compile, even when one value might be absent. Combine values in one
@@ -148,9 +206,17 @@ tree construction or a proof about every fragment insertion mode. They do not ch
 insertion modes such as table foster parenting (a `<div>` straight in a `<table>`), or a
 `<table>` in a `<p>` (which closes the paragraph only outside quirks mode).
 
+## Components
+
 `#[component]` turns a function into a props struct and a `Render` impl, so the same
 component renders inside a page and on its own as a patch, and the two cannot drift. A view owns
-what it captures and renders once, so it can be returned from a function.
+what it captures and renders once, so it can be returned from a function. The struct has a lifetime
+for each parameter that borrows without naming one, as a function has: `Label<'_, '_>` for
+`fn Label(text: &str, title: &str)`. They come before the ones the function names, as in
+`C<'_, '_, 'a>`. One left out in an `impl` type (`impl Render + '_`) is not another: it is the first
+other parameter's. Give two parameters one lifetime (`<'a>`) when the body needs them to agree. A
+`fn(..)` pointer that gives what its argument's type borrows names that lifetime itself,
+`name: for<'a> fn(&Row<'a>) -> &'a str`; never write the `'__corten1` rustc may suggest there.
 
 Every prop is written where the component is used, an empty one too: `head=""` for a page that
 adds no head tags, `toast={None}` for no toast. A prop left out does not compile, so the markup
@@ -414,9 +480,80 @@ inside `<main>` draws the value on a full load and nothing on a navigation, and 
 The read looks the caller up with `Caller::find`, which shares the request's one lookup with the
 handler. A page that draws a value a read looked a caller up for is private, but that caller is
 not part of the page's key: a navigation does not start the read, so its key must not depend on
-it. A handler that takes the caller still keys the page by them. Signing in or out is a write
-that redirects, which draws the layout again; a sign-out in another tab shows in this one at its
-next full load.
+it. A handler that takes the caller still keys the page by them.
+
+An element around `<main>` that is the same for everyone stays as it is when a form's answer draws
+the next page, and so does a stream it opened for whoever was asking. So where the layout has a
+`<corten-live>`, or any `on:connect` of the app's or a library's, whether or not it holds a stream
+(corten-ui's do not count, nor does anything inside `<main>` or a frame), the page after a form that
+changed a cookie (a sign-in, a sign-out, a theme) loads in full, which closes the stream. It opens
+at its top, or at the `#id` of its address, with its fields as sent, as a page a link leads to does.
+So does a page Back returns to that was drawn before the cookie changed (below), where the browser
+would otherwise restore the place it was left at. When the user keeps the page from being left (a `beforeunload` prompt),
+the page and its stream stay, under the new address (in Firefox without its `#id`) or, where the next
+page has another key, under their own, and the next navigation loads in full. With such a prompt, a load that takes over 30 seconds may be given up for
+a read of a page that [reads itself again](requests-and-forms.md#a-read-that-has-not-caught-up-yet).
+A cookie set to the value it has, and a notice, change nothing; an expiry the server cannot read
+counts as a change, and so does a redirect `fetch` follows (`req.resend_to`, or one the handler
+makes itself, not with `req.redirect`), since the browser hides what it said, and a form whose
+answer did not come, a `GET` one too (a search sent offline): a redirect to another site looks the
+same. An app that gives its session a new value on every write loads a page in full after each: keep
+the value while the visitor is the same, or those elements out of the layout. The page that loads
+draws the notice of the write that led to it ([Saying what a write
+did](requests-and-forms.md#saying-what-a-write-did)); a message the app keeps in a cookie of its own
+and removes as it reads it is not shown, since the page was read once before it.
+
+A page in another layout, or with another key, opens in a document of its own. After a link, Back
+shows the page left as it was.
+Once a `data-patch` form changed a cookie, or may have (its answer did not come, or came by a redirect
+`fetch` follows), Back and forward ask the server for each page drawn before it, whichever page or tab
+sent the form and whether the browser kept the page or makes it again from its cache, and what was
+typed there is gone. So in an app that sets a cookie on every write, each write does that to the pages
+left in every tab. A page drawn since, with its layout, comes back as it was left; a patch, or a page
+drawn into `<main>` alone, leaves the layout from before. Four things that does not cover: a page sent
+with a `max-age` of the app's own can still come from the browser's cache until that has passed; a page
+made again from the cache can be on the screen for a frame or two before the runtime starts; a page
+opened by a link that cut the form off counts as drawn after it; and a form the browser sends itself,
+or a write a script sends with its own `fetch`, does not count.
+
+From the first such form on, or the first page after a write that names someone else (below), the
+runtime stores under `corten-asker` its time with a random part in local storage, and in the tab's
+session storage the same with the addresses of the pages drawn since. Before that this key is not
+written. An app may clear both as it signs a visitor out: pages from before the form still ask.
+Where the browser refuses storage (a sandboxed frame), every Back to a page in another document asks,
+with or without such a form. Where local storage is full, only the tab that sent the form asks, and
+where the session storage is full too, only the document that sent it does.
+
+Answer a sign-in or a sign-out with `req.redirect`: after a patch, the write's own page or nothing (a
+`204`), the last visitor's stream goes on delivering on the page shown until the next navigation. So
+it does after a form sent on with `req.resend_to`, whose answer is the next handler's patch or page,
+and after a redirect the handler makes itself to another site, or to an address that answers with a
+patch, a whole page (a handler that sets `req.mode`, a cache that ignores `Vary`) or no page of
+Corten's (a file, plain text). A page that [reads itself
+again](requests-and-forms.md#a-read-that-has-not-caught-up-yet) leaves the full load to that
+navigation too. When a link cuts a sign-out off before its answer came, the page the link leads to
+keeps the stream, and the one after it loads in full. After a write that failed in view, a link to
+the page shown keeps it, and one to another page does not. Sign out with a `POST` form: a link, or a
+script's own `fetch`, is not seen, and a `GET` form a link cuts off is not either. Nor is a redirect
+of the handler's own after an upload that reports its progress (`on:corten:progress`): answer that
+one with `req.redirect`.
+
+A sign-in or a sign-out that changes no cookie here (a session ended on the server, or in another
+tab) can be found at a later write, by who the layout reads looked up. Each page names them beside
+its key, and in the same layouts one a write leads to loads in full when it names others than the
+last page that named anyone. Both must name someone, or the no one a refused lookup finds: a page
+has no name when no read looked (one that looks only when there is a cookie, and there is none), when
+a read failed, and when it is `Public`. So let a layout read look up, on every page, the caller whose
+stream the layout holds: one that finds only another (a tenant) names two of its viewers alike. The
+name changes with all a caller's `Hash` takes (a name, a role, a cart's version), so hash who they
+are, and leave out what changes as they use the app. The names alone tell of a cookie set by a layer
+around the app (`App::layer`), by the error page or by a route of an API.
+
+Open a stream in the layout from `on:connect`: the runtime does not see one a script opened as its
+module loaded or on a click, and keeps it when nothing else there counts.
+
+Back to a page left by such a full load may show in its fields what was typed there, as after any
+full load (Firefox does). `autocomplete="off"` on the field, or on its form, keeps it out.
 
 The view is markup to display: it gets the value alone (no `Req`), so the value carries what it
 shows (formatted text, a count), and it is drawn in the visitor's time zone. The page's head is
@@ -436,6 +573,31 @@ error page for a failure the request is at fault for does; one for a failure tha
 starts none, so it draws nothing there. On a `Public` or JSON route it changes nothing, as no read
 is started for one.
 
+On a `Public` page the count is read by the browser after the page, so the page stays the same for
+everyone. Give the count a route of its own that says `patches`, and have the layout draw an element
+that asks for it:
+
+```rust,ignore
+// The layout, in place of `later::<CartCount>()`:
+<a href={url::Cart}>"Cart"<span id={CartCountId}>{ReadAgain::now(url::CartCount)}</span></a>
+
+// The routes module: #[route("/cart/count", get = cart_count, patches)] pub struct CartCount;
+async fn cart_count(req: Req, State(shop): State<Shop>, shopper: Option<Caller<Shopper>>) -> HtmlResult<Patches> {
+    let count = match shopper { Some(Caller(shopper)) => shop.count(&shopper).await?, None => 0 };
+    req.patch_or(CartBadge { count }, || async { req.redirect(&url::Cart) }).await
+}
+```
+
+The route `ReadAgain::now` reads is often the page's own, for a slow part of that page. The count is
+in the layout, on every page, so it has a route of its own.
+
+`CartBadge` is a component whose root element has the id `CartCountId`. The caller is an `Option`,
+since a refused `Caller` would send a visitor who has none to sign in. Give the cart's cookie the
+path the cart is at (`SetCookie::new(..).path(&url::Cart.href())`), with the count's route under it.
+The browser then asks for the shared pages without a cookie. A request that carries a cookie is
+answered `private`, so with the default `Path=/` a CDN would stop serving those pages to everyone who
+has something in the cart ([caching](app.md#caching)).
+
 A value both the page and the layout use (who is signed in, which the page greets by name) stays
 a prop the handler passes. A read the page itself needs and wants started early is a
 `corten::Ahead`, `Ahead::start(read)` in an extractor and awaited where it is used; `Mode::of`
@@ -454,9 +616,9 @@ runtime fetches the page it sends the browser to whole, as a full load does (`Mo
 the layout read starts), swaps in `<main>` and replaces each element around it that
 the server now draws otherwise, in the same document. The header shows the count the write made,
 with JavaScript as without, and only a navigation that may follow a change the layout has not
-drawn pays the layout's reads (the one after a write, one that cuts a write off and the one after
-it, the first to another page after a write that failed in view, below); every other navigation
-still keeps the header. When that page reads itself again
+drawn pays the layout's reads (the one after a write, the one after a patch that changed a cookie,
+one that cuts a write off and the one after it, the first to another page after a write that failed
+in view, below); every other navigation still keeps the header. When that page reads itself again
 ([`ReadAgain`](requests-and-forms.md#a-read-that-has-not-caught-up-yet), while the write's read
 catches up), each read is whole too, until one that no longer asks: a count the layout could not
 read yet is drawn when a read finds it, as the reload a browser without JavaScript makes draws it,
@@ -705,6 +867,8 @@ Structured data for search engines is a head tag too: `head={JsonLd { value: &pr
 `\u003c`, so a description that says `</script>` cannot end it. An expression written inside
 `<script>` in `html!` does not compile, because it would be escaped as HTML.
 
+## Components and what they hold
+
 `html!` that is one component evaluates the props where the markup is,
 so `req={&req}` borrows the handler's `req`. The view holds the props and the
 [scope in which it was built](scripts.md#components-and-their-roots). Return a view as
@@ -756,6 +920,7 @@ The strings that usually drift between files are Rust types, checked when the ap
 #[route("/items/{id}")]
 pub struct ItemRoute<'a> { pub id: &'a str, pub tab: Option<&'a str> }   // tab is a query parameter
 
+// The paths start at the crate's root, beside `Cargo.toml`, wherever this file is.
 corten::i18n::messages! {
     pub struct Msg { "en" => "locales/en.json", "fr" => "locales/fr.json" }
 }
@@ -830,7 +995,11 @@ attribute (`data-tab={tab}`), and an `Option` of it leaves the attribute out whe
 
 A component several pages draw (a filter and sortable table that two screens share) takes where
 its links and forms go from the page, typed: a prop `action: &'a dyn Href` takes any route (or a
-place on a page, `route.at(Id)`), written straight into `action={action}` with no `String`. A
+place on a page, `route.at(Id)`), written straight into `action={action}` with no `String`, or
+passed on to a handler as its URL; a type parameter (`to: impl Href`) is written the same way, and
+passed on as `to as &dyn Href` (as `to` if it is `Copy`). A form a page's handler holds across an await
+(`req.invalid(&errors, form, page).await`) takes
+`action: &'a (dyn Href + Send + Sync)`, or the handler does not compile as a route's. A
 value that is one of several routes (an app's screens, the links a shared list makes, one per
 column) is an enum whose variants each hold one, `#[derive(Href)] enum Screen<'a> {
 Inventory(url::Inventory), PullSheet(url::PullSheet<'a>) }`, written as `href={screen}`, and the
@@ -838,7 +1007,8 @@ page passes a function that builds it, `link: &'a dyn Fn(SortBy) -> SheetLink<'a
 variant does not compile (it has no URL), and neither does text where a `&dyn Href` goes. When
 one enum of every page's route would tie together modules that should stay apart (the pages that
 draw a shared list live in separate features), the function returns a boxed link instead,
-`link: &'a dyn Fn(SortBy) -> Box<dyn Href + 'a>`, and `href={link(by)}` takes the box as it is. A
+`link: &'a dyn Fn(SortBy) -> Box<dyn Href + 'h>`, and `href={link(by)}` takes the box as it is (`'h`,
+a second lifetime of the component, lets the routes borrow from the page's data). A
 part of each row the page decides (a detail one screen shows) is a function the same way,
 `detail: &'a dyn Fn(&Item) -> Box<dyn Render + 'a>`, drawn as `{detail(item)}`.
 
@@ -911,6 +1081,8 @@ html! {
     <td>{t.signed_money(Minor(sale.cents - cost.cents), USD)}</td>         // +$3.20, -$1.23, $0.00
     <p>{t.item_pending(t.date_time(at, DateStyle::Medium, TimeStyle::Short))}</p> // Mar 22, 2026, 12:00 PM UTC
     <p>{t.account_member_since(t.date(joined, MonthStyle::Long))}</p>     // Member since March 2025
+    <p>{t.opening_at(t.time(opening, TimeStyle::Short))}</p>               // 3:04 PM
+    <p>{t.weekday(t.date(day, WeekdayStyle::MonthShort))}</p>              // Sun, Mar 22
 }
 ```
 
@@ -934,7 +1106,9 @@ every locale writes reads back, so a form never reads money
 as a float or with a parser of its own. `MonthStyle` writes the month and year without the day, in
 the locale's order and words (`Mar 2026`, `März 2026`), and `DayStyle` the month and day without
 the year (`Mar 2`, `2 mars`), for a chart's axis or a week's row whose year the page says once;
-neither has a time, so `t.date_time` takes neither. A date is in UTC unless `.zone(Offset::hours(-5))` or a zone
+neither has a time, so `t.date_time` takes neither. `WeekdayStyle::Short` and `Long` write the
+weekday alone (`Sun`, `Sunday`), while `MonthShort` and `MonthLong` add the month and day
+(`Sun, Mar 22`, `Sunday, March 22`). They work with a `Day` or an instant. A date is in UTC unless `.zone(Offset::hours(-5))` or a zone
 of your own (`corten::i18n::Zone`, for one with daylight saving time) says otherwise, so a page
 reads the same wherever it is rendered; `parse_timestamp` reads the RFC 3339 text APIs send.
 For dates where the visitor is ("your listings come back on Nov 2"), the app turns on Corten's
@@ -957,7 +1131,12 @@ has reported its zone, and without JavaScript; draw a date the first page shows 
 `corten_ui::LocalTime`, whose script writes it again in the browser's zone there, in the
 server's own format, so it is right on the first page too. A date in an attribute
 (`title={..}`) has no element to write again and stays in UTC on that page. A live part's
-fragments, rendered as the stream is read, are in the zone too. A value that names a day rather
+fragments, rendered as the stream is read, are in the zone too, as is a patch or a deferred part
+the first page asks for (a `Public` one is in UTC, as below). So draw such a date in `LocalTime` on
+the page and in its parts alike. One drawn without it can stay in UTC beside another in the
+browser's zone, and near midnight the two name different days. For the same reason an app that
+keeps a zone for the account passes it to `.zone(..)` on the page and on every part of it, or on
+neither, not only while the browser's is unknown. A value that names a day rather
 than an instant (a report's window, a week's start, a due date, an API's `"2026-09-02"`) is a
 `corten::i18n::Day`, which `t.date(day, style)` writes as that day in every zone; it has no
 `.zone(..)` and no time, so the compiler keeps it from being written as an instant. `Day` parses
@@ -1054,6 +1233,37 @@ cookie the app sets). Where `/` sends a visitor first is the app's: a handler th
 `req.t::<Msg>()` and redirects to its `Locale::of` (its answer depends on `Accept-Language`, so it
 is not `Public`). Every page in an app with messages says its locale in `Content-Language`,
 whichever way it was chosen.
+
+A page in a right-to-left language needs `dir` on `<html>`: a browser does not take the direction
+from `lang`, and Corten writes none. Make it a message, `"page": { "dir": "rtl" }` in `ar.json` and
+`"ltr"` in `en.json`, and draw it in the layout, `<html lang={req.lang()} dir={t.page_dir()}>`, so a
+language added later does not compile until its catalog says which it is.
+
+The layout links each page to itself in the other languages, from routes the handler passes it. A
+navigation between two pages of one language keeps the layout, so the `hreflang` tags are a component
+in `<head>` and the language links an element marked `page`: elsewhere in the layout they would go on
+naming the first page. `hreflang` needs a whole URL, and Corten does not know the site's own address,
+so it is a setting of the app's (`SITE_URL`, read at startup and passed down as `site`):
+
+```rust,ignore
+// In the layout, with `en` and `fr` the page's own address in each (`&dyn Href`; an error page gives the
+// home page's):
+<head>.. <Alternates site={site} en={en} fr={fr} /> <Corten /></head>
+<body>
+    <nav page id={LanguagesId} aria-label={t.language()}>
+        <a href={en} hreflang="en" lang="en" aria-current={(req.lang() == "en").then_some("true")}>"English"</a>
+        <a href={fr} hreflang="fr" lang="fr" aria-current={(req.lang() == "fr").then_some("true")}>"Français"</a>
+    </nav>
+    ..
+
+#[component]
+fn Alternates<'a>(site: &'a str, en: &'a dyn Href, fr: &'a dyn Href) -> impl Render {
+    html! {
+        <link rel="alternate" hreflang="en" href={(site, corten::route::link(en))}>
+        <link rel="alternate" hreflang="fr" href={(site, corten::route::link(fr))}>
+    }
+}
+```
 
 Only a request whose handler calls `req.set_locale` is in the URL's locale. A form, a patch or a
 live stream the page sends to another route negotiates unless that route takes the locale too

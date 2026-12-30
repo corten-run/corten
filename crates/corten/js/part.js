@@ -28,7 +28,9 @@ const fromOf = (tag) => /** @type {string} */ (own.getAttribute.call(tag, "data-
  * runs (a stylesheet it links, a module it loads), hands what it parsed, the elements it will put
  * in the page, to `own`: this call's alone, kept by nothing. An argument, not a property of the
  * signal: a script's `patch()` passes its own signal, which may have any property.
- * @typedef {(html: string, signal: AbortSignal, sent: null, took: undefined, own: (content: DocumentFragment) => void, asked: Element) => Promise<void>} Apply
+ * `gone`, for an answer nothing may keep (`no-store`), says whether the page was hidden since the
+ * read went out: `apply` then loads the page again rather than draw it.
+ * @typedef {(html: string, signal: AbortSignal, sent: null, took: undefined, own: (content: DocumentFragment) => void, asked: Element, within: undefined, gone: (() => boolean) | false) => Promise<void>} Apply
  */
 /**
  * A read on its way: the address it is of, the tags that wait for it, the parts they are in, its
@@ -251,7 +253,8 @@ async function readPart(from, tags, parts) {
     const res = await fetch(from, { headers: { corten: "action" }, signal });
     if (res.headers.has("corten-patch") && res.url !== "" && new URL(res.url).origin === location.origin) {
       const html = await res.text();
-      if (here()) await Promise.race([draw(html, now, null, undefined, owned, /** @type {Element} */ (tags[0])).catch(reportError), left]);
+      const gone = /no-store/i.test(res.headers.get("cache-control") ?? "") && (() => hidden !== at);
+      if (here()) await Promise.race([draw(html, now, null, undefined, owned, /** @type {Element} */ (tags[0]), undefined, gone).catch(reportError), left]);
     } else if (res.ok && !res.headers.has("corten-location")) {
       // A success that is not a patch is the app's mistake (the route answered its page).
       console.error("corten: ReadAgain::now needs a patch from this origin, at", from, res);

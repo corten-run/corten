@@ -1,5 +1,32 @@
 # Node runtime refresh
 
+## Node 26.15.1 refresh, 2026-12-22
+
+`.node-version` and every Node image in `bench/` and `examples/` move together
+from 26.15.0 to [Node 26.15.1](https://github.com/nodejs/node/releases/tag/v26.15.1),
+released 2026-12-17. Its notes list no security fix. Docker Hub's three indexes
+all cleared the 72-hour wait by 2026-12-22T17:40Z:
+
+| Image | Previous index | New index | Pushed |
+|---|---|---|---|
+| `trixie-slim` | `sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818` | `sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e` | 2026-12-19T08:41Z |
+| `trixie` | `sha256:dbb2466ce9312874d6fb2e7424c0b85a11ba3da17d1c322d0760c78c47d031ff` | `sha256:92161bd46fb90ae229ff170d73c37f231bb152f52d2264b72b8ac5d00c760f21` | 2026-12-19T17:40Z |
+| `alpine3.25` | `sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e` | `sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33` | 2026-12-17T20:40Z |
+
+The [remote launcher](../remote.mjs) reads `.node-version`, so the drivers and the
+upstreams move with the apps. A comparison across this boundary names both Node
+versions. Earlier results keep the inputs they were measured with, and this makes
+no performance claim. The Playwright image is not part of it.
+
+## Bun 1.5.0, 2026-12-22
+
+The Express Bun deployment uses `oven/bun:1.5.0` by its verified Docker Hub
+index. Bun 1.5.0 was released at 2026-12-18T22:02:22Z and the image index was
+pushed at 2026-12-18T22:09Z. The release notes describe production defaults for
+`Bun.serve()` and `bun build`, and an async assertion change in `bun test`.
+The Express adapter uses none of those paths, so its ordinary conformance
+check is the compatibility gate. Earlier results keep their measured inputs.
+
 ## Fullstack Browser, 2026-12-13
 
 Astro, Next.js, Nuxt, React Router, both SvelteKit recipes, TanStack Start,
@@ -199,57 +226,13 @@ Primary image sources: [Docker Official Node image](https://hub.docker.com/_/nod
 [Node Docker definitions](https://github.com/nodejs/docker-node).
 The complete `tag@sha256` references are committed, not floating major tags.
 
-## Babel 8 is blocked
+## `@babel/core` is no longer installed
 
-Rechecked 2026-12-14 for [Client Heavy](../client-heavy/README.md#browser-inputs).
-The historical Solid 1.9.19 build now calls
-[`babel-plugin-jsx-dom-expressions` 0.40.14](https://registry.npmjs.org/babel-plugin-jsx-dom-expressions/0.40.14)
-directly. It requires `@babel/core ^7.20.12`, so the install keeps 7.29.13
-rather than 8.1.7. Revisit when the plugin accepts Babel 8 or the historical
-build is retired. The Solid 2 adapter uses its own compiler, not Babel.
-
-### Earlier preset check
-
-Official npm `latest` metadata returned:
-
-| Direct browser input | Current stable |
-|---|---|
-| `@babel/core` | 8.1.2, Node `^22.18.0 || >=24.11.0` |
-| `babel-preset-solid`, `solid-js` | 1.9.19 |
-| `remix` | 3.2.0, Node `>=24.3.0` |
-| `svelte` | 5.57.3 |
-| `vue` | 3.5.45 |
-| `react`, `react-dom` | 19.3.1 |
-| `esbuild` | 0.28.2 |
-
-Primary metadata: [Babel](https://registry.npmjs.org/@babel%2fcore/latest),
-[Solid preset](https://registry.npmjs.org/babel-preset-solid/latest),
-[Solid](https://registry.npmjs.org/solid-js/latest), [Remix](https://registry.npmjs.org/remix/latest),
-[Svelte](https://registry.npmjs.org/svelte/latest), [Vue](https://registry.npmjs.org/vue/latest),
-[React](https://registry.npmjs.org/react/latest), [React DOM](https://registry.npmjs.org/react-dom/latest),
-[esbuild](https://registry.npmjs.org/esbuild/latest).
-
-Stable `babel-preset-solid@1.9.19` declares peer `@babel/core: ^7.0.0`.
-It depends on `babel-plugin-jsx-dom-expressions: ^0.40.14`. The requested Babel 8
-does not satisfy the preset's published contract. With the browser's complete direct
-dependency set copied into a scratch package, changing only Babel to 8.1.2,
-Node 26.13.1 / npm 11.20.0 returned exit 1 for
-`npm install --package-lock-only --ignore-scripts --no-audit --no-fund`:
-
-```text
-npm error code ERESOLVE
-npm error ERESOLVE unable to resolve dependency tree
-npm error Found: @babel/core@8.1.2
-npm error Could not resolve dependency:
-npm error peer @babel/core@"^7.0.0" from babel-preset-solid@1.9.19
-```
-
-The browser manifest and lock therefore remain unchanged, including Babel 7.29.13
-and the previously refreshed stable renderers. This is an unresolved Babel 8 upgrade,
-not a claim that Babel 7 meets the latest-stable target. No force, legacy-peer-deps,
-peer override, vendored patch, replacement renderer, compiler filtering or weakened
-gate was used. Revisit when stable Solid publishes a Babel 8-compatible preset.
-Client-heavy compiler/proof changes belong to the independent compiler owner.
+Until 2026-12-26 `bench/browser` kept `@babel/core` 7 for the historical Solid 1 build:
+`babel-preset-solid` 1.9.19 and `babel-plugin-jsx-dom-expressions` 0.40.14 do not accept
+Babel 8. No comparison measured that build, so it was retired with its packages
+([#2092 bench/browser builds the Solid 2 candidate on solid-js and @solidjs/web 2.0.3 and @solidjs/compiler 2.0.2 while 2.0.4 and 2.0.3 are out, and holds @babel/core 7 for the Solid 1 build with no open issue](https://github.com/corten-run/corten/issues/2092)).
+The Solid 2 adapter uses its own compiler. Vue's compiler still brings `@babel/parser` 7.
 
 ## Scope and integration
 

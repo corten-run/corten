@@ -17,7 +17,7 @@ test("approved membership is independent of current qualification and includes e
     "mixed-production": ["corten", "aspnet", "spring", "django", "express", "fastapi", "topcoat", "gin", "drogon"],
     "fullstack-browser": ["corten", "nextjs", "nuxt", "react-router", "rails", "laravel", "sveltekit", "astro", "tanstack-start", "leptos"],
     "client-heavy": ["corten", "react", "vue", "solid", "svelte", "remix"],
-    "live-delivery": ["corten", "aspnet", "express", "phoenix", "rails", "gin", "drogon", "leptos"],
+    "live-delivery": ["corten", "aspnet", "phoenix", "gin", "drogon", "leptos"],
     "recoverable-live": ["corten", "phoenix", "rails", "laravel", "aspnet", "leptos", "topcoat"],
     hardening: ["corten", "aspnet", "spring", "nextjs", "django", "express", "gin", "drogon", "topcoat"],
   };
@@ -91,7 +91,7 @@ test("each group keeps its contract and selects the same runner as the remote co
     "mixed-production": "147a4689167b2bfa0edba103a5fdbe533f7f7b17126fe15e1d0f782983b9a894",
     "fullstack-browser": "d646a05d78b6fd381ce25e92ae7042e36d6141fe29cbe26ae809cf3f537e5dd9",
     "client-heavy": "29842bba6ec897e5a86a42cc7f8f777ac69f64b89f41d7c6f6774f9c067486d1",
-    "live-delivery": "ca5d6010d1a3ea088849d5ac40ec9aa8d41791c4e316f47a86233ce829b33328",
+    "live-delivery": "02a4d98e46dcc7d481010a0900b59a78e25d4c4d902cd034f59c6967d7a2e225",
     "recoverable-live": "b6d91c14ed20babdc0e56719826a6d01bb993de6b16224f5f9b0e2544f3e9eff",
     hardening: "635b2b9946a7fe96de1f2ab7eb49a2a16b397dbfb95f959790e94b2c9a114a03",
   };

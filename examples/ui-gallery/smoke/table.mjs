@@ -291,6 +291,55 @@ export async function responsiveTables(browser, orders) {
       return { width: Math.round(box.width), height: Math.round(box.height), inside: box.left >= 0 && box.right <= innerWidth, at: innerWidth };
     });
     check("Table: on a phone a stacked table's sort link is drawn, so it sorts by touch", stacked.head > 1 && sorter.width > 1 && sorter.height > 1 && sorter.inside && sorter.at === 390, JSON.stringify({ head: stacked.head, ...sorter }));
+    // The other headers are clipped. A head's checkbox is drawn like its link, with a label after it,
+    // and what focus lands on is what is drawn there; one that is hidden draws no line. Text that a
+    // script focuses is drawn while it has the focus.
+    const heads = await table.evaluate((t) => {
+      const head = /** @type {HTMLTableSectionElement} */ (t.tHead);
+      const label = /** @type {Element} */ (t.querySelector("tbody [class*='table__label']"));
+      const was = head.cloneNode(true);
+      /** Before anything in the head takes the focus, its height and how many of its cells are drawn; then,
+       * with the focus on each control in turn, how many are not on top at their own centre. */
+      const read = () => ({
+        height: Math.round(head.getBoundingClientRect().height),
+        drawn: [...head.rows[0].cells].filter((c) => getComputedStyle(c).clipPath === "none").length,
+        covered: [...head.querySelectorAll("a, input:not([hidden]), [tabindex]")].filter((control) => {
+          /** @type {HTMLElement} */ (control).focus();
+          // WebKit scrolls to what takes the focus a frame later.
+          control.scrollIntoView({ block: "center" });
+          const { left, top, width, height } = control.getBoundingClientRect();
+          return document.activeElement !== control || !control.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+        }).length,
+      });
+      const sortable = read();
+      const box = Object.assign(document.createElement("input"), { type: "checkbox", ariaLabel: "Select all orders" });
+      const words = /** @type {HTMLElement} */ (label.cloneNode(true));
+      words.textContent = "Select all";
+      head.rows[0].cells[0].replaceChildren(box, " ", words);
+      const both = read();
+      for (const link of head.querySelectorAll("a")) link.replaceWith(link.textContent ?? "");
+      const checkbox = read();
+      const [b, w] = [box.getBoundingClientRect(), words.getBoundingClientRect()];
+      const beside = w.width > 1 && w.left >= b.right && w.top < b.bottom;
+      box.blur();
+      box.hidden = true;
+      const hidden = read();
+      box.remove();
+      const none = read();
+      const note = Object.assign(document.createElement("span"), { tabIndex: -1, textContent: "Buyer" });
+      head.rows[0].cells[0].replaceChildren(note);
+      const focused = read();
+      head.replaceWith(was);
+      return { sortable, both, checkbox, beside, hidden, none, focused };
+    });
+    check(
+      "Table: on a phone a stacked table draws only the headers that hold a link or a checkbox, each on top where focus lands, a label beside the checkbox, no line for a head with neither or a hidden one, and any header while it holds the focus",
+      [heads.sortable, heads.both, heads.checkbox].map((h) => h.drawn).join() === "1,2,1" &&
+        [heads.sortable, heads.both, heads.checkbox].every((h) => h.height > 1 && h.covered === 0) &&
+        heads.beside &&
+        [heads.hidden, heads.none, heads.focused].every((h) => h.height <= 1 && h.drawn === 0 && h.covered === 0),
+      JSON.stringify(heads),
+    );
     const rolesName = "Table: stacked, the accessibility tree still has a table, its column headers and cells, which the labels do not name";
     if (engine === "chromium") {
       const cdp = await phone.context().newCDPSession(phone);
@@ -299,7 +348,7 @@ export async function responsiveTables(browser, orders) {
       const tree = { tables: named("table").length, headers: named("columnheader").join("|"), cells: named("cell").slice(0, 4).join("|") };
       check(
         rolesName,
-        tree.tables >= 1 && tree.headers.includes("Buyer") && tree.cells !== "" && !/(^|\|)(Buyer|Card|Status|Total) /.test(tree.cells),
+        tree.tables >= 1 && ["Buyer", "Card", "Status", "Total"].every((name) => tree.headers.includes(name)) && tree.cells !== "" && !/(^|\|)(Buyer|Card|Status|Total) /.test(tree.cells),
         JSON.stringify(tree),
       );
     } else skip(rolesName, "Playwright reads the accessibility tree only through Chromium's DevTools protocol");

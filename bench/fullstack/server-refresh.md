@@ -5,6 +5,372 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Ruby 4.1.0 and Nuxt's node-forge, 2026-12-29
+
+Both Rails apps move from Ruby 4.0.10 to [4.1.0](https://github.com/ruby/ruby/releases/tag/v4.1.0)
+(2026-12-25), on `ruby:4.1.0-slim`, index
+`sha256:3f3a5326879d9881702b780805a42d9b2865ba103564f66a60c7eb8adcfeac6a` (pushed
+2026-12-27T19:59Z, still Debian 13). The interpreter runs every line of both apps. Both locks were
+resolved again on that image with the Bundler it carries, 4.1.4, so Live no longer installs its own.
+
+Besides Ruby, these gems reach a request: erb 6.1.0, whose `html_escape` now uses SIMD; nio4r 2.8.1,
+which fixes crashes and a leak in the selector that Puma and Live's Action Cable use; and uri 1.1.4,
+whose parsing expressions changed and which Rack and the upstream call use. The locks also take
+action_text-trix 2.1.21, connection_pool 3.0.3, crass 1.0.10 (two advisories for CSS sanitizers,
+[GHSA-cpc4-vxpc-8mf7](https://github.com/rgrove/crass/security/advisories/GHSA-cpc4-vxpc-8mf7) and
+[GHSA-r354-rvfx-wqvc](https://github.com/rgrove/crass/security/advisories/GHSA-r354-rvfx-wqvc)), date
+3.7.1, globalid 1.5.0, io-console 0.9.6, net-imap 0.7.0, prism 2.3.0, zeitwerk 2.8.4 and the
+debugger's and test packages (debug 1.13.3, drb 2.3.2, irb 1.19.0, minitest 6.1.0, rbs 4.4.1, rdoc
+8.2.0, reline 0.8.0). twitter_cldr's normalizer, camertron-eprun, moves from 2.0.0 to 3.0.0
+(Fullstack); the app's calls never load it. Live's image now compiles prism, which was a precompiled
+gem. Bundler also lists nokogiri's source gem and mini_portile2; both images install the precompiled
+nokogiri 1.20.0, as before.
+
+Do not read a change in Rails' rows across this date as Corten's or the runner's.
+
+Nuxt's lock moves node-forge from 1.4.5 to
+[1.6.0](https://www.npmjs.com/package/node-forge/v/1.6.0) (2026-12-29T00:21Z), past seven advisories
+of 2026-12-28. Only Nitro's development server asks for it,
+and the built image does not contain it. It brings no dependency and no install
+script, and nothing else in that lock moves.
+
+These are inputs to future builds. Saved results keep theirs, and this makes no performance claim.
+
+## htmx 4.0.2 and Spring's runtime image, 2026-12-29
+
+The eight htmx apps (ASP.NET, axum + Maud, Django, Drogon, Express, FastAPI, Gin and Spring) move from
+htmx 4.0.1 to [4.0.2](https://github.com/bigskysoftware/htmx/releases/tag/v4.0.2), published
+2026-11-18. The pages' markup is unchanged. The script is 37,477 bytes instead of 37,448, which every
+page that loads it sends. Compared with 4.0.1, a new trigger cancels only pending delays of its own
+`hx-trigger`, history restore works in Firefox 159 and later, and the workaround for Chrome 150 to
+156 dropping HTML comments is gone; no app here swaps comments.
+
+Spring's `eclipse-temurin:27-jre` moves to the digest pushed 2026-12-11,
+`sha256:e75a6c838b4ae25e225bd1c3d9cec1e705a2f451ab766b14315b93882623267d`. Its packages and its
+Java, 27.0.1.1+4, are the same as before. The .NET images are in
+[the .NET notes](dotnet-runtime-refresh.md#net-1101-image-rebuild-2026-12-21).
+
+These are inputs to future builds. Saved results keep theirs, and this makes no performance claim.
+
+## Comparison apps, 2026-12-28
+
+Comparison apps take new releases without the 72-hour wait
+([rule](../../CONTRIBUTING.md#comparison-apps)), so this batch brings them to the releases current
+on the day. The pull request lists every locked package that moved, with its publish time.
+
+These reach a request, by reading each release's notes or source:
+
+- **Astro** 7.5.3 to [7.5.4](https://github.com/withastro/astro/releases/tag/astro%407.5.4), with
+  `@astrojs/node` 11.2.3: escaping in hydrated islands, HEAD cancellation and absolute-form
+  request targets.
+- **FastAPI** 0.168.5 to [0.170.1](https://pypi.org/project/fastapi/0.170.1/): a GET route now
+  answers HEAD by itself, so the app no longer lists HEAD on its JSON routes. In the default
+  profile, which did not list it, HEAD used to get a 405.
+- **axum + Maud**: Maud 0.27.0 to [0.28.0](https://github.com/lambda-fairy/maud/blob/main/CHANGELOG.md),
+  whose API and rendering code were rewritten, and hyper 1.12.0 to 1.13.1. The app names Maud's page
+  type `Html`, as `Markup` is deprecated.
+  [Design Choice 1](../../docs/design.md#choice-markup-macro) has its new instruction count.
+- **Ntex**: ntex-server 4.10.1, ntex-io 4.11.1, ntex-h2 4.11.0, ntex-dispatcher 4.7.0 and ntex-util
+  4.12.2, which change how a full write buffer and a graceful stop are handled.
+- **Laravel** (both apps): Guzzle 8.9.1 and promises 3.3.0, which make the upstream call, and
+  CommonMark 2.12.0, `nette/utils` 4.1.7, email-validator 4.0.7 and portable-ascii 2.1.2.
+- **Phoenix**: Mint 1.12.2 (Fullstack) reads the upstream's headers more strictly and no longer
+  allocates by a hostile `Content-Length`; Bandit 1.16.0 (Live) is the server itself.
+- **Rails** (both apps): json 3.3.2, nokogiri 1.20.0, msgpack 1.8.8 and bigdecimal 4.1.4. json 3.2
+  changes what `script_safe` escapes; neither app nor Active Support's encoder uses that option.
+
+Live Leptos moves to 0.8.23, Proa to comrak 1.5.0, React Router to isbot 5.2.10 and Fullstack Phoenix
+to ex_cldr_numbers 2.38.6 and lazy_html 0.1.17 (tests only). The Rust locks also take tokio 1.55.1,
+flate2 1.2.0 and other patches. flate2 1.2.0 adds two names to the locks, `sirocco` and
+`adler32furious`; they are optional, and no app here compiles them.
+
+Not taken: TypeScript 7 and PHPUnit 13 (new majors), tower-http 0.7 for Leptos and base64 0.23 for
+Live Topcoat (outside what the app asks for), and Nuxt's tar 7 and minimatch 10, which wait on
+Nuxt's own packages. Next.js, Express and both ASP.NET apps keep the 72-hour wait.
+
+These are inputs to future builds: do not read a change in one of these rows across this date as
+Corten's or the runner's. Saved results keep their measured inputs, and this makes no performance
+claim.
+
+## Gin 1.13.0, Carbon 3.17.0 and small moves, 2026-12-28
+
+Gin moves from 1.12.0 to [1.13.0](https://github.com/gin-gonic/gin/releases/tag/v1.13.0)
+(2026-12-26T05:08Z), with the modules it asks for. By reading, two of its changes affect the app's
+ordinary requests:
+
+- `Run` now sets a 10-second limit on reading a request's headers, and Go sets a read deadline for it
+  on each request. The default profile takes it. The matched profile builds its own server and keeps
+  its 30-second limits. The Catalog lean profile now builds its own server too, without a header
+  timer, as before and as [that recipe](../catalog/README.md) does for Corten and Express.
+- The access log is written with fewer allocations, in the default and matched profiles.
+
+Do not read a change in Gin's rows across this date as Corten's or the runner's.
+
+Both Laravel apps take:
+
+- Carbon [3.17.0](https://github.com/CarbonPHP/carbon/releases/tag/3.17.0) (2026-12-26T11:58Z), which
+  fixes three advisories. By reading, neither app's own code calls the affected functions.
+- Guzzle's promises 3.2.1 (2026-12-25T19:49Z) and psr7 3.8.0 (2026-12-25T19:45Z), and the test
+  packages PHPUnit 12.5.51 (2026-12-25T13:20Z), php-code-coverage 12.5.11 (2026-12-25T08:19Z) and
+  global-state 8.0.5 (2026-12-25T11:13Z).
+
+CommonMark stays on 2.11.4. 2.12.0 (2026-12-28T11:09Z) fixes a
+[denial of service in its Embed extension](https://github.com/thephpleague/commonmark/security/advisories/GHSA-5gh6-chcf-gvwv),
+which neither app uses. It and newer Guzzle, `nette/utils`, email-validator and portable-ascii
+releases are left for a later refresh.
+
+ASP.NET's test parser moves AngleSharp from 1.11.3 to 1.11.4 (2026-12-25T15:09Z).
+
+Gin and Carbon are taken inside the 72-hour wait, which most benchmark apps of other frameworks no
+longer have; the rest had cleared it. These are inputs to future builds; saved results keep their
+measured inputs, and this makes no performance claim.
+
+## Rails twitter_cldr 6.15.2, 2026-12-28
+
+Fullstack Rails moves twitter_cldr, which writes its numbers, currencies and plurals, from 6.15.0 to
+[6.15.2](https://rubygems.org/gems/twitter_cldr/versions/6.15.2) (2026-12-26T21:53Z). The packages
+differ in calendar data and in a fallback when a number format is missing; by reading, the app's
+calls reach neither. The project now lives at
+[ruby-i18n/twitter-cldr-rb](https://github.com/ruby-i18n/twitter-cldr-rb).
+
+Live Rails drops the gem. Nothing in that app called it, but `Bundler.require` loaded it at startup,
+so future builds install and load less.
+
+6.15.2 is taken inside the 72-hour wait, as Gin above. These are inputs to future builds; saved
+results keep their measured inputs, and this makes no performance claim.
+
+## Proa 0.4.5 and Rust comparison locks, 2026-12-28
+
+The Catalog Proa adapter moves from 0.4.3 to [0.4.5](https://crates.io/crates/proa/0.4.5)
+(2026-12-25T08:12Z). An earlier lock refresh had moved some of its framework crates to 0.4.4 beside
+the 0.4.3 pins; those are now 0.4.5, with `proa_ir` 0.3.0, `proa_dsl` 0.2.3, `proa_assets`
+0.1.2, `proa_html_policy` 0.1.1 and RSJS 0.4.0. Proa's
+[changelog](https://github.com/Proa-Labs/proa/blob/main/CHANGELOG.md) calls the release
+source-breaking for code that matches two of its enums; the adapter matches neither and its source
+is unchanged. By reading, Proa's Axum layer now adds `Vary: X-Proa-Client` to an HTML page that
+does not name it, so the adapter's pages gain that header and the check behind it. Do not read a
+change in Proa's rows across this date as Corten's or the runner's.
+
+The other moves are in the locks alone:
+
+- ntex takes ntex-io 4.11.0, ntex-net 4.15.3 and ntex-dispatcher 4.6.1 (2026-12-25T11:36Z), and
+  cc 1.16.0 (2026-12-25T11:43Z). ntex itself stays at 4.13.4, the newest.
+- axum + Maud, ntex and both Leptos apps take wasm-bindgen 0.2.131 with the crates released beside
+  it (2026-12-24T21:22Z). Only Leptos ships WebAssembly built with it.
+- Both Leptos apps take inventory 0.3.29 (2026-12-24T21:20Z).
+- axum + Maud, Fullstack Leptos and both Topcoat apps take async-compression 0.4.55 and
+  compression-codecs 0.4.50 (2026-12-25T04:36Z).
+
+Each has cleared the 72-hour wait. These are inputs to future builds; saved results keep their
+measured inputs, and this makes no performance claim.
+
+## FastAPI 0.168.5 and small lock moves, 2026-12-28
+
+FastAPI moves from 0.168.4 to
+[0.168.5](https://github.com/fastapi/fastapi/releases/tag/0.168.5) (2026-12-25T15:27Z), which
+changes how a request finds its route. The project reports large gains for apps with hundreds of
+routes; the benchmark app has a few, and no gain is claimed here. Do not read a change in
+FastAPI's rows across this date as Corten's or the runner's.
+
+The Fullstack Phoenix lock takes mint 1.12.1 (2026-12-14T17:14Z) and nimble_options 1.2.0
+(2026-11-02T08:37Z). The Fullstack Proa and Topcoat locks and Live's Topcoat lock take siphasher
+1.0.6 (2026-12-24T09:05Z) and wasm-bindgen 0.2.131 with the crates released beside it
+(2026-12-24T21:22Z), and both Topcoat locks take inventory 0.3.29 (2026-12-24T21:20Z). React
+Router and TanStack Start take isbot 5.2.8 (2026-12-25T12:54Z). Each has cleared the 72-hour
+wait. These are inputs to future builds; saved results keep their measured inputs.
+
+## Laravel on FrankenPHP 1.14.3, 2026-12-27
+
+Both Laravel recipes move from FrankenPHP 1.14.2 to the same digest-pinned
+[FrankenPHP 1.14.3](https://github.com/php/frankenphp/releases/tag/v1.14.3) image
+([#3725 Both Laravel benchmark apps build on FrankenPHP 1.14.2 while 1.14.3 is a security release for seven advisories that also hangs less on reloads and does less work per request](https://github.com/corten-run/corten/issues/3725)). PHP stays 8.6.1 ZTS and `mbstring` is still installed explicitly.
+The release was published 2026-12-24T23:08Z and this change lands after
+2026-12-27T23:08Z. It fixes seven advisories, one of them in the built-in Mercure
+hub, which neither app uses. By reading, none of the seven reaches these apps as
+configured. The project also reports less work per request in worker mode, so do
+not read a change in Laravel's rows across this date as Corten's or the runner's.
+
+Both Composer locks take what has cleared the 72-hour wait: Laravel 13.49.0
+(2026-12-22T15:23Z), Livewire 4.4.13 (2026-12-14T16:10Z), whose notes say it
+includes security fixes, from 4.4.12 in Fullstack and 4.4.11 in Live, and smaller
+moves in packages they bring in. Fullstack's browser asset build moves to the same
+Livewire commit with both of its patches unchanged. Live also takes Reverb 1.15.0
+(2026-12-08T15:19Z) and Echo 2.6.5 (2026-12-23T19:57Z). Carbon stays on 3.16.1,
+because 3.17.0 (2026-12-26T11:48Z) is inside the wait, as are newer Guzzle,
+CommonMark and `nette/utils` releases.
+
+These are inputs to future builds. Saved results keep the images they recorded,
+and this makes no performance claim.
+
+## Vite 8.4.6, 2026-12-27
+
+Vite moves to 8.4.6 (2026-12-24T05:15:29Z) and its bundler Rolldown to 1.6.0
+(2026-12-23T13:56Z): from 8.4.5 in React Router, SvelteKit, TanStack Start and Nuxt, and from
+8.4.4 in Astro. Astro 7.5.3 asks for Rolldown `~1.5.0` itself, so its lock now holds 1.5.1 for
+Astro and 1.6.0 for Vite, and its image, which keeps its production packages, carries both.
+Vite and Rolldown run in the build, not in the server. A different bundler can change the scripts
+and server code an app ships, so earlier results keep their measured inputs. This makes no
+performance claim.
+
+## Weekly refresh, 2026-12-26
+
+This batch takes only versions that cleared the repository's 72-hour waiting
+period. Earlier results keep their measured inputs. These are future build inputs
+only and make no performance claim.
+
+- ntex moves from 4.12.4 to 4.13.4 (2026-12-21T18:51:56Z) and its exact Tokio pin
+  from 1.54.1 to 1.55.0 (2026-12-20T19:49:08Z). Two of ntex's
+  own defaults change what its [JSON API](../json-api/README.md) rows measure, and the app keeps
+  both, as an ntex user would get them. Since 4.13.0 ntex encodes JSON with `serde_json`, where
+  4.12 used `sonic-rs`, which leaves the lock with the crates only it used. Since 4.13.3
+  `Compress` compresses a small in-memory answer when it is made and sends it with
+  `Content-Length` instead of in chunks. The timed requests ask for no compression, so only the
+  first is in their figures. Do not read a change in ntex's rows across this date as Corten's or
+  the runner's.
+- The ntex, proa, axum + Maud, Leptos and Topcoat locks, and Live's Leptos and Topcoat
+  locks, take what Cargo's three-day resolver allows, among them Tokio 1.55.0,
+  thiserror 2.0.24, uuid 1.30.0, ntex-h2 4.10.0 and fearless_simd 1.4.0.
+- Astro moves from 7.5.2 to 7.5.3 (2026-12-21T21:27Z) and `@astrojs/node` from
+  11.2.1 to 11.2.2 (2026-12-21T21:26Z).
+- Nuxt moves from 4.6.4 to 4.7.1 (2026-11-30T16:09Z). It was held for packages in its
+  graph, Vite 8.4.5 and Nuxt devtools among them, that have now cleared the wait.
+- SvelteKit's app moves Kit from 3.5.3 to 3.7.0 (2026-12-22T22:26:47Z), the Node adapter
+  from 6.0.7 to 6.0.8 (2026-12-22T00:27Z), the Vite plugin from 7.3.3 to 7.4.0
+  (2026-12-21T19:26Z) and Svelte from 5.62.0 to
+  5.63.0 (2026-12-20T17:11Z).
+- TanStack Router moves from 1.171.0 to 1.172.1 (2026-12-23T18:20Z), Start from 1.170.1 to
+  1.170.3 (2026-12-23T18:19Z), the Vite React plugin from 6.3.1 to 6.4.0
+  (2026-12-22T10:20Z) and Nitro from 3.0.261103-rc to 3.0.26122300
+  (2026-12-23T17:56Z).
+- Vite moves from 8.4.4 to 8.4.5 (2026-12-21T08:26Z) in React Router, SvelteKit and
+  TanStack Start.
+- Both Rails apps move Bootsnap from 1.26.2 to 1.27.1 (2026-12-23T09:19Z). Live, whose
+  Dockerfile installs Bundler itself, moves it from 4.0.24 to 4.1.4 (2026-12-23T05:05Z).
+  Fullstack keeps 4.0.20, the version its Ruby image ships: with a newer one in the lock,
+  `bundle install` downloads that version and starts again.
+- FastAPI moves from 0.168.3 to 0.168.4 (2026-12-21T14:34Z).
+- ASP.NET moves MessageFormat from 8.0.0 to 8.0.1 (2026-12-21T21:28Z) and its test
+  parser AngleSharp from 1.11.2 to 1.11.3 (2026-12-21T14:42Z).
+
+### Held
+
+- `npm audit` still lists css-what and domutils under Astro. They come with svgo
+  4.1.0, the newest release, whose own ranges keep the fixed versions out. The app
+  has no SVG for it to optimize.
+- Under Nuxt it still lists tar 7 and minimatch 10
+  ([#2686 Nuxt benchmarks still resolve tar 7 through node-pre-gyp after the compatible security refresh](https://github.com/corten-run/corten/issues/2686),
+  [#2310 Nuxt's archiver build dependency still requires minimatch 10 through readdir-glob 3](https://github.com/corten-run/corten/issues/2310)):
+  the newest node-pre-gyp and archiver still ask for them.
+- Both Laravel apps waited for FrankenPHP 1.14.3, which they
+  [have since taken](#laravel-on-frankenphp-1143-2026-12-27), and for Carbon 3.17.0, taken on
+  2026-12-28 (above). Both fix published advisories.
+
+## Language images and Puma, 2026-12-26
+
+The Python, Ruby and Elixir images move to their rebuilds on Debian `trixie-20261218`, the base
+the [Debian security refresh](../workloads/version-refresh-rust.md#debian-security-refresh-2026-12-24)
+describes. The Python and Ruby versions stay the same; the Elixir image now has OTP 29.2.1.
+
+| Image | New pinned index digest | Pushed |
+| --- | --- | --- |
+| `python:3.15.3-slim` | `sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a` | 2026-12-23T14:08Z |
+| `ruby:4.0.10-slim` | `sha256:a8dbaa17068941812c9eeee3cfccf8ee4e46ca862eb70edf12659bc261b49f57` | 2026-12-23T22:58Z |
+| `elixir:1.20.5-otp-29` | `sha256:236299437b11381a951b01fb245507e3cd183e387b06096184aef3ded823b854` | 2026-12-22T02:47Z |
+
+Both Rails locks move Puma from 8.2.0 to [8.2.1](https://rubygems.org/gems/puma/versions/8.2.1)
+(2026-12-23T14:47:55Z) for
+[GHSA-g9rf-rjhq-wqqj](https://github.com/puma/puma/security/advisories/GHSA-g9rf-rjhq-wqqj):
+one client that sends a body in 1-byte chunks can stall other connections. Nothing else moves in
+either lock. Earlier results keep their measured inputs; these are future build inputs only.
+
+## Remix 3.5.0 in Client Heavy, 2026-12-25
+
+`bench/browser` moves Remix from 3.3.0 to 3.5.0 (2026-12-16T20:02:49Z). 3.4.0 was skipped because it kept
+a detached page in memory
+([#2729 Remix 3.4.0 leaves reachable detached DOM in the Client-heavy repeat-mount check](https://github.com/corten-run/corten/issues/2729)).
+In Chromium, three rounds of mounting the Client Heavy app, running its actions, disposing and removing it, then
+collecting garbage, left 0 of its 1,222 elements each round with 3.3.0 and 3.5.0, and all 1,222 with 3.4.0. That
+was a one-off check, not a test in this repository.
+
+`@remix-run/test` 1.2.2 still asks for esbuild `^0.27.1`, so its private copy stays pinned to 0.27.2, outside
+[GHSA-g7r4-m6w7-qqqr](https://github.com/advisories/GHSA-g7r4-m6w7-qqqr). Remix's bundle changes, so its next
+Client Heavy result is not comparable with earlier ones. The other apps' bundles are the same.
+
+## Laravel and Phoenix security refresh, 2026-12-25
+
+`composer audit --locked` reported 44 advisories for the Live Laravel lock and 33 for the
+Fullstack one, most from Symfony's releases of 2026-12-16; it now reports none for either.
+Both locks take the same versions:
+
+- the `symfony/*` packages the fixes name at 8.2.2 (2026-12-14 to 2026-12-16 UTC), and the
+  rest of the family with them at its newest compatible release;
+- `guzzlehttp/guzzle` 8.8.1 (2026-12-17T00:46:46Z), `psr7` 3.7.0 and `promises` 3.2.0.
+  Fullstack crosses a major version in all three (from 7.18.0, 2.13.7 and 2.6.2), to the
+  ones Live had;
+- `laminas/laminas-diactoros` 3.10.2, `laravel/octane` 2.28.0 and `vlucas/phpdotenv` 5.8.1;
+- `nesbot/carbon` 3.16.1 (2026-12-21T21:25:25Z) and `league/commonmark` 2.11.1
+  (2026-12-22T01:44:06Z). 2.11.2 was still inside the wait.
+
+Both Phoenix locks move `plug` from 1.20.6 to 1.21.0 (2026-12-22T10:02:59Z) for
+[CVE-2026-155471](https://cna.erlef.org/cves/CVE-2026-155471.html), and nothing else moves.
+1.21.0 lowers the default JSON body limit to 1 MB. The suites send at most 122 KB in a body,
+so the endpoints keep the defaults. Earlier results keep their measured inputs; these
+are future build inputs only.
+
+## Weekly refresh, 2026-12-22
+
+This weekly batch takes only versions and image indexes that cleared the
+repository's 72-hour waiting period at 2026-12-22 14:15:10 UTC. Earlier results
+keep their measured inputs. These are future build inputs only and make no
+performance claim.
+
+### Moves
+
+- Bun moves from 1.4.5 to 1.5.0, released at 2026-12-18T22:02:22Z, with
+  Docker Hub index `sha256:01967713f1169462f5d7a800801b3371a1061262bb44b9425a9049cee5d8eed8`,
+  pushed at 2026-12-18T22:09Z. Bun 1.5's breaking defaults do not reach this
+  Express adapter, which does not use `Bun.serve()`, `bun build` or `bun test`.
+- Vue moves 3.5.47 to 3.5.48 in Nuxt and Client Heavy. Vue was published at
+  2026-12-18T06:47:08Z. Nuxt 4.7.1 is held because its resolved graph adds
+  post-cutoff packages, including Vite 8.4.5, Rollup 5.1.0 and Nuxt devtools.
+- Svelte moves from 5.61.1 to 5.62.0 in `bench/browser` and from 5.61.0 to 5.62.0
+  in SvelteKit. npm published it at 2026-12-19T14:05:13Z. The latest-stable
+  registry record and its assertion test were refreshed with the exact
+  2026-12-22T14:06:23.000Z response identity.
+- Next.js moves 16.5.2 to 16.5.3, published at 2026-12-17T05:48:56Z. Its
+  lock changed only the Next package family required by that release.
+- The Fullstack and Live Gin builders move to Go index
+  `sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa`,
+  pushed at 2026-12-17T19:23Z. The Go version and module locks are unchanged.
+- Spring's two Maven build stages move to index
+  `sha256:d83a21e811015316979636601b39ad091a98b3dd544268e4ebb3521401daa6b4`,
+  pushed at 2026-12-17T04:37Z. Spring Boot moves 4.2.0 to 4.2.1 in the
+  production, mixed and transport-proof POMs; Maven Central published 4.2.1 at
+  2026-12-17T14:37Z.
+- FastAPI moves to 0.168.3 (uploaded 2026-12-17T21:44:05Z). Uvicorn moves from
+  0.56.0 to 0.58.0 (2026-12-16T10:15:26Z) in FastAPI and Django: what 0.57 and
+  0.58 add is off by default or needs a package neither app installs. FastAPI's
+  OpenTelemetry API moves to 1.46.2 (2026-12-17T10:10:55Z) and python-multipart
+  to 0.0.37 (2026-12-18T14:58:25Z).
+- ASP.NET's test parser moves AngleSharp 1.11.1 to 1.11.2, published at
+  2026-12-18T23:43Z. The test source is unchanged.
+- Node moves from 26.15.0 to 26.15.1 in every app, tool and upstream
+  ([Node runtime refresh](refresh-node-runtime.md#node-26151-refresh-2026-12-22)).
+- Fullstack and Live challenger locks use Cargo 1.100.1's three-day resolver.
+  Moved packages include smallvec 1.16.7 (2026-12-19T09:16:56Z), icu_locale
+  and icu_locale_data 2.4.1 (2026-12-18T02:38:50Z and 02:38:43Z),
+  block-buffer 0.12.3 (2026-12-18T16:01:48Z), and eligible ntex, cc,
+  generator and supporting patch releases. `ntex-h2` remains 4.9.0 because
+  4.10.0 is under the wait.
+
+### Held
+
+- Nuxt 4.7.1 is held because its dependency graph contains packages published
+  after the cutoff, including Vite 8.4.5, Rollup 5.1.0 and Nuxt devtools.
+- Remix 3.5.0 was held in this batch because the repeat-mount control required by
+  [#2729 Remix 3.4.0 leaves reachable detached DOM in the Client-heavy repeat-mount check](https://github.com/corten-run/corten/issues/2729)
+  was not available to run and pass in this checkout. It was taken on 2026-12-25 (above).
+
 ## Rust challenger locks, 2026-12-20
 
 The Live Leptos and Topcoat locks and the Fullstack axum + Maud, Leptos, ntex,
@@ -469,8 +835,8 @@ benchmark host: catalog fixture and API checks for Spring, Rails and Phoenix (50
 and 120 page checks per source), marketplace fixture and API checks for the same three (500
 records, 264 page checks and 12 profiles per source), [the former app checker](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/check-app.mjs) for each against
 Corten, the Rails app's 13 tests (203 assertions) on Ruby 4.0.10, Spring's 19 Maven tests on
-Temurin 27.0.1.1+4, Phoenix's 10 tests and `hex.audit`, bounded live-delivery parity for the
-live Gin, Rails and Phoenix apps (2 of 2 journeys each, verified by `bench/live/verify.mjs`),
+Temurin 27.0.1.1+4, Phoenix's 10 tests and `hex.audit`, the former live-delivery journeys for the
+live Gin, Rails and Phoenix apps (2 of 2 each; that group is now a load test),
 recoverable-live parity for live Rails and Phoenix (6 of 6 each), the live Rails store test
 (12 runs) and Phoenix store test (14), and `node --test` over `bench/live` and the
 workloads live and deployments suites. The Phoenix catalog image first failed to build when
@@ -478,7 +844,7 @@ ex_cldr could not reach `raw.githubusercontent.com` for the German locale; the s
 passed on the next attempt. `mix format --check-formatted` reports seven unformatted files
 in the fullstack Phoenix app, the same seven at the commit before this change. After Rack
 moved to 3.2.9: [the former app checker](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/fullstack/check-app.mjs) for Rails and Phoenix, catalog and marketplace fixture and API
-checks for Rails, Phoenix and Nuxt (the same counts as above), live-delivery (2 of 2) and
+checks for Rails, Phoenix and Nuxt (the same counts as above), the former live-delivery (2 of 2) and
 recoverable-live (6 of 6) parity for live Rails and Phoenix, the fullstack Rails tests (13
 runs, 203 assertions) and the live Rails store test (12 runs) all passed.
 
@@ -653,19 +1019,34 @@ not a performance improvement.
 
 ## Catalog Proa 0.4.3
 
-The standalone Proa Catalog adapter pins both [`proa`](https://crates.io/crates/proa/0.4.3)
+Superseded by 0.4.5 on 2026-12-28 (above). This refresh pinned both [`proa`](https://crates.io/crates/proa/0.4.3)
 and [`proa_framework_axum`](https://crates.io/crates/proa_framework_axum/0.4.3)
 at 0.4.3, up from 0.4.1. Their required lock changes include the Proa and
 RSJS companion crates. The adapter, feature flags, image recipe, and Catalog
 workload are unchanged.
 
-The default hosted Catalog matrix does not include Proa. Check its production
-image with the [explicit Catalog group's fixture and API checks](../catalog/README.md#explicit-catalog-page-group)
+Hosted Catalog parity checks Proa's production image when its files change. Check
+it by hand with the [explicit Catalog group's fixture and API checks](../catalog/README.md#explicit-catalog-page-group)
 before measuring it.
 
 These dependencies are inputs to future builds. Saved results and reservations
 keep the inputs they recorded; the Proa 0.4.1 admission pilot is still a 0.4.1
 result. Do not infer a speedup from this refresh.
+
+## FrankenPHP 1.14.2 security release (2026-12-20)
+
+Both Laravel recipes move from FrankenPHP 1.14.1 with PHP 8.6.0 to the same
+digest-pinned [FrankenPHP 1.14.2](https://github.com/php/frankenphp/releases/tag/v1.14.2)
+image with PHP 8.6.1 ZTS, keeping the explicit `mbstring` install. The release
+fixes 13 FrankenPHP advisories, including worker-mode ones that keep a previous
+request's session ID or body, and PHP 8.6.1 fixes 15 PHP vulnerabilities. The
+release was published 2026-12-17T18:49Z, but the `1.14.2-php8.6-trixie` tag is
+rebuilt daily on Debian updates, so the wait runs from the pinned build, pushed
+2026-12-20T04:28Z, as for the Composer image above; this change lands after
+2026-12-23T04:28Z. Run the Laravel apps' existing Catalog, Live and fullstack
+correctness checks before measuring these builds; hosted CI builds only the
+Fullstack image. Future Laravel builds change their measured runtime; saved
+results keep the images they recorded.
 
 ## Django, FrankenPHP, and Nuxt security patches (2026-12-03)
 

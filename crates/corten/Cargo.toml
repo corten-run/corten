@@ -125,10 +125,11 @@ all-features = true
 # A per-core worker's own timer for an app's `corten::time` waits (timerfd_create,
 # timerfd_settime): neither Tokio nor mio exposes a timerfd, and Corten's own code has no `unsafe`
 # to call libc for one (docs/design.md#rule-no-unsafe, docs/design.md#choice-worker-timer), so it
-# takes rustix's safe API. `time` alone: on x86_64 and aarch64 Linux it calls the kernel directly
+# takes rustix's safe API. `process` for the open-file limit serving raises (getrlimit, setrlimit;
+# docs/design.md#choice-open-files). On x86_64 and aarch64 Linux both call the kernel directly
 # (linux-raw-sys), with no libc.
 [target.'cfg(target_os = "linux")'.dependencies]
-rustix = { version = "1", default-features = false, features = ["std", "time"] }
+rustix = { version = "1", default-features = false, features = ["process", "std", "time"] }
 
 [dev-dependencies]
 # The HTTP/1.1 differential gate and its Tokio adapter. The gate's expectations are hyper 1.13.1's,
@@ -139,6 +140,12 @@ hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 # the server tests Handle::id.
 tokio = { version = "1.53", features = ["io-util", "macros", "process", "rt", "rt-multi-thread", "test-util", "time"] }
 http-body-util = "0.1"
+# A real TLS connection for the tests of Corten's own under `serve_wrapped` (src/tests/h1_tls.rs): a
+# stand-in cannot show what a TLS library does with a `close_notify`, a missing one, or bytes it has
+# read ahead of the connection. tokio-rustls is what the guides use, and it and ring, which does its
+# cryptography, are in the lock file already, for corten-cluster's NATS client. ring compiles C, so
+# this crate's tests need a C compiler; the crate itself needs one only with `compress`, for zstd.
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
 tower = { version = "0.5", features = ["limit", "util"] }
 # `rc` for the tests that read an `Arc` or `Rc` as an app with that feature does.
 serde = { version = "1", features = ["derive", "rc"] }

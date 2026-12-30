@@ -34,7 +34,7 @@ browser, with the seams between them checked by the compiler.
 
 ## Status
 
-Corten is 0.6: usable and tested, on Rust 1.89 or later, and built for
+Corten is 0.7: usable and tested, on Rust 1.89 or later, and built for
 [Chase Sets](https://chasesets.com). It is pre-1.0: the API will change before 1.0, and any minor
 version may break it; [CHANGELOG.md](CHANGELOG.md) lists what changed. Security fixes go to the
 newest release ([SECURITY.md](SECURITY.md)).
@@ -60,11 +60,12 @@ serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
    need neither: an app has no JavaScript build step.
 4. **Platforms.** The prebuilt `corten` command is released for Linux (x86-64, Arm64), macOS
    (Intel, Apple silicon) and Windows (x86-64); `cargo install` builds it from source. CI runs
-   on Linux. `corten build --profile-from` (a profile-guided build) needs a Unix system.
+   on Linux and compiles the framework for Windows and macOS. `corten build --profile-from` (a
+   profile-guided build) needs a Unix system.
 5. **Browsers.** The runtime and `corten-ui` are tested in Chromium, Firefox and WebKit. Pages swap
    without a full load where the browser has the Navigation API (Chrome, Edge, Firefox 147+,
-   Safari 26.2+); elsewhere each link is a full page load, and forms, patches and handlers still
-   work ([design Limit 1](docs/design.md#limit-navigation-api)).
+   Safari 26.2+); elsewhere each link is a full page load, and forms, patches, handlers and the
+   buttons that open a dialog still work ([design Limit 1](docs/design.md#limit-navigation-api)).
 
 ## Quick start
 
@@ -90,6 +91,9 @@ command. `cargo binstall` checks the prebuilt binary's download only by HTTPS; t
 against its build, use [Verify a prebuilt binary](docs/guide/getting-started.md#verify-a-prebuilt-binary)
 (GitHub artifact attestations and `SHA256SUMS`;
 [design Choice 49](docs/design.md#choice-release-verification)).
+
+Then [Start here](docs/start/README.md): short pages that each build one small app, such as a
+form, a sign-in, a JSON API or a live page.
 
 ## Example
 
@@ -219,7 +223,7 @@ and JSDoc from its call. The script stays plain JavaScript.
 - **Plain JavaScript where it is fastest.** Sorting, filtering, totals and editing run in
   functions in a script next to their component, called from the markup by name. No WASM, no
   virtual DOM, no hydration: views read the rows the server rendered instead of rebuilding them.
-  An 18.4 KB (gzip) runtime ([Scripts](docs/guide/scripts.md)). Nothing of it loads on first
+  A 20.3 KB (gzip) runtime ([Scripts](docs/guide/scripts.md)). Nothing of it loads on first
   use: a runtime that loaded navigation and forms later missed a form a script submitted in the
   same turn
   ([#3294 A page that uses only views and handlers loads the whole runtime: 19.2 KB brotli against Solid's 4.5 KB in a js-framework-benchmark entry (measured)](https://github.com/corten-run/corten/issues/3294),
@@ -296,21 +300,26 @@ host, passes and limits. A report compares the adapters of one run; it is not a 
 runs or of what each framework could do. The method is in [Performance](docs/performance.md),
 with every table, and in the [workload guide](bench/workloads/README.md) and the READMEs it links.
 
-The latest [workload results](bench/results/README.md) ran on 2026-12-21 (UTC) at
-`34825cb7196f4c886d426909c1ec77b7bf6dce64`. Fullstack Browser runs weekly and last ran on
-2026-12-13 at `12de6b2574ff49873b0ce25ebfdee0931e84972d`.
+Each row is a group's latest [published run](bench/results/README.md), and its report names the
+commit it measured. The pass-or-fail groups (Hardening, Mixed Production, Recoverable Live and
+Fullstack Browser) run weekly, the others nightly. [corten.run](https://corten.run/) lists the
+cells where another app did better than Corten.
 
-| Group | Host | Corten's result |
+<!-- Workload results -->
+
+| Group | Run | Corten's result |
 |---|---|---|
-| [Catalog Page](bench/results/catalog-page/report.md) | c-32 | At 64 users, 55,349 successful requests/s from memory and 16,287 over HTTP, ahead of axum + Maud's 43,428 and 14,809. All eight adapters passed, including FastAPI at 256 users. |
-| [Localized Marketplace](bench/results/localized-marketplace/report.md) | c-8 | At 64 users with a browser's Accept-Encoding, the highest median requests/s in all four cases: HTML from memory 9,053 vs. Topcoat's 1,991, HTML over HTTP 3,711 vs. Topcoat's 1,501, JSON from memory 19,464 vs. ASP.NET's 5,941, JSON over HTTP 6,458 vs. ASP.NET's 2,691. The report marks other adapters' failed 256-user profiles. |
-| [JSON API](bench/results/json-api/report.md) | c-32 | At 64 users, the highest requests/s in all four cases: from memory, catalog-v1 55,153 requests/s vs. ntex's 51,138 and marketplace-v2 46,903 vs. ntex's 37,030; over an HTTP upstream, catalog-v1 19,595 vs. axum + Maud's 16,941 and marketplace-v2 13,358 vs. axum + Maud's 10,339. FastAPI recorded three failed requests across the loads. |
-| [Hardening](bench/results/hardening/report.md) | c-8 | Qualified, 12/12 cells observed. The matrix observed 108/108 cells, with production gaps for Spring. |
-| [Mixed Production](bench/results/mixed-production/report.md) | c-8 | 53/53 functional checks; all nine adapters passed them, and the group passed its functional gate. Its load-paced rates are not throughput comparisons. |
-| [Fullstack Browser](bench/results/fullstack-browser/report.md) | c-8 | 24/24 cases. The group captured 228/240 and did not qualify because Leptos's 12 JavaScript cases failed. |
-| [Client Heavy](bench/results/client-heavy/report.md) | c-8 | Corten had the lowest mount-ready time at 39.8 ms vs. React's 44.5 ms and created 1000 rows in 54.2 ms vs. Solid's 54.9 ms. Three samples per adapter, not a ranking. |
-| [Live Delivery](bench/results/live-delivery/report.md) | c-8 | At four clients, the second-smallest container memory sample (9.4 MiB vs. Gin's 6.9 MiB); at two clients, p95 26.5 ms vs. Gin's 22.0 ms. One run per fan-out level, so small gaps are not conclusive. |
-| [Recoverable Live](bench/results/recoverable-live/report.md) | c-8 | 6/6 journeys passed, each required recovery within 10 seconds, and at four clients the smallest container memory sample (7.4 MiB); p95 at two clients was 27.8 ms vs. Topcoat's 24.9 ms. One run per fan-out level. |
+| [Catalog Page](bench/results/catalog-page/report.md) | 2026-12-24, c-32 | At 64 users, 45,595 successful requests a second from memory and 12,865 over HTTP, ahead of axum + Maud's 36,685 and 12,031. FastAPI failed at 256 users, so the report is incomplete. |
+| [Localized Marketplace](bench/results/localized-marketplace/report.md) | 2026-12-29, c-8 | At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 9,702 against Topcoat's 2,163, HTML over HTTP 4,114 against Topcoat's 1,685, JSON from memory 21,194 against ASP.NET's 6,497, JSON over HTTP 6,849 against ASP.NET's 3,169. Failed a load profile: none. |
+| [Hardening](bench/results/hardening/report.md) | 2026-12-20, c-8 | Qualified, 12/12 cells observed. The matrix observed 108/108 cells, with production gaps for Spring. |
+| [JSON API](bench/results/json-api/report.md) | 2026-12-29, c-32 | At 64 users, the highest requests a second in all four cases: from memory, catalog-v1 55,113 requests a second against ntex's 49,731 and marketplace-v2 46,562 against axum + Maud's 35,626; over an HTTP upstream, catalog-v1 19,391 against axum + Maud's 17,732 and marketplace-v2 13,519 against ntex's 10,427. Corten had no failed requests; all comparison apps had no failed requests. |
+| [Mixed Production](bench/results/mixed-production/report.md) | 2026-12-20, c-8 | 53/53 functional checks; all nine adapters passed them, and the group passed its functional gate. Its load-paced rates are not throughput comparisons. |
+| [Fullstack Browser](bench/results/fullstack-browser/report.md) | 2026-12-13, c-8 | 24/24 cases. The group captured 228/240 and did not qualify because Leptos's 12 JavaScript cases failed. |
+| [Client Heavy](bench/results/client-heavy/report.md) | 2026-12-29, c-8 | Corten created 1000 rows in 67.5 ms against Solid's 70.2 ms. Corten had the lowest mount-ready time at 43.1 ms against React's 48.6 ms. Three samples per adapter, not a ranking. |
+| [Live Delivery](bench/results/live-delivery/report.md) | 2026-12-29, c-8 | With 10,000 clients on one core, 99,894 updates delivered a second of the 100,000 sent, with median p99 delay of 234.1 ms (Leptos 266.1; Gin 553.8), and 91 MiB (Drogon 99). When every client dropped at once, all were back in 2,043 ms with nothing missed (Leptos 2,308 ms). These are medians of five passes; overlapping ranges are not rankings. |
+| [Recoverable Live](bench/results/recoverable-live/report.md) | 2026-12-22, c-8 | Passed all six journeys, as did the other six apps: normal updates, a disconnect, missed updates, expired history, a gap and a slow reader. Pass or fail, not timings. |
+
+<!-- End workload results -->
 
 ### Earlier measurements
 
@@ -332,6 +341,9 @@ baseline, round r20, in [On the server](docs/performance.md#on-the-server).
 | Taking over 1,000 server-rendered rows | 10.2 ms, 101 bytes of memory per row |
 
 ## Documentation
+
+New to Corten: [Start here](docs/start/README.md) says which page to read for what you want to
+build. Each is one small app with its test. The guides below cover each subject in full.
 
 | Guide | What it covers |
 |---|---|

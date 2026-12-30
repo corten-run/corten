@@ -493,8 +493,10 @@ async fn call_with_headers(
 }
 
 /// Copies the steps the request met and the route the router matched (`MatchedPath`) onto the answer.
+#[cfg(feature = "json")]
 struct Saw;
 
+#[cfg(feature = "json")]
 impl crate::Middleware for Saw {
     async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
         let steps = req.headers().get("x-steps").cloned();
@@ -593,6 +595,13 @@ struct KeyedWrite {
     submit: crate::SubmitKey,
 }
 
+/// What `make` gives while a route tool's call polls the route it reaches.
+#[cfg(feature = "agent")]
+fn in_a_tool_s_call<T>(make: impl FnOnce() -> T) -> T {
+    use futures_util::FutureExt;
+    crate::client::Unbound(Box::pin(async move { make() })).now_or_never().unwrap()
+}
+
 /// Log lines written to memory, for a test that reads what was logged.
 #[cfg(any(feature = "log", feature = "agent", not(debug_assertions)))]
 #[derive(Clone)]
@@ -637,6 +646,23 @@ pub(super) fn log_with(subscriber: impl tracing::Subscriber + Send + Sync + 'sta
     tracing::subscriber::set_default(subscriber)
 }
 
+/// A newtype around its value, for a value read through as many types as a test needs. A type that
+/// ends shows a missing bound as a value that reads, so the test that expects a refusal fails.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize)]
+pub struct In<T>(#[allow(dead_code)] pub T);
+
+impl<T: std::fmt::Display> std::fmt::Display for In<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+type In8<T> = In<In<In<In<In<In<In<In<T>>>>>>>>;
+/// 31 newtypes around a `T`: an `Option` of one is read through 32 types.
+pub type In31<T> = In<In<In<In<In<In<In<In8<In8<In8<T>>>>>>>>>>;
+/// 32 newtypes around a `T`: as many types as one form or route value is read through.
+pub type In32<T> = In<In31<T>>;
+
 mod actions;
 mod api;
 mod app;
@@ -651,6 +677,7 @@ mod h1_compare;
 mod h1_fuzz;
 mod h1_outcomes;
 mod h1_switch;
+mod h1_tls;
 #[cfg(feature = "json")]
 mod json_answers;
 mod layout;
@@ -659,10 +686,14 @@ mod live;
 mod logging;
 #[cfg(feature = "agent")]
 mod mcp_apps;
+#[cfg(feature = "types")]
+mod openapi;
 mod pages;
 mod patches;
+mod relay;
 mod security;
 mod server;
+mod shared_copies;
 mod time;
 mod unstaged;
 mod url;

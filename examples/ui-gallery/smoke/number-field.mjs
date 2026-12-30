@@ -36,6 +36,7 @@ export async function numberPrefills(browser) {
     if (!valid) return;
     const [answer] = await Promise.all([
       page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/number-prefills"),
+      page.waitForEvent("load"),
       page.getByRole("button", { name: "Submit" }).click(),
     ]);
     check("The typed gallery handler receives all stored floats, including both maxima",
@@ -134,6 +135,7 @@ export async function integerSteps(browser) {
       }
       const [answer] = await Promise.all([
         page.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname === "/integer-steps"),
+        page.waitForEvent("load"),
         page.getByRole("button", { name: "Submit" }).click(),
       ]);
       check("the typed handler accepts the exact step endpoints " + (script ? "with script" : "without script"),

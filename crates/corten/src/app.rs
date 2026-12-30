@@ -9,7 +9,7 @@ use crate::{
     api::{Api, Mount},
     assets::Assets,
     cache::{self, Seen},
-    client::Peer,
+    client::{Accepted, Peer},
     handler::Request,
     listener::Listener,
     middleware::Middleware,
@@ -21,7 +21,7 @@ use crate::{
     security::{Applied, Csp, NonceSlot, Origin, Policy},
     signal::{self, Watch},
     sse::Event,
-    task::{Finishing, Running, Task},
+    task::{Finishing, Running, Serves, Serving, Task},
     Mode, Signal,
 };
 
@@ -484,7 +484,8 @@ pub struct App<M = ()> {
     pages: Vec<(&'static str, bool)>,
     /// The routes that say `unstaged`, the areas' and APIs' too: served outside the stages.
     unstaged: crate::route::UnstagedRoutes,
-    error_page: Option<Box<page::ErrorPage>>,
+    /// The app's, and whether it can read the visitor's address ([`ErrorPageFn::READS_ADDRESS`]).
+    error_page: Option<(Box<page::ErrorPage>, bool)>,
     policy: Policy,
     /// The static directory `embed!` compiled in (`App::assets`): where it was read, and its files.
     static_files: Option<StaticFiles>,
@@ -510,6 +511,13 @@ pub struct App<M = ()> {
     /// `serve` waits for at shutdown.
     finishing: Arc<Finishing>,
     connections: Connections,
+    /// Which connection settings the app was given by name ([`Set`]), for a [`Server`] of other
+    /// settings to refuse it by ([`App::under`]). Written by the setters, read once as it starts.
+    set: u8,
+    /// It is served until the process is asked to stop ([`serve`], [`serve_on`] and the
+    /// wrapped two), so its server's stop is the process's drain and nothing else
+    /// ([`Started::drains`]).
+    drains: bool,
     layers: Vec<Box<dyn FnOnce(Router) -> Router + Send>>,
     access_log: bool,
     /// The values only the layout shows ([`App::layout_read`]).
@@ -551,6 +559,9 @@ pub(crate) struct Connections {
     pub tunnels: bool,
     /// [`App::strict_pipelining`].
     pub strict_pipelining: bool,
+    /// The number its connections carry once it serves (`serve_started`); none until then, and
+    /// for a tower service's server.
+    pub(crate) server: Serves,
 }
 
 /// How long a connection still answering may go on once shutdown begins: the longer of the grace
@@ -638,16 +649,24 @@ impl Default for Connections {
             free_after: None,
             tunnels: false,
             strict_pipelining: false,
+            server: Serves::NONE,
         }
     }
 }
 
-/// Corten's HTTP/1 server and connection limits, without an [`App`]. It drives an infallible
-/// tower service on each connection. No application policy is added: the service owns origin
-/// checks, response security, cache policy, error handling, and any request deadline. The server
-/// enforces HTTP framing and checks the request target and authority without restricting which
-/// hosts are allowed. It refuses CONNECT, ignores upgrade offers, and never sends a `101`.
-/// It shares the head and send limits, connection accounting, and graceful drain of [`serve`].
+/// Corten's HTTP/1 server and connection limits. It serves what [`Serve`] names: an infallible
+/// tower service, an [`App`] or the [`Router`] taken out of one. An app is served as [`serve`]
+/// serves it ([`App::server`]), and its router as [`App::router`] says.
+///
+/// For a tower service it drives the service on each connection, without an [`App`]. No
+/// application policy is added: the service owns origin checks, response security, cache
+/// policy, error handling, and any request deadline. The server enforces HTTP framing and
+/// checks the request target and authority without restricting which hosts are allowed. It
+/// refuses CONNECT. A Corten router inside the service switches protocols as it does under
+/// [`serve`] ([`crate::upgrade::Upgrade`]). The server sends no other `101`: it answers an empty
+/// error and closes, `400` for a switch whose request had not all arrived and `500` for the rest.
+/// It shares the head and send limits, connection accounting, and graceful drain of [`serve`], and
+/// as it starts on Linux it too raises the process's soft limit on open files to its hard limit.
 ///
 /// By default there is no connection cap, body-read limit, or request deadline. A slow client
 /// can occupy a connection or a service permit. Set [`Server::max_connections`] and enforce
@@ -668,7 +687,7 @@ impl Default for Connections {
 /// # }
 /// ```
 #[derive(Clone, Copy, Debug)]
-pub struct Server(Connections);
+pub struct Server(pub(crate) Connections);
 
 impl Default for Server {
     fn default() -> Self {
@@ -713,7 +732,10 @@ impl Server {
         self
     }
 
-    /// How long in-progress connections may drain after shutdown begins: five seconds by default.
+    /// How long, once shutdown begins, a tower service's connections in progress may go on, and
+    /// an app's tasks and the work its handlers left behind ([`crate::Signal::finish`]): five
+    /// seconds by default. A connection answering a request of an app's or its router's has the
+    /// longer of this and that request's deadline, as [`App::shutdown_grace`] says.
     pub fn shutdown_grace(mut self, grace: Duration) -> Self {
         self.0.drain = Drain { grace, most: grace, each: false };
         self
@@ -747,16 +769,32 @@ impl Server {
     /// only a complete, valid request head waits for Tower readiness. Like `App`, it polls the
     /// connection before observing shutdown, so it may answer a head arriving on the same wake.
     /// A complete head dispatches if the service is ready on that poll; once shutdown is observed,
-    /// a still-pending head gets `503` and a close without dispatching. In-progress calls
-    /// and writes have [`Server::shutdown_grace`] to finish; the server then drops their futures
-    /// and sockets.
+    /// a still-pending head gets `503` and a close without dispatching. A tower service's calls
+    /// and writes in progress have [`Server::shutdown_grace`] to finish, and those of an app or
+    /// its router the longer of that and their request's deadline; the server then drops their
+    /// futures and sockets.
     ///
     /// A custom `stop` future stops this server without starting process-wide drain.
     /// [`crate::shutdown_signal`] starts that drain: live streams end and protocol switch and
-    /// CONNECT callbacks are notified as described in [`crate::upgrade::Stream`].
-    /// Separately spawned work is not cancelled or waited for by `Server`; give it its own
-    /// stop signal. Passing `app.router()` serves that router but does not use the App's connection
-    /// settings, tasks or shutdown drain. Convert service errors to responses before serving.
+    /// CONNECT callbacks are notified as described in [`crate::upgrade::Stream`]. The server's
+    /// own stop tells the callbacks it handed a socket to as well, whatever it serves. Given
+    /// an [`App`] or its router, it also ends the live streams it accepted ([`crate::live`]),
+    /// and the work its handlers finish ([`crate::Signal::finish`]) is told and waited for.
+    /// For a tower service, other work spawned apart from the call is not cancelled or waited
+    /// for by `Server`; give it its own stop signal. Passing `app.router()` serves that router on the app's
+    /// connection with its routes' deadlines at the drain, and uses neither the App's
+    /// connection settings nor its tasks ([`App::router`]). Convert service errors to
+    /// responses before serving.
+    ///
+    /// A socket a protocol switch handed to its callback is no request in progress: the server
+    /// returns without it, and it closes when the callback drops its stream. Until then it
+    /// counts against this server's [`Server::max_connections`], and not against that of a
+    /// server started after this one has returned.
+    ///
+    /// A process may have 32,767 of these servers given an app or a router at once, one that
+    /// has returned with a connection still open among them; one more returns an error as it
+    /// starts.
+    ///
     /// `Server::serve_tcp` keeps the backlog already chosen on each supplied TCP listener; it
     /// does not apply `serve`'s shared-listener sizing to an app-owned socket.
     ///
@@ -772,10 +810,7 @@ impl Server {
     where
         L: Listener,
         L::Addr: std::fmt::Debug + 'static,
-        S: tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static>
-            + Clone
-            + Send
-            + 'static,
+        S: Serve,
     {
         self.serve_wrapped_impl(listeners, plain, service, stop).await
     }
@@ -792,18 +827,14 @@ impl Server {
         stop: impl Future<Output = ()>,
     ) -> std::io::Result<()>
     where
-        S: tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static>
-            + Clone
-            + Send
-            + 'static,
+        S: Serve,
     {
         if listeners.is_empty() {
             return Err(no_listeners("Server::serve_tcp"));
         }
         #[cfg(target_os = "linux")]
         if self.0.per_core {
-            self.run(listeners, plain, service, stop, prepare_owned_tcp).await;
-            return Ok(());
+            return self.run(listeners, plain, service, stop, prepare_owned_tcp).await;
         }
         self.serve_on(listeners, service, stop).await
     }
@@ -823,10 +854,7 @@ impl Server {
         W: Fn(L::Io) -> F + Send + Sync + 'static,
         F: Future<Output = Result<Io, E>> + Send + 'static,
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
-        S: tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static>
-            + Clone
-            + Send
-            + 'static,
+        S: Serve,
     {
         self.serve_wrapped_impl(
             listeners,
@@ -855,10 +883,7 @@ impl Server {
         F: Future<Output = Result<(Io, T), E>> + Send + 'static,
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         T: Clone + Send + Sync + 'static,
-        S: tower_service::Service<Request, Response = Response, Error = Infallible, Future: Send + 'static>
-            + Clone
-            + Send
-            + 'static,
+        S: Serve,
     {
         self.serve_wrapped_impl(
             listeners,
@@ -887,13 +912,12 @@ impl Server {
         F: Future<Output = Result<(Io, D), E>> + Send + 'static,
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
-        S: HttpService,
+        S: Serve,
     {
         if listeners.is_empty() {
             return Err(no_listeners("Server"));
         }
-        self.run(listeners, wrap, service, stop, prepare_supplied).await;
-        Ok(())
+        self.run(listeners, wrap, service, stop, prepare_supplied).await
     }
 
     async fn run<L, W, F, Io, E, D, S>(
@@ -903,16 +927,285 @@ impl Server {
         service: S,
         stop: impl Future<Output = ()>,
         prepare: PrepareWorkers<L>,
-    ) where
+    ) -> std::io::Result<()>
+    where
         L: Listener,
         L::Addr: std::fmt::Debug + 'static,
         W: Fn(L::Io) -> F + Send + Sync + 'static,
         F: Future<Output = Result<(Io, D), E>> + Send + 'static,
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
-        S: HttpService,
+        S: Serve,
     {
-        serve_service(listeners, wrap, Standalone(Some(service)), self.0, stop, prepare).await;
+        serving::Sealed::serve(service, serving::On { server: self.0, listeners, wrap, prepare }, stop).await
+    }
+}
+
+/// What a [`Server`] serves: an [`App`], with everything [`serve`] gives it, at a stop of the
+/// caller's own; a [`Router`] taken out of its app ([`App::router`]), on the same connection,
+/// with its routes' deadlines kept, the work its own requests' handlers finish told and waited
+/// for, and its tasks not run; or any infallible tower service
+/// (`Service<Request, Response = Response, Error = Infallible>`, `Clone + Send`, its future
+/// `Send`), a clone for each connection, with no application policy added.
+///
+/// Sealed: what a connection needs of what it serves is not an interface an app implements. A
+/// service with another error type is not one, nor is a [`Router`] inside a tower layer of the
+/// app's own, whose error is the router's: [`crate::RouterError`] gives the two ways on, the
+/// layer on the app ([`App::layer`]) or the router's error mapped.
+///
+/// ```compile_fail
+/// use corten::{App, Routes, Server};
+/// let wrapped = tower::ServiceBuilder::new().map_request(|req: corten::http::Request| req).service(App::new(Routes::new()).router());
+/// let listeners: Vec<tokio::net::TcpListener> = Vec::new();
+/// let _serve = Server::default().serve_on(listeners, wrapped, std::future::pending());
+/// ```
+///
+/// A closure is not a service; `tower::service_fn` makes one of it.
+///
+/// ```compile_fail
+/// use corten::{http::{Request, Response}, Server};
+/// let answer = |_: Request| async { Ok::<Response, std::convert::Infallible>(Response::new("ok".into())) };
+/// let listeners: Vec<tokio::net::TcpListener> = Vec::new();
+/// let _serve = Server::default().serve_on(listeners, answer, std::future::pending());
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not something a `corten::Server` serves",
+    label = "not an `App`, a `Router` or an infallible tower service",
+    note = "a tower service is served when it is `Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static` with a `Send` future"
+)]
+pub trait Serve: serving::Sealed {}
+impl<S: serving::Sealed> Serve for S {}
+
+pub(crate) mod serving {
+    use super::{ConnectionData, Connections, Future, Listener, PrepareWorkers};
+
+    /// Where and how a server serves: its settings, its listeners, each connection's step before
+    /// HTTP and how its workers take the listeners.
+    pub struct On<L: Listener, W> {
+        pub(super) server: Connections,
+        pub(super) listeners: Vec<L>,
+        pub(super) wrap: W,
+        pub(super) prepare: PrepareWorkers<L>,
+    }
+
+    pub trait Sealed: Sized {
+        /// Serves it until `stop` resolves and its drain is over; an error where it could not
+        /// start. Each kind has its own body, so none is compiled with another's connection.
+        fn serve<L, W, F, Io, E, D>(
+            self,
+            on: On<L, W>,
+            stop: impl Future<Output = ()>,
+        ) -> impl Future<Output = std::io::Result<()>>
+        where
+            L: Listener,
+            L::Addr: std::fmt::Debug + 'static,
+            W: Fn(L::Io) -> F + Send + Sync + 'static,
+            F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+            Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+            D: ConnectionData;
+    }
+}
+
+impl<S: HttpService> serving::Sealed for S {
+    async fn serve<L, W, F, Io, E, D>(self, on: serving::On<L, W>, stop: impl Future<Output = ()>) -> std::io::Result<()>
+    where
+        L: Listener,
+        L::Addr: std::fmt::Debug + 'static,
+        W: Fn(L::Io) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+        Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        D: ConnectionData,
+    {
+        serve_service(on.listeners, on.wrap, Standalone(Some(self)), on.server, stop, on.prepare).await;
+        Ok(())
+    }
+}
+
+impl<M: Middleware> serving::Sealed for App<M> {
+    async fn serve<L, W, F, Io, E, D>(mut self, on: serving::On<L, W>, stop: impl Future<Output = ()>) -> std::io::Result<()>
+    where
+        L: Listener,
+        L::Addr: std::fmt::Debug + 'static,
+        W: Fn(L::Io) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+        Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        D: ConnectionData,
+    {
+        #[cfg(feature = "log")]
+        crate::log::init();
+        self.under(on.server);
+        serve_started(on.listeners, on.wrap, self.start(), stop, on.prepare, |_, _| {}).await
+    }
+}
+
+impl serving::Sealed for Router {
+    async fn serve<L, W, F, Io, E, D>(self, on: serving::On<L, W>, stop: impl Future<Output = ()>) -> std::io::Result<()>
+    where
+        L: Listener,
+        L::Addr: std::fmt::Debug + 'static,
+        W: Fn(L::Io) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+        Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        D: ConnectionData,
+    {
+        let started = Started::bare(self, on.server);
+        serve_started(on.listeners, on.wrap, started, stop, on.prepare, |_, _| {}).await
+    }
+}
+
+/// What is ready to serve on the connection `serve` uses: a router, how its connections are
+/// held, and what runs beside it until shutdown.
+pub(crate) struct Started {
+    router: Router,
+    connections: Connections,
+    tasks: Vec<Task>,
+    /// The work this server tells of its stop and waits for: the app's, or its own where it
+    /// was given a router `alone`.
+    finishing: Arc<Finishing>,
+    grace: Duration,
+    /// Given a router without its app, which is `Clone` and may be served by another server
+    /// now or again later: the work its handlers finish is this server's own, told of this
+    /// server's stop and no other ([`Finishing::of`]).
+    alone: bool,
+    /// Its stop is [`crate::shutdown_signal`], which resolves only once the process drains:
+    /// every live stream and feed stream has been told to end by then, and hears the drain by
+    /// itself. So this server takes no number, and a stream made under it finds no stop and
+    /// waits for none: it takes no lock and registers with no stop (a live stream still has the
+    /// room for that wait). The work its handlers finish is the app's with or without a number.
+    drains: bool,
+}
+
+impl Started {
+    /// A router taken out of its app, under `server`'s settings: the work its handlers finish is
+    /// told of the stop and waited for, and a connection still answering has the longer of the
+    /// server's grace and its request's deadline. The app's tasks are not here to run, and no
+    /// connection offers a tunnel, which is an app's setting ([`App::connect`]): each refuses a
+    /// `CONNECT` itself (`refuse_tunnel`).
+    pub(crate) fn bare(router: Router, server: Connections) -> Started {
+        let grace = server.drain.grace;
+        let drain = match router.kept() {
+            Some(kept) => {
+                if kept.tasks {
+                    warn_seen(TASKS_NOT_RUN, |line| {
+                        // Advice, so a standard error that cannot be written stops nothing.
+                        let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{line}\n"));
+                    });
+                }
+                Drain { grace, most: grace.max(kept.drain.most), each: kept.drain.each }
+            }
+            None => Drain { grace, most: grace, each: false },
+        };
+        let connections = Connections { drain, tunnels: false, ..server };
+        Started { router, connections, tasks: Vec::new(), finishing: Arc::default(), grace, alone: true, drains: false }
+    }
+}
+
+/// What a server given a router alone says once as it starts, where the router's app had tasks.
+pub(crate) const TASKS_NOT_RUN: &str = "corten: this Server serves a Router whose App has tasks (App::task), which do not run here: tasks belong to whoever serves the App. Give this Server the App itself to run them (app.server().serve_on(listeners, app, stop)); for a second listener of an app served elsewhere, where they already run, nothing is missing";
+
+/// A warning that has to be seen: logged where the program has set a subscriber, and written
+/// with `stderr` where it has set none. A server given a router alone sets up no log of its
+/// own, as the program that took the router out did not ask for one, and a line logged to no
+/// subscriber goes nowhere.
+pub(crate) fn warn_seen(line: &str, stderr: impl FnOnce(&str)) {
+    if tracing::dispatcher::get_default(|log| log.is::<tracing::subscriber::NoSubscriber>()) {
+        stderr(line);
+    } else {
+        tracing::warn!("{line}");
+    }
+}
+
+/// The connection settings an [`App`] was given by name, a bit each ([`App::under`]).
+struct Set;
+
+impl Set {
+    const GRACE: u8 = 1;
+    const HEADER_TIMEOUT: u8 = 1 << 1;
+    const SEND_TIMEOUT: u8 = 1 << 2;
+    const HEAD: u8 = 1 << 3;
+    const MAX: u8 = 1 << 4;
+    const PER_CORE: u8 = 1 << 5;
+    const SOCKETS: u8 = 1 << 6;
+    const STRICT_PIPELINING: u8 = 1 << 7;
+}
+
+impl<M: Middleware> App<M> {
+    /// The server [`serve`] gives this app: its connection settings ([`App::header_timeout`],
+    /// [`App::send_timeout`], [`App::max_request_head`], [`App::max_connections`],
+    /// [`App::per_core`], [`App::strict_pipelining`], [`App::shutdown_grace`]) as a [`Server`],
+    /// to serve the app itself with a stop of its own choosing:
+    /// `app.server().serve_on(listeners, app, stop)`. With [`crate::shutdown_signal`] as the
+    /// stop that is [`serve_on`]. At a stop of its own the server does what [`serve`] does at
+    /// the process's drain: tasks and finishing work are told and waited for, callbacks are
+    /// told, and live streams ([`crate::live`]) end. A setting the app did not name may be set
+    /// on the server; one it did name and the server has otherwise is refused as the server
+    /// starts.
+    ///
+    /// ```no_run
+    /// use corten::{App, Routes};
+    ///
+    /// # async fn example(stop: tokio::sync::oneshot::Receiver<()>) -> std::io::Result<()> {
+    /// let app = App::new(Routes::new()).max_connections(10_000);
+    /// let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
+    /// app.server().serve_on(vec![listener], app, async { let _ = stop.await; }).await
+    /// # }
+    /// ```
+    pub fn server(&self) -> Server {
+        Server(Connections {
+            drain: Drain { grace: self.grace, most: self.grace, each: false },
+            tunnels: false,
+            ..self.connections
+        })
+    }
+
+    /// Takes `server`'s connection settings as its own, for [`Server`] to serve it under. A
+    /// setting the app was given by name that the server has otherwise is a startup panic: it
+    /// would be dropped without a word.
+    fn under(&mut self, server: Connections) {
+        let own = self.connections;
+        let differs = [
+            (Set::GRACE, "shutdown_grace", self.grace != server.drain.grace),
+            (Set::HEADER_TIMEOUT, "header_timeout", own.header_timeout != server.header_timeout),
+            (Set::SEND_TIMEOUT, "send_timeout", own.send_timeout != server.send_timeout),
+            (Set::HEAD, "max_request_head", own.head != server.head),
+            (Set::MAX, "max_connections", own.max != server.max),
+            (Set::PER_CORE, "per_core", own.per_core != server.per_core),
+            (Set::SOCKETS, "per_core_sockets", own.sockets != server.sockets),
+            (Set::STRICT_PIPELINING, "strict_pipelining", own.strict_pipelining != server.strict_pipelining),
+        ];
+        if let Some((_, name, _)) = differs.iter().find(|(bit, _, differs)| self.set & bit != 0 && *differs) {
+            panic!(
+                "corten: the App sets {name}, and the Server it was given to has it otherwise. A Server's settings are its connections', so set it on one of the two, or serve the app on its own server: app.server()"
+            );
+        }
+        self.grace = server.drain.grace;
+        // Whether a connection offers a tunnel is the app's to say (`App::connect`), and what
+        // only a test sets stays the app's too.
+        self.connections = Connections {
+            tunnels: own.tunnels,
+            #[cfg(test)]
+            reference: own.reference,
+            #[cfg(test)]
+            eager_policy: own.eager_policy,
+            #[cfg(test)]
+            free_after: own.free_after,
+            ..server
+        };
+    }
+
+    /// The app ready to serve on the connection `serve` uses ([`Started`]). Its router is built
+    /// here, so a startup panic (a misplaced area) starts no task.
+    fn start(mut self) -> Started {
+        let (tasks, grace, drains) = (std::mem::take(&mut self.tasks), self.grace, self.drains);
+        let connections = Connections { drain: self.drain(), ..self.connections };
+        let finishing = self.finishing.clone();
+        #[cfg(not(test))]
+        let direct = true;
+        // `test_eager_policy(true)` also disables planned JSON reads: both shortcuts use the native gate.
+        #[cfg(test)]
+        let direct = !connections.reference && !connections.eager_policy;
+        let router = self.build_router(direct);
+        Started { router, connections, tasks, finishing, grace, alone: false, drains }
     }
 }
 
@@ -956,6 +1249,8 @@ async fn serve_service_with_fallback<L, W, F, Io, E, D, S, R>(
     Connection<S>: NativeService,
     R: FnOnce(&[L], usize),
 {
+    #[cfg(target_os = "linux")]
+    raise_open_files(rustix::process::getrlimit(rustix::process::Resource::Nofile));
     if connections.per_core && cfg!(target_os = "linux") && !listeners.is_empty() {
         // Keep the workers' join set and registration state out of the default serving future.
         Box::pin(serve_per_core_with_fallback(listeners, wrap, service, connections, stop, |_| workers(), prepare, fallback))
@@ -965,42 +1260,37 @@ async fn serve_service_with_fallback<L, W, F, Io, E, D, S, R>(
     }
 }
 
+/// Raises the soft limit on open files to the hard one, given the process's `limits`: the low soft
+/// limit is for programs that call `select`, and Corten does not. An [`App`] and a [`Server`] both
+/// pass the one call above (`docs/design.md#choice-open-files`).
+#[cfg(target_os = "linux")]
+pub(crate) fn raise_open_files(limits: rustix::process::Rlimit) {
+    use rustix::process::{setrlimit, Resource, Rlimit};
+    let Rlimit { current, maximum } = limits;
+    if current == maximum {
+        return;
+    }
+    if let Err(error) = setrlimit(Resource::Nofile, Rlimit { current: maximum, maximum }) {
+        tracing::warn!(%error, soft = current, hard = maximum, "corten: could not raise the soft limit on open files to the hard one; keeping it");
+    }
+}
+
 /// Only standalone connections can hold Tower capacity while waiting to admit a request.
 /// The socket can continue draining after it has dropped its service clone.
 #[derive(Clone)]
 struct Standalone<S>(Option<S>);
 
-type StandaloneAnswer = Result<Response, Infallible>;
-
-fn standalone_answer(answer: StandaloneAnswer) -> StandaloneAnswer {
-    use crate::response::IntoResponse;
-    answer.map(|answer| {
-        if answer.status() != http::StatusCode::SWITCHING_PROTOCOLS {
-            return answer;
-        }
-        // There is no switch to commit on a standalone connection, even after an offer.
-        cache::unshared(
-            (
-                http::StatusCode::INTERNAL_SERVER_ERROR,
-                [(header::CONNECTION, http::HeaderValue::from_static("close")), (header::CACHE_CONTROL, cache::PRIVATE_NO_STORE)],
-            )
-                .into_response(),
-        )
-    })
-}
-
 impl<S: HttpService> tower_service::Service<Request> for Standalone<S> {
     type Response = Response;
     type Error = Infallible;
-    type Future = futures_util::future::Map<S::Future, fn(StandaloneAnswer) -> StandaloneAnswer>;
+    type Future = S::Future;
 
     fn poll_ready(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<Result<(), Infallible>> {
         self.0.as_mut().expect("a draining service is not polled").poll_ready(cx)
     }
 
     fn call(&mut self, req: Request) -> Self::Future {
-        use futures_util::FutureExt;
-        self.0.as_mut().expect("a draining service is not called").call(req).map(standalone_answer as fn(_) -> _)
+        self.0.as_mut().expect("a draining service is not called").call(req)
     }
 }
 
@@ -1019,7 +1309,9 @@ impl<S> HttpService for S where
 }
 
 /// Select the readiness policy for the concrete connection service.
-pub(crate) trait TransportService: HttpService {
+/// A [`Router`] is one without being an [`HttpService`]: its connection asks it in place
+/// ([`Router::answer`]), and as a tower service its error is its own ([`crate::RouterError`]).
+pub(crate) trait TransportService: Clone + Send + 'static {
     const MAY_WAIT: bool;
     type Held: crate::h1::PendingHead;
 
@@ -1045,6 +1337,13 @@ pub(crate) trait TransportService: HttpService {
     fn for_worker(&self) -> Self {
         self.clone()
     }
+
+    /// Its answer to hyper's reference connection, which asks it as a tower service.
+    #[cfg(test)]
+    type Reference: Future<Output = Result<Response, Infallible>> + Send + 'static;
+
+    #[cfg(test)]
+    fn reference(&mut self, req: Request) -> Self::Reference;
 }
 
 impl TransportService for Router {
@@ -1067,6 +1366,14 @@ impl TransportService for Router {
     fn for_worker(&self) -> Self {
         Router::for_worker(self)
     }
+
+    #[cfg(test)]
+    type Reference = crate::router::RouterFuture;
+
+    #[cfg(test)]
+    fn reference(&mut self, req: Request) -> Self::Reference {
+        self.answer(req)
+    }
 }
 
 impl<S: HttpService> TransportService for Standalone<S> {
@@ -1084,6 +1391,14 @@ impl<S: HttpService> TransportService for Standalone<S> {
             watch.busy();
         }
         drop(self.0.take());
+    }
+
+    #[cfg(test)]
+    type Reference = <Self as tower_service::Service<Request>>::Future;
+
+    #[cfg(test)]
+    fn reference(&mut self, req: Request) -> Self::Reference {
+        tower_service::Service::call(self, req)
     }
 }
 
@@ -1124,6 +1439,8 @@ impl App {
             grace: GRACE,
             finishing: Arc::default(),
             connections: Connections::default(),
+            set: 0,
+            drains: false,
             layers: Vec::new(),
             access_log: false,
             layout_reads: Vec::new(),
@@ -1170,6 +1487,8 @@ impl App {
             grace: self.grace,
             finishing: self.finishing,
             connections: self.connections,
+            set: self.set,
+            drains: self.drains,
             layers: self.layers,
             access_log: self.access_log,
             layout_reads: self.layout_reads,
@@ -1249,18 +1568,33 @@ impl<M: Middleware> App<M> {
 
     /// Receives authority-form HTTP/1.1 CONNECT requests after the syntax and same-origin
     /// checks and app middleware. Without a handler a valid tunnel request gets 501.
+    /// The handler is an async function of the [`crate::upgrade::Connect`] the endpoint admitted
+    /// and then readers of the request's parts, as a route's handler has, with the state they
+    /// read (`()` for none): `.connect(relay, peers)` for
+    /// `async fn relay(connect: Connect, State(peers): State<Peers>) -> corten::Result<Switch>`
+    /// ([`crate::upgrade::ConnectFn`]).
+    /// A [`Caller`](crate::Caller) that finds nobody answers as a route's does, with a server's
+    /// `401` or a redirect to sign in. A proxy asks for credentials with `407` and
+    /// `Proxy-Authenticate` (RFC 9110 15.5.8), so its handler reads
+    /// `Option<Caller<T>>` or the headers and answers that itself.
     /// The app's host list does not constrain CONNECT. Authenticate the client and restrict
     /// the target and port before returning success;
-    /// [`crate::upgrade::tunnel`] accepts the tunnel and registers its work. Only a `2xx`
+    /// [`crate::upgrade::Connect::tunnel`] accepts the tunnel and registers its work. Only a `2xx`
     /// carrying that acceptance opens a tunnel; any other becomes a closing `501`.
-    pub fn connect<H, F, R>(mut self, handler: H) -> Self
+    /// A request whose target middleware took off is refused with `400` before the handler runs.
+    ///
+    /// The tunnel is the app's: [`serve`] and a [`Server`] given the app offer it. A [`Server`]
+    /// given the app's router alone ([`App::router`]) does not: its connection refuses a
+    /// `CONNECT` before the app's layers or this handler see it, since the handler may open its
+    /// connection to the target before it asks for the tunnel.
+    pub fn connect<H, T, S>(mut self, handler: H, state: S) -> Self
     where
-        H: Fn(Request) -> F + Send + Sync + 'static,
-        F: Future<Output = R> + Send + 'static,
-        R: crate::http::IntoResponse,
+        H: crate::upgrade::ConnectFn<T, S>,
+        T: 'static,
+        S: Clone + Send + Sync + 'static,
     {
         self.connections.tunnels = true;
-        self.connect = Some(Arc::new(crate::router::TunnelHandler(handler)));
+        self.connect = Some(crate::router::tunnel_handler(handler, state));
         self
     }
 
@@ -1360,8 +1694,8 @@ impl<M: Middleware> App<M> {
     /// the app's `/api`) keeps its own routes and settings, takes those it leaves unset
     /// ([`Api::deadline`], [`Api::errors`]) from the API around it, and meets that API's
     /// middleware before its own. One it gives replaces the outer's; it cannot go back to Problem
-    /// Details once the outer sets [`Api::errors`]. Its [`Api::allow_origin`] sites are its own
-    /// alone: nesting grants the outer API's partners nothing under the inner prefix, so a site both
+    /// Details once the outer sets [`Api::errors`]. Its [`Api::allow_origin`] sites, or every site
+    /// ([`Api::allow_any_origin`]), are its own alone: nesting grants the outer API's partners nothing under the inner prefix, so a site both
     /// serve is named in both. No parameter or catch-all route outside an API (the outer `/api/{*rest}`, a
     /// page's `/{*rest}`) answers a path under its prefix: the API's 404 does, and a route the
     /// outer API writes under the inner prefix does not start. An API that sets no deadline, in
@@ -1505,7 +1839,9 @@ impl<M: Middleware> App<M> {
     /// `corten new` writes one. Without it, Corten sends a plain document.
     ///
     /// In place of a handler's own failure the page keeps what a middleware wrote, a CDN's
-    /// caching headers included, so a middleware that tells a CDN to keep every answer must not
+    /// caching headers included (unless the failure's own caching headers name `private` or
+    /// `no-store`: the page is then `private` with none of a CDN's, whatever it says of caching
+    /// itself), so a middleware that tells a CDN to keep every answer must not
     /// do so for an error page that reads the raw `Cookie` or `Authorization` itself: find who is
     /// asking through a `Caller` (which makes the answer private) or leave failures uncached
     /// (the guide's Error pages).
@@ -1514,7 +1850,7 @@ impl<M: Middleware> App<M> {
         H: ErrorPageFn<T, S>,
         S: Clone + Send + Sync + 'static,
     {
-        self.error_page = Some(error_page_fn(page, state));
+        self.error_page = Some((error_page_fn(page, state), H::READS_ADDRESS));
         self
     }
 
@@ -1532,7 +1868,9 @@ impl<M: Middleware> App<M> {
     /// gives, and the app is the first of them: the whole document, or such a body of a route
     /// that answers JSON, text or a file, made for a `GET` with no cookie or `Authorization` is given to the
     /// next such request in the handler's place until that lifetime ends (`s-maxage` where the
-    /// answer has `.shared(..)`, else `max_age`), with an `Age`. Every stage still runs for it,
+    /// answer has `.shared(..)`, else `max_age`), with an `Age`. Past it, an answer without
+    /// `.shared(..)` is still given within its `stale_while_revalidate`, while the handler makes it
+    /// again in the background, and within its `stale_if_error` where the handler fails. Every stage still runs for it,
     /// the app's middleware too; what it saves is the handler, the render or the writing of the
     /// JSON, the tag's hash and the compression. So a `Public` handler does not run for every
     /// request, and what it reads may be that old when it is seen, as it already may be behind a
@@ -1549,7 +1887,7 @@ impl<M: Middleware> App<M> {
     /// its page is kept. A write to a page's path drops what is
     /// kept there, whatever it is answered, and so does one that redirects to it; a
     /// handler or app task can also name a changed path with [`crate::KeptAnswers::changed`].
-    /// A change made in another instance shows here when the lifetime ends. None is kept
+    /// A change made in another instance shows here once the answer is made again. None is kept
     /// under `corten dev`, where the log says instead, once for each route and verdict, whether a
     /// release build would keep a `Public` route's answer to a `GET` that shows nothing about who
     /// asks while its store has room, and if not the first reason (a bound of 0 among them); an
@@ -1765,7 +2103,15 @@ impl<M: Middleware> App<M> {
     /// sets it; Kubernetes: 30, `terminationGracePeriodSeconds`).
     pub fn shutdown_grace(mut self, grace: Duration) -> Self {
         self.grace = grace;
+        self.set |= Set::GRACE;
         self
+    }
+
+    /// The work shutdown waits for ([`crate::Signal::finish`], a kept answer made again), for a
+    /// test that sees it end.
+    #[cfg(test)]
+    pub(crate) fn finishing(&self) -> Arc<Finishing> {
+        self.finishing.clone()
     }
 
     /// How long a connection may go on once shutdown begins: the longer of the grace and the
@@ -1778,13 +2124,18 @@ impl<M: Middleware> App<M> {
     /// deadline is not the app's keeps each request's ([`Bound`]); in any other every route's is
     /// the app's.
     fn drain(&self) -> Drain {
+        self.drain_with(self.grace)
+    }
+
+    /// [`App::drain`] under another grace: a [`Server`]'s, for the app's router served bare.
+    fn drain_with(&self, grace: Duration) -> Drain {
         let set = || {
             let areas = self.areas.iter().filter_map(|area| area.deadline);
             areas.chain(self.apis.iter().filter_map(|(mount, _)| mount.deadline))
         };
         Drain {
-            grace: self.grace,
-            most: self.deadline.into_iter().chain(set().flatten()).fold(self.grace, Duration::max),
+            grace,
+            most: self.deadline.into_iter().chain(set().flatten()).fold(grace, Duration::max),
             each: set().any(|deadline| deadline != self.deadline),
         }
     }
@@ -1808,6 +2159,7 @@ impl<M: Middleware> App<M> {
     /// with neither this nor [`App::send_timeout`] set there is no clock, and none frees them.
     pub fn header_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.connections.header_timeout = timeout.into();
+        self.set |= Set::HEADER_TIMEOUT;
         self
     }
 
@@ -1835,9 +2187,10 @@ impl<M: Middleware> App<M> {
     /// that closed its sending side, or one that closed its socket where no reset to the
     /// interim `100` Corten sends on plain TCP on Linux showed it gone, as
     /// [`crate::Abort::Disconnected`] describes) or after the server reaches its discard limit on an
-    /// abandoned upload. A started live feed subscription is cut on EOF once its producer
-    /// waits and its output has flushed. Unread bytes can hide EOF, but do not otherwise
-    /// start the timer. When
+    /// abandoned upload. A started live feed subscription, a [`crate::live_watch`] stream, and
+    /// one marked with [`Body::ends_with_client`](crate::http::Body::ends_with_client), is cut
+    /// on EOF once its producer waits and its output has flushed. Unread bytes can hide EOF, but
+    /// do not otherwise start the timer. When
     /// the bound ends a wait whose answer has not started, the client is sent a bodiless
     /// `503 Service Unavailable` and the connection closes; an answer already started is cut.
     /// `None` does not remove that bound: it stays at 60 seconds, because a proxy that signals
@@ -1851,6 +2204,7 @@ impl<M: Middleware> App<M> {
     /// buffers (see [`App::header_timeout`]).
     pub fn send_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.connections.send_timeout = timeout.into();
+        self.set |= Set::SEND_TIMEOUT;
         self
     }
 
@@ -1876,6 +2230,7 @@ impl<M: Middleware> App<M> {
     pub fn max_request_head(mut self, bytes: usize) -> Self {
         assert!(bytes > 0, "corten: max_request_head is at least 1 byte");
         self.connections.head = bytes;
+        self.set |= Set::HEAD;
         self
     }
 
@@ -1889,13 +2244,16 @@ impl<M: Middleware> App<M> {
     pub fn max_connections(mut self, max: usize) -> Self {
         assert!(max > 0, "corten: max_connections is at least 1");
         self.connections.max = Some(max);
+        self.set |= Set::MAX;
         self
     }
 
     /// On Linux, serves a connection on the single-threaded Tokio runtime that accepted it.
     /// There is one worker per available CPU (not pinned), shared by serves in the process.
-    /// Intended for many concurrent requests waiting on timers or asynchronous I/O. Without
-    /// this setting, and off Linux, connections run on the runtime that called [`serve`].
+    /// For servers with 16 or more CPUs whose handlers never block a thread, or with one CPU; the
+    /// [guide](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#one-event-loop-per-core)
+    /// says what it gains and costs. Without this setting, and off Linux, connections run on the
+    /// runtime that called [`serve`].
     ///
     /// This applies to [`serve_on`] and [`serve_wrapped`] too, including a single HTTPS listener.
     /// With fewer than 32 workers they accept from the same sockets; with 32 or more, on Linux,
@@ -1917,6 +2275,7 @@ impl<M: Middleware> App<M> {
     /// production traffic before dividing a pool among workers, opening each on its worker.
     pub fn per_core(mut self) -> Self {
         self.connections.per_core = true;
+        self.set |= Set::PER_CORE;
         self
     }
 
@@ -1970,6 +2329,7 @@ impl<M: Middleware> App<M> {
     pub fn per_core_sockets(mut self, each: bool) -> Self {
         self.connections.per_core = true;
         self.connections.sockets = Some(each);
+        self.set |= Set::PER_CORE | Set::SOCKETS;
         self
     }
 
@@ -1992,6 +2352,14 @@ impl<M: Middleware> App<M> {
         self
     }
 
+    /// Served as [`serve_on`] serves it, to a stop that is the process's drain, where a test
+    /// gives `run` a stop of its own.
+    #[cfg(test)]
+    pub(crate) fn test_drains(mut self, drains: bool) -> Self {
+        self.drains = drains;
+        self
+    }
+
     /// On Corten's own HTTP/1 connection, finish writing and successfully flush each final
     /// answer to the transport before beginning the next pipelined request. Off by default,
     /// so small answers can share one write. This does not change the read-ahead limits.
@@ -2006,6 +2374,7 @@ impl<M: Middleware> App<M> {
     /// that a retried request runs only once.
     pub fn strict_pipelining(mut self, enabled: bool) -> Self {
         self.connections.strict_pipelining = enabled;
+        self.set |= Set::STRICT_PIPELINING;
         self
     }
 
@@ -2090,6 +2459,41 @@ impl<M: Middleware> App<M> {
     /// and supplies `Content-Length` from the body's exact size when the answer allows a length
     /// and the loop frames it by none other. The router can supply it for `HEAD`, whose body it
     /// drops.
+    ///
+    /// Tasks belong to whoever serves the `App`: [`serve`] and a [`Server`] given the app run
+    /// them, and nothing given its router does. A [`Server`] given the router serves it on the
+    /// connection `serve` uses, tells the work the handlers of its own requests finish
+    /// ([`crate::Signal::finish`]) of its stop and waits for it, ends its live streams there,
+    /// and lets a request in progress have its deadline; it offers no tunnel
+    /// ([`App::connect`]), and when the app had tasks it says once, as it starts, that they do
+    /// not run there: in the log where the program set a `tracing` subscriber, on standard
+    /// error where it set none. The router is `Clone`; each server it is given to keeps to
+    /// its own requests, and it may be served again after a stop.
+    ///
+    /// That is the way to a second listener of another kind. A server takes listeners of one
+    /// type, so an app on a public port and on a Unix socket has two servers; given the app
+    /// twice they would run its tasks twice, so one is given the app and the other its router:
+    ///
+    /// ```no_run
+    /// # #[cfg(unix)]
+    /// # async fn example() -> std::io::Result<()> {
+    /// use corten::{App, Routes, Server, Signal};
+    ///
+    /// fn app() -> App {
+    ///     App::new(Routes::new()).task("sweep", |stop: Signal| async move {
+    ///         stop.aborted().await;
+    ///     })
+    /// }
+    ///
+    /// let public = app();
+    /// let public = public.server().serve_on(corten::listeners(3000).await?, public, corten::shutdown_signal());
+    /// // The same routes for the proxy beside it; the tasks run once, with the public server.
+    /// let socket = tokio::net::UnixListener::bind("/run/app.sock")?;
+    /// let local = Server::default().serve_on(vec![socket], app().router(), corten::shutdown_signal());
+    /// tokio::try_join!(public, local)?;
+    /// # Ok(())
+    /// # }
+    /// ```
     pub fn router(self) -> Router {
         self.build_router(false)
     }
@@ -2104,6 +2508,8 @@ impl<M: Middleware> App<M> {
         }
         let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;
+        // What a server given the router alone keeps of the app (`Server`, `Serve`).
+        let kept = Arc::new(crate::router::Kept { drain: self.drain_with(Duration::ZERO), tasks: !self.tasks.is_empty() });
         // An API inside another takes what it leaves unset from the nearest one around it, which
         // took its own first (outermost first); then the innermost comes first, so the first
         // whose prefix holds a path is the request's.
@@ -2183,7 +2589,8 @@ impl<M: Middleware> App<M> {
         // guarantee 9): the stages it goes without are its path's, so no other module routes its
         // path with stages it would not see, and the scope whose stages it keeps is the one it is
         // declared in, and the only one it can answer in.
-        for (written, declared_in, says) in self.unstaged.named_routes() {
+        for route in self.unstaged.named_routes() {
+            let (written, declared_in, says) = (route.written, route.declared_in, route.says());
             let shape = routed(written);
             if all_routed.iter().filter(|p| **p == shape).count() > 1 {
                 panic!("corten: the route {written:?} {says} and its path is routed again in another module, whose methods there would go without those stages unseen; give the route a path of its own");
@@ -2193,6 +2600,9 @@ impl<M: Middleware> App<M> {
                 let declared = declared_in.map_or("the app's routes".to_string(), |prefix| format!("the module of {prefix:?}"));
                 let holder = holder.map_or("the app's routes".to_string(), |prefix| format!("the module of {prefix:?}"));
                 panic!("corten: the route {written:?} {says} and is declared in {declared}, but its path is under {holder}, whose stages it would go without unseen; declare it there");
+            }
+            if route.relays() {
+                continue;
             }
             if let Some(reached) = prefixes.iter().find(|prefix| crate::api::reaches(written, prefix)) {
                 panic!("corten: the route {written:?} {says} and can answer under {reached:?}, whose stages it would go without; give it a segment of its own text before the parameter");
@@ -2248,7 +2658,7 @@ impl<M: Middleware> App<M> {
                 get(move || {
                     let first = Event::new().retry(Duration::from_millis(250)).data(&boot);
                     let events = stream::once(async move { first }).chain(stream::pending());
-                    async move { crate::sse::response(events) }
+                    async move { crate::sse::response(events).map(crate::body::Body::ends_with_client) }
                 }),
             );
             // The runtime's checks that only a developer needs (js/dev.js), as the source: no
@@ -2317,9 +2727,16 @@ impl<M: Middleware> App<M> {
             }
         }
         // Nor does a route that says `without(..)` reach them, whose stages it would take away.
-        for (path, _, says) in self.unstaged.named_routes() {
+        // A relay leaves them what its parameter or catch-all matches of them.
+        for route in self.unstaged.named_routes() {
+            let (path, says) = (route.written, route.says());
+            let yields = route.relays() && path.contains('{');
             let reached = (own.prefixes.iter().map(|prefix| prefix.trim_end_matches('/')))
-                .find(|prefix| crate::api::under(prefix, path) || crate::api::reaches(path, prefix))
+                .find(|prefix| crate::api::under(prefix, path) || !yields && crate::api::reaches(path, prefix));
+            if yields && reached.is_none() {
+                continue;
+            }
+            let reached = reached
                 .or_else(|| own.exact.iter().copied().find(|exact| crate::route::routes_path(path, exact)))
                 .or_else(|| {
                     (own.companions.iter().map(String::as_str)).find(|companion| crate::route::routes_path(path, companion))
@@ -2363,9 +2780,10 @@ impl<M: Middleware> App<M> {
             no_error_page();
         }
         let error_page_language = self.error_page.is_some() || self.locales.is_some() || !self.layout_reads.is_empty();
-        let error_page = self.error_page.unwrap_or_else(|| error_page_fn(default_error_page, ()));
+        let (error_page, reads_address) = self.error_page.unwrap_or_else(|| (error_page_fn(default_error_page, ()), false));
         let mut shared = Shared::new(error_page, assets, head);
         shared.error_page_language = error_page_language;
+        shared.error_page_address = reads_address || !self.layout_reads.is_empty();
         shared.finishing = self.finishing.clone();
         shared.offline = offline;
         shared.locales = self.locales;
@@ -2379,7 +2797,7 @@ impl<M: Middleware> App<M> {
         // The same path routed in two places (the app's routes and an area's) is one route to the router,
         // with the methods of both.
         let mut pages: Vec<(&'static str, bool)> = Vec::new();
-        let written: Vec<&str> = self
+        let written: Vec<&'static str> = self
             .pages
             .iter()
             .chain(self.areas.iter().flat_map(|area| &area.pages))
@@ -2387,6 +2805,7 @@ impl<M: Middleware> App<M> {
             .chain(self.api_paths.iter().copied())
             .collect();
         crate::route::assert_no_clash(&written);
+        shared.text_after = written.iter().copied().filter(|route| crate::route::has_text_after(route)).collect();
         for &(pattern, get) in self.pages.iter().chain(self.areas.iter().flat_map(|area| &area.pages)) {
             match pages.iter_mut().find(|(p, _)| *p == pattern) {
                 Some((_, has)) => *has |= get,
@@ -2453,8 +2872,7 @@ impl<M: Middleware> App<M> {
             unstaged
         });
         // What each area's and API's requests meet, resolved once and given to each route's entry.
-        let scopes = Arc::new(Scopes::new((self.deadline, self.body_limit), own, &self.areas, mounts, &policy));
-        shared.scopes = Some(scopes.clone());
+        let mut scopes = Scopes::new((self.deadline, self.body_limit), own, &self.areas, mounts, &policy);
         owned.extend(self.areas.into_iter().map(|area| area.routes));
         // One table: a path routed in two of them (the app's routes and an area's) is one route
         // with the methods of both. The unstaged routes are beside the others, each in its lane
@@ -2468,12 +2886,19 @@ impl<M: Middleware> App<M> {
         if let Some(unstaged) = unstaged {
             table = table.merge(unstaged);
         }
+        scopes.as_read = table.as_read(scopes.prefixes());
+        let scopes = Arc::new(scopes);
+        shared.scopes = Some(scopes.clone());
         // An app with no route eligible to keep a page has none for a write to drop, so its writes
         // are not counted. Under `corten dev` every load is the handler's, so a change shows on the
         // next one: the store stands so the code that decides what it keeps runs as it does in a
         // release build, but nothing is kept in it, and each `Public` route says in the log what
         // a release build does with its answer (`crate::router::Telling`).
         shared.kept = if !table.keeps() { None } else { crate::kept::Answers::new(self.kept) };
+        let saying = |word| table.named().filter(move |(_, words)| words.has(word)).map(|(path, _)| path.to_owned()).collect();
+        shared.untimed = saying(crate::stage::Words::DEADLINE);
+        shared.own_origin = saying(crate::stage::Words::ALLOWED_ORIGINS);
+        let relays = if self.access_log { table.relays() } else { Box::default() };
         let invalidation =
             self.invalidation.filter(|_| !dev).zip(shared.kept.as_ref()).map(|(handle, answers)| (handle, answers.clone()));
         if dev {
@@ -2487,15 +2912,23 @@ impl<M: Middleware> App<M> {
         let plain = scopes.prefixed.iter().all(|(_, scope)| scope.middleware.is_empty());
         let shared = Arc::new(shared);
         let access = self.access_log.then(|| scopes.clone());
-        let mut router = if plain {
+        let router = if plain {
             staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) }, base, policies)
         } else {
             staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) }, base, policies)
         };
+        let mut router = router.keep(kept);
         // A lane makes no API's check; a route whose scope its path finds may be another API's.
         let names = access.map(|scopes| {
-            let foreign = |pattern: &str| !lanes.contains(&pattern) && scopes.of_route(pattern).is_none();
-            router.access_names(scopes.clone(), foreign)
+            router.access_names(scopes.clone(), |pattern| {
+                if let Some((_, written)) = relays.iter().find(|(relay, _)| **relay == *pattern) {
+                    crate::router::Leaves::ToOthers(*written)
+                } else if !lanes.contains(&pattern) && scopes.of_route(pattern).is_none() {
+                    crate::router::Leaves::ToApis
+                } else {
+                    crate::router::Leaves::None
+                }
+            })
         });
         // With app layers, the route is named inside them and carried out to the log.
         let (inside, outside) = if self.layers.is_empty() { (None, names) } else { (names, None) };
@@ -2524,6 +2957,9 @@ impl<M: Middleware> From<App<M>> for Router {
 /// loopback addresses, `127.0.0.1` and `[::1]`, so `http://localhost:PORT` answers at once
 /// however the system resolves `localhost`; `PORT` defaults to 3000. With feature `log`, prints
 /// logs to stdout (`RUST_LOG` style filtering is the app's choice: set its own subscriber first).
+/// On Linux, raises the process's soft limit on open files to its hard limit, as every way to serve
+/// an `App` or a [`Server`] does; a child process inherits it
+/// ([the guide](https://github.com/corten-run/corten/blob/main/docs/guide/deploy.md#open-files)).
 ///
 /// Shutdown, on the first Ctrl-C or `SIGTERM`: the app's [tasks](App::task) are told to stop,
 /// live streams end, the listeners close, requests in progress finish (a connection still
@@ -2535,6 +2971,7 @@ impl<M: Middleware> From<App<M>> for Router {
 /// the app's own (a Unix socket, a socket a supervisor hands over) with the same shutdown, see
 /// [`serve_on`]; for HTTPS, [`serve_wrapped`].
 pub async fn serve<M: Middleware>(app: App<M>) -> std::io::Result<()> {
+    let app = App { drains: true, ..app };
     let listeners = listeners(3000).await?;
     let shown = match std::env::var("HOST").ok().as_deref() {
         None | Some("0.0.0.0" | "::") => "localhost".to_string(),
@@ -2623,7 +3060,7 @@ where
     if listeners.is_empty() {
         return Err(std::io::Error::other("corten::serve_on: no listeners to serve on"));
     }
-    run(listeners, plain, app, crate::shutdown_signal()).await
+    run(listeners, plain, App { drains: true, ..app }, crate::shutdown_signal()).await
 }
 
 /// [`serve_on`] with a step of the app's own on each connection before HTTP, such as a TLS
@@ -2657,7 +3094,7 @@ where
     if listeners.is_empty() {
         return Err(std::io::Error::other("corten::serve_wrapped: no listeners to serve on"));
     }
-    run_wrapped(listeners, wrap, app, crate::shutdown_signal()).await
+    run_wrapped(listeners, wrap, App { drains: true, ..app }, crate::shutdown_signal()).await
 }
 
 /// [`serve_wrapped`]'s serving, until `stop`: the app's step adapted to a connection's step.
@@ -2709,7 +3146,7 @@ where
     if listeners.is_empty() {
         return Err(std::io::Error::other("corten::serve_wrapped_with: no listeners to serve on"));
     }
-    run_wrapped_with(listeners, wrap, app, crate::shutdown_signal()).await
+    run_wrapped_with(listeners, wrap, App { drains: true, ..app }, crate::shutdown_signal()).await
 }
 
 /// [`serve_wrapped_with`]'s serving, until `stop`: the app's step adapted to a connection's step.
@@ -2787,7 +3224,7 @@ where
 async fn run_with_fallback<L, W, F, Io, E, D, M, R>(
     listeners: Vec<L>,
     wrap: W,
-    mut app: App<M>,
+    app: App<M>,
     stop: impl Future<Output = ()>,
     prepare: PrepareWorkers<L>,
     fallback: R,
@@ -2802,29 +3239,56 @@ where
     M: Middleware,
     R: FnOnce(&[L], usize),
 {
-    let (tasks, grace) = (std::mem::take(&mut app.tasks), app.grace);
-    let connections = Connections { drain: app.drain(), ..app.connections };
-    let finishing = app.finishing.clone();
-    // Built first: a startup panic (a misplaced area) starts no task.
-    #[cfg(not(test))]
-    let direct = true;
-    // `test_eager_policy(true)` also disables planned JSON reads: both shortcuts use the native gate.
-    #[cfg(test)]
-    let direct = !connections.reference && !connections.eager_policy;
-    let router = app.build_router(direct);
+    serve_started(listeners, wrap, app.start(), stop, prepare, fallback).await
+}
+
+/// Serves what was started: its tasks run until `stop` resolves; then they and the work handlers
+/// finish are told to stop, each listener finishes its requests, and it waits for the tasks, then
+/// the work, up to the grace from when `stop` resolved. An error, with nothing started, where
+/// there is no number to give the server ([`Serving::begin`]).
+async fn serve_started<L, W, F, Io, E, D, R>(
+    listeners: Vec<L>,
+    wrap: W,
+    started: Started,
+    stop: impl Future<Output = ()>,
+    prepare: PrepareWorkers<L>,
+    fallback: R,
+) -> std::io::Result<()>
+where
+    L: Listener,
+    L::Addr: std::fmt::Debug + 'static,
+    W: Fn(L::Io) -> F + Send + Sync + 'static,
+    F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+    Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+    D: ConnectionData,
+    R: FnOnce(&[L], usize),
+{
+    let Started { router, connections, tasks, finishing, grace, alone, drains } = started;
+    // Its connections carry its number from here until it returns, so what asks for the
+    // server of a request finds this one's work and stop. A server whose stop is the
+    // process's drain has none to give ([`Started::drains`]).
+    let serving = if drains { Serving::unnumbered() } else { Serving::begin(&finishing, alone)? };
+    let connections = Connections { server: serving.number(), ..connections };
     let running = Running::start(tasks, finishing.signal().clone());
     let stopped = std::sync::OnceLock::new();
     let stop = async {
         stop.await;
         let _ = stopped.set(tokio::time::Instant::now());
         running.stop();
+        finishing.tell_threads();
     };
     // App's router already validates the target alongside its policy, and is always ready.
     serve_service_with_fallback(listeners, wrap, router, connections, stop, prepare, fallback).await;
-    let began = *stopped.get().expect("serving ends only after shutdown begins");
-    running.finish(began + grace, grace).await;
-    finishing.wait(began + grace, grace).await;
+    let until = after(*stopped.get().expect("serving ends only after shutdown begins"), grace);
+    running.finish(until, grace).await;
+    finishing.wait(until, grace).await;
+    drop(serving);
     Ok(())
+}
+
+/// `wait` after `began`. One too long to add is no bound: tokio's own far future, 30 years.
+fn after(began: tokio::time::Instant, wait: Duration) -> tokio::time::Instant {
+    began.checked_add(wait).unwrap_or_else(|| began + Duration::from_secs(86400 * 365 * 30))
 }
 
 /// The listeners for `host`:`port`; without a host, the IPv4 and IPv6 loopback addresses on one
@@ -2890,6 +3354,7 @@ pub(crate) fn backlog(workers: usize) -> u32 {
 
 /// Requested depth for workers that share one listening queue, including on Linux from
 /// [`OWN_SOCKETS_FROM`] where [`backlog`] describes a socket of a worker's own instead.
+#[cfg(target_os = "linux")]
 pub(crate) fn shared_backlog(workers: usize) -> u32 {
     BACKLOG.saturating_mul(u32::try_from(workers.max(1)).unwrap_or(u32::MAX))
 }
@@ -3022,7 +3487,7 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
 {
     use futures_util::future::join_all;
     // When shutdown begins: when it began, and how long connections may go on from then.
-    let (stopped, watch) = tokio::sync::watch::channel(None);
+    let (stopped, watch) = Stop::channel(held.http.server);
     let wrap = Arc::new(wrap);
     let servers = listeners.into_iter().map(|listener| {
         serve_listener::<false, _, _, _, _, _, _, _>(
@@ -3037,7 +3502,7 @@ async fn serve_on_caller<L, W, F, Io, E, D, S>(
     });
     let stopping = async {
         stop.await;
-        let _ = stopped.send(Some(Closing { began: tokio::time::Instant::now(), drain }));
+        Stop::begin(&stopped, Closing { began: tokio::time::Instant::now(), drain });
     };
     let counts = beside(stopping, join_all(servers)).await;
     report_drain(drain, counts.into_iter().sum());
@@ -3067,6 +3532,7 @@ impl Connections {
                 clock: has_clock(),
                 ahead: if self.strict_pipelining { 1 } else { crate::h1::AHEAD },
                 closes: false,
+                server: self.server,
             },
             #[cfg(test)]
             reference: self.reference,
@@ -3164,7 +3630,7 @@ async fn serve_workers<L, W, F, Io, E, D, S>(
     S: TransportService,
     Connection<S>: NativeService,
 {
-    let (stopped, watch) = tokio::sync::watch::channel(None);
+    let (stopped, watch) = Stop::channel(held.http.server);
     let wrap = Arc::new(wrap);
     let WorkerPlan { listeners: ready, owned, siblings, watch, own } = prepare(listeners, workers, watch, queues);
     let mut loops = tokio::task::JoinSet::new();
@@ -3370,7 +3836,7 @@ impl Drop for WorkerPool {
 }
 
 type Accepts<I, A> = stream::SelectAll<stream::BoxStream<'static, (I, A)>>;
-type ClosingWatch = tokio::sync::watch::Receiver<Option<Closing>>;
+pub(crate) type ClosingWatch = tokio::sync::watch::Receiver<Stop>;
 /// The last argument: each worker may accept from a queue of its own ([`worker_tcp`]).
 type PrepareWorkers<L> =
     fn(Vec<L>, &[tokio::runtime::Handle], ClosingWatch, bool) -> WorkerPlan<<L as Listener>::Io, <L as Listener>::Addr>;
@@ -3426,6 +3892,8 @@ where
             own,
         };
     }
+    #[cfg(not(target_os = "linux"))]
+    let _ = queues;
     WorkerPlan { listeners: shared_accepts(listeners, workers.len()), owned: Vec::new(), siblings: Vec::new(), watch, own: false }
 }
 
@@ -3549,7 +4017,7 @@ impl<S: std::borrow::Borrow<tokio::net::TcpListener> + Send + Sync + 'static> Li
     type Addr = std::net::SocketAddr;
 
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
-        crate::listener::accept_tcp(self.socket.borrow(), || self.stop.has_changed().is_err() || self.stop.borrow().is_some())
+        crate::listener::accept_tcp(self.socket.borrow(), || self.stop.has_changed().is_err() || self.stop.borrow().is_begun())
             .await
     }
 
@@ -3672,7 +4140,7 @@ pub(crate) fn sibling(socket: &tokio::net::TcpListener) -> std::io::Result<std::
 }
 
 struct WorkerShutdown {
-    stopped: Option<tokio::sync::watch::Sender<Option<Closing>>>,
+    stopped: Option<tokio::sync::watch::Sender<Stop>>,
     owned: Vec<Arc<tokio::net::TcpListener>>,
     siblings: Vec<std::net::TcpListener>,
     /// Each worker has a queue of its own ([`WorkerPlan::own`]): the first's is an owned socket.
@@ -3688,7 +4156,7 @@ impl WorkerShutdown {
     /// `serve`'s, whose queue is reset as before.
     fn begin(&mut self, closing: Closing) -> Vec<Vec<(std::net::TcpStream, std::net::SocketAddr)>> {
         if let Some(stopped) = &self.stopped {
-            let _ = stopped.send(Some(closing));
+            Stop::begin(stopped, closing);
         }
         let (owned, siblings) = (std::mem::take(&mut self.owned), std::mem::take(&mut self.siblings));
         let mut emptied = Vec::with_capacity(siblings.len() + owned.len());
@@ -3764,7 +4232,7 @@ where
         })
         .collect();
     let (taken, all_taken) = tokio::sync::oneshot::channel();
-    let (stopped, stop) = tokio::sync::watch::channel(None);
+    let (stopped, stop) = Stop::channel(held.http.server);
     let listener = Emptied { connections, taken: Some(taken) };
     let held = Held { http: OwnHttp1 { closes: true, ..held.http }, ..held };
     // The same step and connection as any listener's, so the connection's code is not made
@@ -3772,15 +4240,15 @@ where
     // idle one does; told after its answer, it would have answered without `Connection: close`.
     // So the connections are told at the grace (`told`), and the accepts stop once every
     // connection is taken (`stopped`; a stop ends the accepts).
-    let (told, tell) = tokio::sync::watch::channel(None);
+    let (told, tell) = Stop::channel(held.http.server);
     let tell = move |_: &ClosingWatch| tell.clone();
     let serving = serve_listener::<true, _, _, _, _, _, _, _>(listener, wrap, service, held, stop, ACCEPTS_PER_TURN, tell);
     let close = async {
         let _ = all_taken.await;
-        let _ = stopped.send(Some(closing));
+        Stop::begin(&stopped, closing);
         if let Some(by) = closing.began.checked_add(closing.drain.grace) {
             tokio::time::sleep_until(by).await;
-            let _ = told.send(Some(closing));
+            Stop::begin(&told, closing);
         }
         std::future::pending::<()>().await
     };
@@ -3904,6 +4372,10 @@ pub(crate) struct OwnHttp1 {
     /// so one whose client has not sent its request yet waits for it rather than closing as an
     /// idle one does.
     pub closes: bool,
+    /// The server's number, which a connection lends beside its peer ([`Accepted`]). Here, in
+    /// what was padding after the flags, and not beside the peer in the connection's task,
+    /// where its two bytes took eight (an optimized task read 1,032 bytes for 1,024).
+    pub server: Serves,
 }
 
 /// When shutdown began, and how long connections may go on from then.
@@ -3911,6 +4383,29 @@ pub(crate) struct OwnHttp1 {
 pub(crate) struct Closing {
     pub(crate) began: tokio::time::Instant,
     pub(crate) drain: Drain,
+}
+
+/// What a server's connections and accept loops hear its stop on: nothing until shutdown
+/// begins, then its [`Closing`]. The channel also holds the server's number
+/// ([`crate::task::Holds`]): every connection has a receiver for as long as it can be polled,
+/// so while one is left that could lend the number, no other server is given it.
+pub(crate) struct Stop {
+    closing: Option<Closing>,
+    _number: Option<crate::task::Holds>,
+}
+
+impl Stop {
+    pub(crate) fn channel(server: Serves) -> (tokio::sync::watch::Sender<Stop>, ClosingWatch) {
+        tokio::sync::watch::channel(Stop { closing: None, _number: crate::task::hold(server) })
+    }
+
+    pub(crate) fn begin(stop: &tokio::sync::watch::Sender<Stop>, closing: Closing) {
+        stop.send_modify(|stop| stop.closing = Some(closing));
+    }
+
+    pub(crate) fn is_begun(&self) -> bool {
+        self.closing.is_some()
+    }
 }
 
 /// Tests can wait for a particular connection task to enter its graceful drain.
@@ -3936,8 +4431,7 @@ impl Closing {
             }
         }
         let drain = bound.map_or(self.drain.most, |bound| bound.drain(self.drain, settled));
-        // A deadline too long to add is none: tokio's own far future, 30 years.
-        self.began.checked_add(drain).unwrap_or_else(|| self.began + Duration::from_secs(86400 * 365 * 30))
+        after(self.began, drain)
     }
 }
 
@@ -4071,7 +4565,7 @@ async fn serve_listener<const PER_CORE: bool, L, W, F, Io, E, D, S>(
     wrap: Arc<W>,
     service: S,
     held: Held,
-    stop: tokio::sync::watch::Receiver<Option<Closing>>,
+    stop: ClosingWatch,
     turn: usize,
     tell: impl Fn(&ClosingWatch) -> ClosingWatch,
 ) -> usize
@@ -4096,15 +4590,20 @@ where
     // wait for each connection, as the loop made, registered with the channel and left it again
     // each time, and a poll of it at each accept wake took the channel's lock. It ends when
     // shutdown begins or the server is gone, and is not polled after it has ended: the loop stops
-    // there.
+    // there. The channel stores the stop, then wakes its waits one after another, every open
+    // connection's among them, so each poll first reads whether one is stored, without the lock: a
+    // worker woken before its turn by a freed permit or a new connection accepts nothing more.
     let mut hearing = Hearing(None);
     let mut shutdown = stop.clone();
     let mut stopping = std::pin::pin!(async move {
-        let _ = shutdown.wait_for(Option::is_some).await;
+        let _ = shutdown.wait_for(Stop::is_begun).await;
     });
     macro_rules! stopped {
         () => {
-            std::future::poll_fn(|cx| hearing.poll(cx, stopping.as_mut()))
+            std::future::poll_fn(|cx| match stop.has_changed() {
+                Ok(false) => hearing.poll(cx, stopping.as_mut()),
+                _ => std::task::Poll::Ready(()),
+            })
         };
     }
     // Only a worker needs a future around both selects to observe every wait. Expand
@@ -4171,8 +4670,9 @@ where
         let (alive, stop, step) = (alive.clone(), tell(&stop), step.clone());
         #[cfg(test)]
         if held.reference {
+            let peer = Accepted { peer, server: held.http.server };
             let connection = Connection { service: service.clone(), peer, watch: watch.clone(), bound: bound.clone() };
-            oracle::spawn(step.wrap.clone(), io, connection, held.http.head, held.tunnels, watch, bound, permit, alive, stop);
+            oracle::spawn(step.wrap.clone(), io, connection, held.http, held.tunnels, watch, bound, permit, alive, stop);
             continue;
         }
         let task = OwnConnection { http: held.http, watch, permit, ends: Ends { stop, bound, alive }, tunnels: held.tunnels };
@@ -4264,7 +4764,7 @@ struct OwnConnection {
 /// cut at the drain's end is counted (`alive`). One value in the connection's task, which lends
 /// it to [`until_done`] as one pointer: lent one by one, they took a pointer each in the task.
 struct Ends {
-    stop: tokio::sync::watch::Receiver<Option<Closing>>,
+    stop: ClosingWatch,
     bound: Option<Arc<Bound>>,
     alive: tokio::sync::mpsc::Sender<()>,
 }
@@ -4322,11 +4822,12 @@ impl OwnConnection {
         // the task's body took eight bytes of its own.
         let ending = std::sync::atomic::AtomicBool::new(false);
         async move {
+            use crate::signal::ServerStop;
             use std::task::Poll;
             // The step, until it is done, the clock expires the connection or shutdown begins.
             let (io, data) = {
                 let mut step = std::pin::pin!(step());
-                let mut stopping = std::pin::pin!(ends.stop.wait_for(Option::is_some));
+                let mut stopping = std::pin::pin!(ends.stop.wait_for(Stop::is_begun));
                 let stepped = std::future::poll_fn(|cx| {
                     if let Poll::Ready(done) = crate::watch::bounded(watch.as_deref(), step.as_mut(), cx) {
                         return Poll::Ready(done.flatten());
@@ -4338,6 +4839,7 @@ impl OwnConnection {
                     None => return,
                 }
             };
+            let peer = Accepted { peer, server: http.server };
             let connection = Connection { service, peer, watch: watch.clone(), bound: ends.bound.clone() };
             let send_timeout = watch.as_deref().and_then(crate::watch::Watch::send_timeout);
             let io = crate::watch::Watched { io, watch, _open: permit };
@@ -4351,7 +4853,14 @@ impl OwnConnection {
             ));
             // Awaited once, as the step is, so the two share the task's room (`until_done`).
             if let Some((io, read, offer)) = until_done(conn, &mut ends, &ending).await {
-                offer.start(io, read);
+                // The work is given this server's stop, which the task heard of on `ends.stop`.
+                // A connection taken at shutdown hears of it only at the grace; its work at once.
+                // The connection says whether it had heard the stop (`Offered::stopping`); where
+                // it had not, the task's receiver has not seen it, which is what the signal
+                // reads. The receiver is moved, not emptied through an `Option`, and the task
+                // keeps no flag for this: `docs/router-layers.md`, step 1's record, has why.
+                let stop = if offer.stopping { ServerStop::Begun } else { ServerStop::Watched(ends.stop) };
+                offer.start(io, read, stop);
             }
         }
     }
@@ -4379,7 +4888,7 @@ where
 {
     async move {
         let closing = {
-            let stopping = std::pin::pin!(ends.stop.wait_for(Option::is_some));
+            let stopping = std::pin::pin!(ends.stop.wait_for(Stop::is_begun));
             match until_stopped(conn.as_mut(), stopping).await {
                 Ok(handed) => return handed,
                 Err(closing) => closing,
@@ -4409,7 +4918,7 @@ where
 
 /// `conn` polled until it ends (`Ok`) or shutdown begins (`Err`, with the closing, or `None` when
 /// the server is gone without a shutdown), which `stopping` waits for (a receiver's
-/// `wait_for(Option::is_some)`, pinned by the caller). The wait has a waker of its own ([`Heard`])
+/// `wait_for(Stop::is_begun)`, pinned by the caller). The wait has a waker of its own ([`Heard`])
 /// and is polled only when that waker has fired, and at first, so a wake of the task for the
 /// connection asks only whether it has. The task's waker is taken once, at the first poll: the
 /// caller is the task's own future, polled with the same waker for as long as it runs.
@@ -4424,7 +4933,7 @@ fn until_stopped<'a, C, W, R>(
 where
     C: Future,
     W: Future<Output = Result<R, tokio::sync::watch::error::RecvError>>,
-    R: std::ops::Deref<Target = Option<Closing>>,
+    R: std::ops::Deref<Target = Stop>,
 {
     use std::task::Poll;
     let mut heard = None;
@@ -4437,17 +4946,18 @@ where
             return Poll::Ready(Ok(done));
         }
         // A channel whose sender is gone is an error here, and ends the wait.
-        heard.poll(stopping.as_mut()).map(|closing| Err(closing.ok().and_then(|closing| *closing)))
+        heard.poll(stopping.as_mut()).map(|stop| Err(stop.ok().and_then(|stop| stop.closing)))
     })
 }
 
-/// The service with its connection's peer at hand for [`ClientIp`](crate::ClientIp). Not a
+/// The service with its connection's peer at hand for [`ClientIp`](crate::ClientIp), and its
+/// server's number beside it ([`Accepted`]). Not a
 /// request extension: `http`'s extensions box each value, and one more cost every request 497
 /// instructions whether anything read it or not; this costs 44 (callgrind, keep-alive over TCP).
 #[derive(Clone)]
 pub(crate) struct Connection<S> {
     service: S,
-    peer: Peer,
+    peer: Accepted,
     /// For [`App::header_timeout`] and [`App::send_timeout`].
     watch: Option<Arc<crate::watch::Watch>>,
     /// The deadline of the request it is answering, for shutdown ([`Drain::each`]).
@@ -4455,7 +4965,9 @@ pub(crate) struct Connection<S> {
 }
 
 /// A service of the native HTTP driver, with its readiness policy and on-wire answer.
-pub(crate) trait NativeService:
+/// `pub` in name only ([`ConnectionData`] says why).
+#[allow(private_bounds, private_interfaces)]
+pub trait NativeService:
     tower_service::Service<Request, Response = http::Response<crate::watch::Answered>, Error = Infallible, Future: Send>
     + crate::h1::Readiness<Self>
     + Sized
@@ -4473,7 +4985,12 @@ impl<C> NativeService for C where
 }
 
 /// Select the metadata wrapper once at connection setup. A step with no data needs none.
-pub(crate) trait ConnectionData: Clone + Send + Sync + 'static {
+///
+/// `pub` in name only, as the module is private: the sealed half of [`Serve`] names it in a
+/// method whose future is the method's own type, which the compiler holds to the trait's
+/// visibility. No app can name or implement it.
+#[allow(private_bounds, private_interfaces)]
+pub trait ConnectionData: Clone + Send + Sync + 'static {
     type Service<C: NativeService>: NativeService;
 
     fn service<C: NativeService>(self, connection: C) -> Self::Service<C>;
@@ -4506,7 +5023,8 @@ impl<T: Clone + Send + Sync + 'static> ConnectionData for crate::ConnectionInfo<
     }
 }
 
-pub(crate) struct Informed<C, T> {
+/// `pub` in name only ([`ConnectionData`] says why).
+pub struct Informed<C, T> {
     connection: C,
     info: crate::ConnectionInfo<T>,
 }
@@ -4619,9 +5137,25 @@ impl tower_service::Service<Request> for Connection<Router> {
 
     fn call(&mut self, mut req: Request) -> Self::Future {
         let (watch, connect) = self.begin(&mut req);
+        if connect && self.peer.server.alone() {
+            return self.answer(refuse_tunnel(&req), watch, connect);
+        }
         // A concrete call hands the request to the router in place.
         self.answer(self.service.answer(req), watch, connect)
     }
+}
+
+/// The answer of a server given a router alone to a `CONNECT`, which it offers no tunnel: a
+/// tower service's ([`crate::security::transport_refusal`]). The connection makes it, before the
+/// router or a layer around it has the request: the endpoint's handler ([`App::connect`]) may
+/// open its connection to the target before it asks for the tunnel, and what says that none is
+/// offered must not be something a layer can take off the request or leave behind on its task.
+#[cold]
+#[inline(never)]
+fn refuse_tunnel(req: &Request) -> crate::router::RouterFuture {
+    use crate::response::IntoResponse;
+    let status = crate::security::transport_refusal(req).unwrap_or(http::StatusCode::NOT_IMPLEMENTED);
+    crate::router::RouterFuture::ready(cache::unshared(status.into_response()))
 }
 
 impl<S: HttpService> tower_service::Service<Request> for Connection<Standalone<S>> {
@@ -4658,6 +5192,12 @@ impl Own {
     fn under_prefix(&self, path: &str) -> bool {
         self.prefixes.iter().any(|prefix| path.starts_with(prefix.as_str()))
     }
+
+    /// [`Own::under_prefix`] whatever the case of either.
+    fn under_prefix_in_any_case(&self, path: &str) -> bool {
+        let starts = |prefix: &String| path.get(..prefix.len()).is_some_and(|start| start.eq_ignore_ascii_case(prefix));
+        self.prefixes.iter().any(starts)
+    }
 }
 
 /// What a request meets from the area or API it is in, or from the app where it is in none:
@@ -4689,6 +5229,13 @@ pub(crate) struct Scope {
     middleware: crate::middleware::Stack,
 }
 
+impl Scope {
+    /// The deadline of its routes, but for one that says `without(deadline)`.
+    pub(crate) fn deadline(&self) -> Option<Duration> {
+        self.deadline
+    }
+}
+
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 impl Scope {
     /// The offsets of `own` and `beside_a_tag`, for the router's test of a scope's layout.
@@ -4709,6 +5256,8 @@ pub(crate) struct Scopes {
     /// Each area's and API's, innermost prefix first, so the first whose prefix holds a path is
     /// its own.
     prefixed: Vec<(String, Arc<Scope>)>,
+    /// The app's routes as a server behind a relay may find them, where one says `unchecked_origin`.
+    as_read: Option<crate::router::AsRead>,
 }
 
 impl Scopes {
@@ -4798,7 +5347,7 @@ impl Scopes {
                 middleware: Default::default(),
             })
         };
-        Scopes { own_paths, own: app(true), app: app(false), prefixed }
+        Scopes { own_paths, own: app(true), app: app(false), prefixed, as_read: None }
     }
 
     /// The scope of the requests at `path`: Corten's own, else the innermost area's or API's whose
@@ -4808,6 +5357,12 @@ impl Scopes {
             return &self.own;
         }
         self.prefixed_at(path)
+    }
+
+    /// Corten's own, and each area's and API's.
+    fn prefixes(&self) -> impl Iterator<Item = &str> {
+        let own = self.own_paths.prefixes.iter().map(String::as_str);
+        own.chain(self.prefixed.iter().map(|(prefix, _)| prefix.as_str()))
     }
 
     fn prefixed_at(&self, path: &str) -> &Arc<Scope> {
@@ -4823,13 +5378,72 @@ impl Scopes {
         if !pattern.contains('{') {
             return Some(self.at(pattern));
         }
-        let own = self.own_paths.prefixes.iter().map(String::as_str);
-        let mut prefixes = own.chain(self.prefixed.iter().map(|(prefix, _)| prefix.as_str()));
-        if prefixes.any(|prefix| crate::api::can_match_under(pattern, prefix)) {
+        if self.prefixes().any(|prefix| crate::api::can_match_under(pattern, prefix)) {
             return None;
         }
         // Corten's exact paths are compared as written, so no request a parameter matches is one.
         Some(if self.own_paths.under_prefix(pattern) { &self.own } else { self.prefixed_at(pattern) })
+    }
+
+    /// The scope whose stages a route that names `words` at `pattern` (as the router holds it) goes
+    /// through: [`Scopes::of_route`]'s, and for a relay (`unchecked_origin`), which may be written to
+    /// match paths of other scopes, the one it is declared in.
+    fn of_named(&self, pattern: &str, words: crate::stage::Words) -> Option<&Arc<Scope>> {
+        if words.has(crate::stage::Words::UNCHECKED_ORIGIN) {
+            return Some(self.prefixed_at(pattern));
+        }
+        self.of_route(pattern)
+    }
+
+    /// Whether a relay (`unchecked_origin`) at `pattern` leaves a request at `path` to a `404`: the
+    /// decision [`Relays`] makes, for the access log, which names no route for such a request.
+    pub(crate) fn yields(&self, pattern: &str, path: &str) -> bool {
+        self.instead_of(self.prefixed_at(pattern), pattern, path).is_some()
+    }
+
+    /// The scope whose `404` answers a request at `path` in place of the relay of `scope` at `pattern`,
+    /// or none for a path the relay passes on: one that finds this relay in every way the server behind
+    /// may read it ([`crate::relay::read_again`]). The scope is the one `path` is in as sent, or as read,
+    /// where that is another, else `scope` itself.
+    fn instead_of<'a>(&'a self, scope: &'a Arc<Scope>, pattern: &str, path: &str) -> Option<&'a Arc<Scope>> {
+        let sent = self.at(path);
+        if !Arc::ptr_eq(sent, scope) {
+            return Some(sent);
+        }
+        let Some(read) = crate::relay::read_again(path, false) else { return Some(scope) };
+        let routes = self.as_read.as_ref().expect("the app has a relay with the word");
+        if matches!(read, std::borrow::Cow::Borrowed(_)) && routes.finds_as_the_router(path) {
+            debug_assert!(self.looked_up(scope, pattern, path, &read, routes).is_none(), "{path}");
+            return None;
+        }
+        self.looked_up(scope, pattern, path, &read, routes)
+    }
+
+    /// [`Scopes::instead_of`] for `path`, in `scope` as sent, whose reading is `read`.
+    fn looked_up<'a>(
+        &'a self,
+        scope: &'a Arc<Scope>,
+        pattern: &str,
+        path: &str,
+        read: &str,
+        routes: &crate::router::AsRead,
+    ) -> Option<&'a Arc<Scope>> {
+        // An unknown URL under a prefix of Corten's own, an area's or an API's is no route's to find.
+        let by = if self.own_paths.under_prefix_in_any_case(read) {
+            &self.own
+        } else {
+            self.prefixed
+                .iter()
+                .find(|(prefix, _)| crate::relay::holds_the_reading(prefix, read))
+                .map_or(&self.app, |(_, scope)| scope)
+        };
+        if !Arc::ptr_eq(by, scope) {
+            return Some(by);
+        }
+        let is_its = routes.finds(pattern, read)
+            && (!path.contains("%2F") && !path.contains("%2f")
+                || crate::relay::read_again(path, true).is_some_and(|read| routes.finds(pattern, &read)));
+        (!is_its).then_some(scope)
     }
 
     /// The API whose prefix holds `path`, if one does.
@@ -4866,7 +5480,8 @@ struct At<S, const PLANNED: bool> {
     wire: Option<crate::security::Deferral>,
     /// The stages its routes go without (`without(..)`): none for a stack that keeps them all,
     /// and for one whose request finds its scope by its path. One future reads them for every
-    /// stack, each where its stage is: a future of its own for stacks that name words was one
+    /// stack of the same steps ([`Steps`]: the app's, or a scope's first middleware, [`First`]),
+    /// each where its stage is: a future of its own for stacks that name words was one
     /// more copy of the whole future for every app type, which took the release build of Corten's
     /// own tests past what a hosted runner holds. The byte takes the value from 64 bytes to 72 in
     /// a release build: in the scope's padding instead, it cost each staged request more to read
@@ -5409,8 +6024,9 @@ impl PlannedWrite {
     }
 
     /// The answer to a write the same-origin check refused: the stages' for an API with no CORS
-    /// origins (`Layer::secure`), the 403 as the API shapes its failures, with the policy's
-    /// headers and settled private. The request and its unread body are dropped there too.
+    /// origins, or a route that goes without them (`Layer::secure`), the 403 as the API shapes its
+    /// failures, with the policy's headers and settled private. The request and its unread body
+    /// are dropped there too.
     pub(crate) fn refuse(&self, req: Request, offer: ReadOffer) -> crate::router::Answering {
         drop(req);
         #[cfg(test)]
@@ -5428,8 +6044,8 @@ impl PlannedWrite {
     /// the same-origin check reads.
     /// Neither `Params` nor the body readers (`Json<T>`, `String`, `Bytes`) can read `Cookie` or
     /// `Authorization`, and no stage before or after this handler shape answers differently for them:
-    /// with no CORS origins the same-origin check does not read them, a buffered `Json<T>` or text
-    /// answer carries no `Cache` mark, so
+    /// with no CORS origins, or on a route that goes without them, the same-origin check does not
+    /// read them, a buffered `Json<T>` or text answer carries no `Cache` mark, so
     /// the credentials never reach its `Cache-Control` or `Vary`, and the notice, the visitor's
     /// zone and the caller are read only by readers this shape cannot take. `Expect`, `Upgrade`
     /// and every name off the list take the stages.
@@ -5779,6 +6395,65 @@ where
     }
 }
 
+/// The stages of a route that says `without(same_origin)`: any site can have the visitor's browser
+/// post to it, so its post runs without what a browser sends to say whose it is, `Cookie` and
+/// `Authorization`, whichever site it came from. They go before anything of the app's sees the
+/// request, so a middleware and what it provides, a layout's reads, the error page and an
+/// extractor of the app's own find no one, as the handler's arguments are held to
+/// ([`crate::stage::WithoutSameOrigin`]). Apart from [`At`], which every other route runs as it
+/// is: chosen when the router is built, for the routes that name the word alone.
+struct FromAnySite<S>(Arc<At<S, false>>);
+
+impl<S: Steps> crate::router::Stages for FromAnySite<S> {
+    fn run(self: Arc<Self>, mut req: Request, route: &Route) -> crate::router::Answering {
+        // Another method's request at the path (its `405`) meets the check, and is anyone's.
+        if *req.method() == http::Method::POST {
+            for name in [header::COOKIE, header::AUTHORIZATION] {
+                req.headers_mut().remove(name);
+            }
+        }
+        self.0.clone().run(req, route)
+    }
+}
+
+/// A route that says `unchecked_origin`, its stages in front of its handler: the server behind it
+/// makes the same-origin check, so the request goes on to the handler as it was sent, whichever site
+/// sent it. It answers the paths that find it and no other route or scope, as sent and as that server
+/// may read them, so what stands before the app's other routes is never gone around by way of it; any
+/// other path is an unknown URL there, with the ordinary stages. What a write says of who is asking is
+/// out of the app's sight until the handler has it ([`crate::relay::Held`]), as on [`FromAnySite`]'s
+/// routes. An endpoint, not stages the router runs ([`crate::router::Staged`]).
+struct Relays<S: Steps> {
+    layer: Arc<Layer<S>>,
+    scope: Arc<Scope>,
+    pattern: Arc<str>,
+    /// The route as written, where text follows a parameter: a path without the text is not its.
+    written: Option<&'static str>,
+    stages: Arc<dyn crate::router::Stages>,
+    unknown: Unknown,
+    not_found: Route,
+    route: Route,
+}
+
+/// Each scope with its stages for a route that names no word: made once, so a path that a relay
+/// leaves to a `404` counts one set of stages, as an unknown URL does.
+type Unknown = Arc<[(Arc<Scope>, Arc<dyn crate::router::Stages>)]>;
+
+impl<S: Steps> crate::router::Endpoint for Relays<S> {
+    fn call(&self, mut req: Request) -> crate::router::Answering {
+        let (scopes, path) = (&self.layer.scopes, req.uri().path());
+        let part = self.written.is_some_and(|written| !crate::route::routes_path(written, path));
+        let other = if part { Some(scopes.at(path)) } else { scopes.instead_of(&self.scope, &self.pattern, path) };
+        if let Some(scope) = other {
+            req.extensions_mut().remove::<crate::router::MatchedPath>();
+            let (_, stages) = self.unknown.iter().find(|(each, _)| Arc::ptr_eq(each, scope)).expect("every scope has its stages");
+            return stages.clone().run(req, &self.not_found);
+        }
+        crate::relay::Held::take(&mut req);
+        self.stages.clone().run(req, &self.route)
+    }
+}
+
 /// `table`'s routes, each through `layer` with the scope its route is in; an unknown URL and a
 /// route whose requests may be in another scope, with the one the request's path is in. `base` is
 /// what the lanes' stacks started from too, and `policies` holds the block the lanes in `table`
@@ -5796,7 +6471,7 @@ fn staged<S: Steps>(
     // for each scope and set of words a route in it names (`without(..)`), which the routes that
     // name the same words there share.
     let scopes = &layer.scopes;
-    use crate::stage::Words;
+    use crate::{router::Staged, stage::Words};
     let mut stacks: Vec<(&Arc<Scope>, Words)> = [&scopes.own, &scopes.app]
         .into_iter()
         .chain(scopes.prefixed.iter().map(|(_, scope)| scope))
@@ -5804,7 +6479,7 @@ fn staged<S: Steps>(
         .collect();
     for (path, words) in table.named() {
         // `App::router` refused a route that names words and may answer in another scope.
-        let scope = scopes.of_route(path).expect("a route that says without(..) has its scope");
+        let scope = scopes.of_named(path, words).expect("a route that says without(..) has its scope");
         if !stacks.iter().any(|(each, named)| Arc::ptr_eq(each, scope) && *named == words) {
             stacks.push((scope, words));
         }
@@ -5816,12 +6491,12 @@ fn staged<S: Steps>(
             // own), and no word removes it: a route without the deadline is in a scope with none.
             let steps = S::names(&layer.steps.scope(scope));
             let routes = || -> String {
-                let routes: Vec<&str> = table.named().filter(|(path, named)| *named == words && scopes.of_route(path).is_some_and(|of| Arc::ptr_eq(of, scope))).map(|(path, _)| path).collect();
+                let routes: Vec<&str> = table.named().filter(|(path, named)| *named == words && scopes.of_named(path, words).is_some_and(|of| Arc::ptr_eq(of, scope))).map(|(path, _)| path).collect();
                 routes.join(", ")
             };
             // Without the API's allowed origins is a word only where the API names one: elsewhere it
             // takes nothing away, and the route would say what it does not do.
-            if words.has(Words::ALLOWED_ORIGINS) && scope.mount.as_ref().is_some_and(|mount| mount.origins().is_empty()) {
+            if words.has(Words::ALLOWED_ORIGINS) && scope.mount.as_ref().is_some_and(|mount| mount.origins().is_none()) {
                 panic!("corten: the route {:?} says without(allowed_origins) in an API that allows no other origin; it has none to go without, so remove the word", routes());
             }
             if words.has(Words::DEADLINE) && !steps.is_empty() {
@@ -5843,14 +6518,24 @@ fn staged<S: Steps>(
     });
     // A request whose route does not say its scope finds it, and so its stack, by its path.
     let by_path = Arc::new(At::<S, false> { layer: layer.clone(), scope: None, wire: None, without: crate::stage::Words::NONE });
+    // What answers a path that a relay leaves to a scope's `404`: that scope's own, with every stage.
+    let ordinary = each.iter().filter(|(_, words, _, _)| words.is_empty());
+    let unknown: Unknown = ordinary.map(|(scope, _, stages, _)| ((*scope).clone(), stages.clone())).collect();
     Router::new(table, connect, Some(by_path), policies, |path, words| {
-        let scope = scopes.of_route(path)?;
+        let scope = scopes.of_named(path, words)?;
         let (_, _, stages, plan) = each
             .iter()
             .find(|(each, named, _, _)| Arc::ptr_eq(each, scope) && *named == words)
             .expect("every scope has its stages");
+        if words.has(Words::UNCHECKED_ORIGIN) {
+            let (layer, scope, stages, unknown) = (layer.clone(), scope.clone(), stages.clone(), unknown.clone());
+            let (pattern, not_found) = (path.into(), crate::router::not_found());
+            return Some(Staged::Endpoint(Box::new(move |route, written| {
+                Arc::new(Relays { layer, scope, pattern, written, stages, unknown, not_found, route })
+            })));
+        }
         let plan = plan.as_ref().filter(|_| scope.mount.as_ref().is_some_and(|mount| !mount.exposed || mount.contains(path)));
-        Some((stages.clone(), plan.cloned()))
+        Some(Staged::Stages(stages.clone(), plan.cloned()))
     })
 }
 
@@ -5899,6 +6584,12 @@ pub(crate) trait Steps: Send + Sync + 'static {
         ends: &'a crate::middleware::Ends<'a>,
         scope: Self::Scope<'a>,
     ) -> impl Future<Output = Response> + Send + 'a;
+
+    /// The stages of one area or API with its first middleware in their future, where it has
+    /// one and that one runs first.
+    fn around(_: Around<'_>) -> Option<Arc<dyn crate::router::Stages>> {
+        None
+    }
 }
 
 /// The app's middleware alone: no area or API has any.
@@ -5966,6 +6657,70 @@ impl<M: Middleware> Steps for Scoped<M> {
             [] => Either::Left(self.0.call(req, crate::middleware::Handle(ends))),
             stack => Either::Right(self.0.call(req, crate::middleware::Rest { stack, ends })),
         }
+    }
+
+    /// Only for an app with no middleware of its own: the app's would run before the scope's,
+    /// and the place that knows the scope's type ([`crate::middleware::Erased::around`]) does
+    /// not know the app's.
+    fn around(around: Around<'_>) -> Option<Arc<dyn crate::router::Stages>> {
+        if Plain::<M>::has_middleware(&()) {
+            return None;
+        }
+        Some(around.scope.middleware.first()?.clone().around(around))
+    }
+}
+
+/// The first middleware of one area or API, typed, then the rest of the scope's.
+struct First<N>(Arc<N>);
+
+impl<N: Middleware> Steps for First<N> {
+    type Scope<'a> = &'a [Arc<dyn crate::middleware::Erased>];
+
+    #[inline]
+    fn scope<'a>(&'a self, scope: &'a Scope) -> Self::Scope<'a> {
+        scope.middleware.get(1..).unwrap_or_default()
+    }
+
+    fn has_middleware(_: &Self::Scope<'_>) -> bool {
+        true
+    }
+
+    fn names(stack: &Self::Scope<'_>) -> Vec<&'static str> {
+        std::iter::once(std::any::type_name::<N>()).chain(stack.iter().map(|step| step.name())).collect()
+    }
+
+    #[inline]
+    fn run<'a>(
+        &'a self,
+        req: Request,
+        ends: &'a crate::middleware::Ends<'a>,
+        stack: Self::Scope<'a>,
+    ) -> impl Future<Output = Response> + Send + 'a {
+        self.0.call(req, crate::middleware::Rest { stack, ends })
+    }
+}
+
+/// What the stages of one scope are made of, but for their steps.
+pub(crate) struct Around<'a> {
+    shared: &'a Arc<Shared>,
+    bounds: bool,
+    policy: &'a Applied,
+    scopes: &'a Arc<Scopes>,
+    scope: &'a Arc<Scope>,
+    wire: Option<crate::security::Deferral>,
+    without: crate::stage::Words,
+}
+
+impl Around<'_> {
+    pub(crate) fn first<N: Middleware>(self, first: Arc<N>) -> Arc<dyn crate::router::Stages> {
+        let layer = Arc::new(Layer {
+            shared: self.shared.clone(),
+            bounds: self.bounds,
+            policy: self.policy.clone(),
+            scopes: self.scopes.clone(),
+            steps: First(first),
+        });
+        Arc::new(At::<First<N>, false> { layer, scope: Some(self.scope.clone()), wire: self.wire, without: self.without })
     }
 }
 
@@ -6056,11 +6811,11 @@ impl<S: Steps> Layer<S> {
         // The body limit, the same way, carried by the request's signal.
         let body_limit = scope.body_limit;
         // A route that says `without(allowed_origins)` reads none of the API's: it answers no
-        // preflight and sends no `Access-Control-Allow-Origin`.
+        // preflight and sends no `Access-Control-Allow-Origin`. Nor does a relay that leaves both to
+        // the server behind it (`unchecked_origin`).
         let cors = {
-            let crossing = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS));
-            let cors =
-                crossing.filter(|mount| !mount.origins().is_empty()).and_then(|mount| mount.allowed_origin(origin.value()));
+            let crossing = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS | Words::UNCHECKED_ORIGIN));
+            let cors = crossing.filter(|mount| !mount.origins().is_none()).and_then(|mount| mount.allowed_origin(origin.value()));
             if let Some(mount) = crossing {
                 if let Some(mut res) = mount.preflight(req.method(), headers, cors) {
                     let vary = res.headers().contains_key(header::VARY);
@@ -6076,7 +6831,11 @@ impl<S: Steps> Layer<S> {
         let mut page = RequestPage::read(req, mount.is_none().then(|| NonceSlot::new(shell, csp.script_loads)));
         let (mode, fetched) = page.mode;
         let credentials = cache::Credentials::read(headers);
-        if let Some(refused) = self.policy.refuse(req, &mut origin, cors.is_some() && !credentials.has_cookie()) {
+        // A form's post to a route that says `without(same_origin)` is let through, from any site
+        // ([`FromAnySite`]), and a write to one that says `unchecked_origin`, whatever its method
+        // ([`Relays`]). Asked only of a write the check refused, so no other request reads the word.
+        let refused = self.policy.refuse(req, &mut origin, cors.is_some() && !credentials.has_cookie());
+        if let Some(refused) = refused.filter(|_| !said.let_by(req.method())) {
             let (mut refused, vary) = match mount {
                 Some(mount) => {
                     let refused = crate::api::json_failure(refused, false, mount.errors.as_ref());
@@ -6253,6 +7012,7 @@ impl<S: Steps> Layer<S> {
                 .and_then(|run| self.policy.defer_document(&mut res, page.nonce.as_ref(), run)),
             given => given,
         };
+        let deferred = given.is_some();
         let owed = given.unwrap_or_else(|| {
             // First: the security headers reserve room for `Cache-Control` and `Vary` too.
             self.policy.headers(&mut res, page.nonce.as_ref(), csp, vary);
@@ -6274,9 +7034,20 @@ impl<S: Steps> Layer<S> {
         if drew_key {
             cache::unrepeatable(&mut res);
         }
+        // Whether a cache could join the answer to one everyone is given, by what it says before it
+        // is settled, which makes every answer that sets a cookie private. One given its lines in
+        // one pass sets none.
+        let mut joined = false;
         // Corten's own routes (assets, the runtime) are settled the same way: they say what they
         // are, and anything that does not gets the default.
         if !ready {
+            let whole = asset.is_none() && page.target.method != http::Method::HEAD;
+            joined = cache::joins_shared(&res, whole, !self.policy.cache_default());
+            // One the tag stage leaves as it is: only a `200` without a tag may get one there.
+            if joined && (has.is_none() || res.status() != http::StatusCode::OK || res.headers().contains_key(header::ETAG)) {
+                cache::drop_joined_cookies(&mut res);
+                joined = false;
+            }
             cache::settle_drawn(&mut res, seen, page.target.uri.path(), drew_key, self.policy.cache_default());
         }
         // A live stream's fragments carry no mark, so under `corten dev` it logs a key one draws
@@ -6297,11 +7068,16 @@ impl<S: Steps> Layer<S> {
                 {
                     given = None;
                 }
-                res = cache::tag(res, &has, ready.then_some(&scope.beside_a_tag), said).await;
+                res = cache::tag(res, &has, ready.then_some(&scope.beside_a_tag), said, deferred).await;
+                // Corten's tag for it names no answer everyone is given.
+                joined = joined && !res.headers().contains_key(header::ETAG);
             }
         }
+        if joined {
+            cache::drop_joined_cookies(&mut res);
+        }
         // CORS adds no line that blocks coding.
-        if let Some(mount) = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS)) {
+        if let Some(mount) = mount.filter(|_| !said.has(Words::ALLOWED_ORIGINS | Words::UNCHECKED_ORIGIN)) {
             mount.cors(cors, &mut res);
         }
         Secured {

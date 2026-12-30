@@ -1077,7 +1077,7 @@ fn waits_due_by_one_step_end_in_the_order_queued_whichever_of_them_are_dropped()
 fn a_queued_wait_moved_far_off_or_near_is_kept_where_its_new_deadline_puts_it() {
     let (made, far, near, gone, waited) = on_a_worker(|| {
         worker_runtime().block_on(within_late(async {
-            let mut wait = Box::pin(sleep(Duration::from_millis(50)));
+            let mut wait = pin!(sleep(Duration::from_millis(50)));
             assert!(poll_with(wait.as_mut(), &Waker::noop().clone()).is_pending());
             let made = crate::time::filed_here();
             wait.as_mut().reset(Instant::now() + Duration::from_secs(3600));
@@ -1171,14 +1171,14 @@ fn a_busy_worker_ends_its_due_waits_as_a_later_wait_is_queued() {
             // From here the timer never goes off, and this task gives the worker no park.
             crate::time::quiet_timer_here();
             let (count, waker) = counted();
-            let mut due = Box::pin(sleep(Duration::from_millis(3)));
+            let mut due = pin!(sleep(Duration::from_millis(3)));
             assert!(poll_with(due.as_mut(), &waker).is_pending());
-            let mut other = Box::pin(sleep(Duration::from_millis(500)));
+            let mut other = pin!(sleep(Duration::from_millis(500)));
             assert!(poll_with(other.as_mut(), &Waker::noop().clone()).is_pending());
             let soon = count.0.load(SeqCst);
             std::thread::sleep(Duration::from_millis(6));
             let before = crate::time::clock_reads_here();
-            let mut later = Box::pin(sleep(Duration::from_millis(500)));
+            let mut later = pin!(sleep(Duration::from_millis(500)));
             assert!(poll_with(later.as_mut(), &Waker::noop().clone()).is_pending());
             let reads = crate::time::clock_reads_here() - before;
             let woken = count.0.load(SeqCst);

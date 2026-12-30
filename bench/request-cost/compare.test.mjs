@@ -546,7 +546,7 @@ test("a native-only verdict distinguishes answer slots from configurations", (t)
   writeFileSync(join(head, "own-http1"), "native\n");
   const found = compare(base, head);
   assert.equal(found.status, 0, found.markdown);
-  assert.match(found.markdown, /all 128 slots \(106 distinct configurations\)/);
+  assert.match(found.markdown, /all 144 slots \(122 distinct configurations\)/);
 });
 
 test("a manual comparison refuses an answer left by the other collection mode", (t) => {
@@ -950,47 +950,63 @@ test("intentional release wire differences cannot hide unrelated headers or body
   }
 });
 
+// `page-browser` is zstd: its page is marked and compressed again, the head's with a checksum
+// when `worse` (four more bytes on the wire for the same page). A page that reads its caller has
+// a key of its own, and the two sides' keys compress to different lengths.
+// So has the error page, whose layout is not `page`'s.
+const callerKeys = { base: "afceb4cd0505dee5", head: "bd54ccaffcaab2fc" };
+const errorKeys = { base: "d63b55dc6f405d06", head: "5a1e0c7b94d2f683" };
+// And the page whose layout reads data, which also names whom the read found, by the same build key.
+const layoutKeys = { base: "3f0b7c1d5e6a9284", head: "81c4d2e6f7093b5a" };
+const callers = (shell) => (BigInt(`0x${shell}`) ^ 0x0123456789abcdefn).toString(16).padStart(16, "0");
+function markPages(paths, alter = (text) => text, mapped = ["base", "head"], worse = false, altered = "page", keys = callerKeys) {
+  for (const [side, digit] of [["base", "a"], ["head", "b"]]) {
+    const asset = `/corten/${digit.repeat(12)}/corten.js`;
+    const pageShell = digit.repeat(16);
+    const map = JSON.stringify({ imports: { corten: asset } });
+    const hash = createHash("sha256").update(map).digest("base64");
+    const withMap = mapped.includes(side);
+    for (const name of ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "prefill-f32", "prefill-f64", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie", "page-layout"]) {
+      const shell = name.startsWith("page-caller-") ? keys[side] : name === "page-layout" ? layoutKeys[side] : name.startsWith("error-page") ? errorKeys[side] : pageShell;
+      const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
+      const file = join(paths[side], "answers", `${name}.http`);
+      // A build without the switch refuses the own-connection case.
+      if (!existsSync(file)) continue;
+      const raw = readFileSync(file);
+      const end = raw.indexOf("\r\n\r\n");
+      const head = raw.latin1Slice(0, end);
+      const coded = name.startsWith("page-browser") || name === "page-caller-browser";
+      const page = (coded ? zlib.zstdDecompressSync(raw.subarray(end + 4)) : raw.subarray(end + 4)).latin1Slice()
+        .replace(`content="${"0".repeat(16)}"`, () => `content="${callers(shell)}"`);
+      const html = page.includes("</head>") ? page.replace("</head>", `${buildMarkers}</head>`)
+        : page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`);
+      const checksum = { params: { [zlib.constants.ZSTD_c_compressionLevel]: 1, [zlib.constants.ZSTD_c_checksumFlag]: worse && side === "head" ? 1 : 0 } };
+      const body = coded ? zlib.zstdCompressSync(Buffer.from(html, "latin1"), checksum).latin1Slice() : html;
+      const scripts = withMap ? `script-src 'self' 'sha256-${hash}';` : "script-src 'self';";
+      // A revalidated page has the same two lines and no document.
+      const sent = name === "page-304-browser" ? "" : body;
+      const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; ${scripts}\r\n\r\n${sent}`;
+      writeFileSync(file, side === "head" && name === altered ? alter(captured) : captured, "latin1");
+    }
+  }
+}
+
 test("release comparisons normalize only build markers proved by each side's page", (t) => {
   // `mapped` names the sides whose pages carry an import map, as builds did before scripts
   // imported Corten's modules by URL.
-  // `page-browser` is zstd: its page is marked and compressed again, the head's with a checksum
-  // when `worse` (four more bytes on the wire for the same page).
-  function markPages(paths, alter = (text) => text, mapped = ["base", "head"], worse = false) {
-    for (const [side, digit] of [["base", "a"], ["head", "b"]]) {
-      const asset = `/corten/${digit.repeat(12)}/corten.js`;
-      const shell = digit.repeat(16);
-      const map = JSON.stringify({ imports: { corten: asset } });
-      const hash = createHash("sha256").update(map).digest("base64");
-      const withMap = mapped.includes(side);
-      const buildMarkers = `<meta name="corten-shell" content="${shell}">${withMap ? `<script type="importmap">${map}</script>` : ""}<script type="module" src="${asset}"></script>`;
-      for (const name of ["page", "page-prose", "prefill-f32", "prefill-f64", "page-browser", "page-caller-browser", "page-304-browser"]) {
-        const file = join(paths[side], "answers", `${name}.http`);
-        const raw = readFileSync(file);
-        const end = raw.indexOf("\r\n\r\n");
-        const head = raw.latin1Slice(0, end);
-        const coded = name === "page-browser" || name === "page-caller-browser";
-        const page = (coded ? zlib.zstdDecompressSync(raw.subarray(end + 4)) : raw.subarray(end + 4)).latin1Slice();
-        const html = page.includes("</head>") ? page.replace("</head>", `${buildMarkers}</head>`)
-          : page.replace("<!DOCTYPE html>", `<!DOCTYPE html>${buildMarkers}`);
-        const checksum = { params: { [zlib.constants.ZSTD_c_checksumFlag]: worse && side === "head" ? 1 : 0 } };
-        const body = coded ? zlib.zstdCompressSync(Buffer.from(html, "latin1"), checksum).latin1Slice() : html;
-        const scripts = withMap ? `script-src 'self' 'sha256-${hash}';` : "script-src 'self';";
-        // A revalidated page has the same two lines and no document.
-        const sent = name === "page-304-browser" ? "" : body;
-        const captured = `${head.replace(/content-length: \d+/, `content-length: ${body.length}`)}\r\ncorten-shell: ${shell}\r\ncontent-security-policy: default-src 'none'; ${scripts}\r\n\r\n${sent}`;
-        writeFileSync(file, side === "head" && name === "page" ? alter(captured) : captured, "latin1");
-      }
-    }
-  }
   const at = releaseBuilds(t, { beforeAnswers: markPages });
   const report = releaseReport(at.root, RELEASE);
-  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser", "page-caller-browser", "page-304-browser"]);
+  const marked = ["page", "page-prose", "error-page", "error-page-private", "error-page-relayed", "page-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie", "page-layout"];
+  assert.deepEqual(report.buildMarkerDifferences.map((row) => row.case), marked);
   assert.equal(report.importMap, undefined);
+  // The same document but for the caller's key, and yet a different length on the wire.
+  const sent = ["base", "head"].map((side) => /content-length: (\d+)/.exec(readFileSync(join(at[side], "answers", "page-caller-browser.http"), "latin1"))[1]);
+  assert.notEqual(sent[0], sent[1]);
   // A release with the import map and a candidate without it: the declared change, and the pages
   // compare equal once the map, its hash and the length it took are out.
   const unmapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["base"]) });
   const removed = releaseReport(unmapped.root, RELEASE);
-  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), ["page", "page-prose", "page-browser", "page-caller-browser", "page-304-browser"]);
+  assert.deepEqual(removed.buildMarkerDifferences.map((row) => row.case), marked);
   assert.deepEqual(removed.importMap, IMPORT_MAP_REMOVED);
   // Not the other way round: a candidate that brings a map back is not the declared change.
   const remapped = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, ["head"]) });
@@ -1001,6 +1017,49 @@ test("release comparisons normalize only build markers proved by each side's pag
     const worse = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, mapped, true) });
     assert.throws(() => releaseReport(worse.root, RELEASE), /page-browser: unexplained wire difference/);
   }
+  // The same page in as many bytes, in a frame with another descriptor (its unused bit set).
+  const reframed = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, (text) => {
+    const at = text.indexOf("\r\n\r\n") + 8;
+    return text.slice(0, at) + String.fromCharCode(text.charCodeAt(at) | 0x10) + text.slice(at + 1);
+  }, undefined, false, "page-browser") });
+  assert.throws(() => releaseReport(reframed.root, RELEASE), /page-browser: unexplained wire difference/);
+  // A layout's reads that found someone else on the candidate.
+  const other = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, (text) => {
+    const changed = text.replace(callers(layoutKeys.head), "cccccccccccccccc");
+    assert.notEqual(changed, text);
+    return changed;
+  }, undefined, false, "page-layout") });
+  assert.throws(() => releaseReport(other.root, RELEASE), /page-layout: unexplained wire difference/);
+  // The own connection's compressed page is compared the same way when both builds have it.
+  const both = releaseReport(releaseBuilds(t, { baseOwn: true, beforeAnswers: markPages }).root, RELEASE);
+  assert.ok(both.buildMarkerDifferences.some((row) => row.case === "page-browser-own"));
+  // A caller's key is its document's own, and is not the page's: a header that names another key,
+  // a document that does, or a caller's page keyed as a page with no caller is a wire difference.
+  for (const alter of [
+    (text) => text.replace(`corten-shell: ${callerKeys.head}`, "corten-shell: cccccccccccccccc"),
+    (text) => text.replace(`content="${callerKeys.head}"`, 'content="cccccccccccccccc"'),
+    (text) => text.replace("default-src 'none'", "default-src 'self'"),
+  ]) {
+    const altered = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, (text) => {
+      const changed = alter(text);
+      assert.notEqual(changed, text);
+      return changed;
+    }, undefined, false, "page-caller-cookie") });
+    assert.throws(() => releaseReport(altered.root, RELEASE), /page-caller-cookie: unexplained wire difference/);
+  }
+  for (const alter of [
+    (text) => text.replaceAll(errorKeys.head, "b".repeat(16)),
+    (text) => text.replace(`content="${errorKeys.head}"`, 'content="cccccccccccccccc"'),
+  ]) {
+    const altered = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, (text) => {
+      const changed = alter(text);
+      assert.notEqual(changed, text);
+      return changed;
+    }, undefined, false, "error-page-private") });
+    assert.throws(() => releaseReport(altered.root, RELEASE), /error-page-private: unexplained wire difference/);
+  }
+  const shared = releaseBuilds(t, { beforeAnswers: (paths) => markPages(paths, undefined, undefined, false, "page", { ...callerKeys, head: "b".repeat(16) }) });
+  assert.throws(() => releaseReport(shared.root, RELEASE), /page-caller-(browser|cookie): unexplained wire difference/);
   for (const alter of [
     // A hash left in script-src, or the map's tag left in the page, is not the change.
     (text) => text.replace("script-src 'self';", "script-src 'self' 'sha256-left';"),
@@ -1070,7 +1129,7 @@ test("the runs to take are every case's instructions, five at a depth of 16, eve
   ]);
   const moved = Math.ceil(turnover.length / 2);
   const turnoverPartRuns = turnover.length + Math.floor(turnover.length / 2);
-  assert.equal(all.at(-turnoverPartRuns - 1)?.file, `allocations-${turnover[turnover.length - 2]}.json`);
+  assert.equal(all.at(-turnoverPartRuns - 1)?.file, `allocations-${turnover[2 * moved - 2]}.json`);
   assert.equal(all.at(-(turnoverPartRuns + moved) - 1)?.file, "idle-silent-own-3.json");
   // No two runs write one file, and none names the probe, its CPU or its port: the caller's.
   assert.equal(new Set(all.map(({ file }) => file)).size, all.length);
@@ -1092,9 +1151,9 @@ test("the two hosted parts are disjoint and reconstruct the unchanged full plan"
   assert.ok(kept.every(({ expect: { case: name }, script, options }) => script === "idle.mjs" || !cases[name]?.turnover || options.includes("--allocations")));
   assert.deepEqual(kept.filter(({ expect: { case: name }, options }) => cases[name]?.turnover && options.includes("--allocations")).map(({ expect: { case: name } }) => name), [...moved]);
   assert.ok(turnover.length > 0 && turnover.every(({ expect: { case: name }, script, options }) => script === "count.mjs" && cases[name]?.turnover && (!options.includes("--allocations") || !moved.has(name))));
-  // 234 is the current larger part: 219 kept runs of its own plus 15 moved allocations. A larger
+  // 265 is the current larger part: 249 kept runs of its own plus 16 moved allocations. A larger
   // part would silently undo this rebalance instead of making a future plan change explicit.
-  assert.ok(Math.max(kept.length, turnover.length) <= 234);
+  assert.ok(Math.max(kept.length, turnover.length) <= 265);
   for (const [part, plan] of [["kept", kept], ["turnover", turnover]]) {
     const r = spawnSync(process.execPath, [join(kit, "compare.mjs"), "--readings", "--part", part], { encoding: "utf8" });
     assert.equal(r.status, 0, r.stderr);
@@ -1201,7 +1260,7 @@ test("every idle feed window requires the parked FIN and one release per connect
     assert.ok(figure(JSON.stringify(run), expect[file]));
     const last = (run.windows ?? [run]).at(-1);
     const proof = last.feedClose;
-    assert.equal(proof.sequence, "idle-feed-fin/v1");
+    assert.equal(proof.sequence, "idle-feed-fin/v2");
     for (const wrong of [undefined, { ...proof, case: "close-own" }, { ...proof, port: 80 },
       { ...proof, sequence: "held-fin/v1" }, { ...proof, connections: 1239 }, { ...proof, requestBytes: 0 },
       { ...proof, released: undefined }, { ...proof, released: { warm: 239, counted: 1001 } },
@@ -2128,6 +2187,29 @@ test("a description that declares no way fails only when the rule does not hold,
   }
 });
 
+test("pages that differ in the build's own hash alone are the same answer, and any other difference is still named", (t) => {
+  const marked = (/** @type {Parameters<typeof markPages>[1]} */ alter, /** @type {string[] | undefined} */ mapped = []) => {
+    const both = builds(t);
+    markPages(both, alter, mapped);
+    for (const side of [both.base, both.head]) {
+      for (const file of readdirSync(join(side, "answers")).filter((name) => name.endsWith(".http"))) {
+        bindAnswer(join(side, "answers", file), readFileSync(join(side, "answers", file)));
+      }
+    }
+    const { status, markdown } = compare(both.base, both.head, { description: counting });
+    assert.equal(status, 0, markdown);
+    return markdown;
+  };
+  const same = marked();
+  assert.doesNotMatch(same, /The two builds answer differently/);
+  assert.match(same, /Compared without the build's own hash \(the runtime's URL and the shell key\): `page`, `page-prose`, .*`page-browser`/);
+  const word = marked((text) => text.replace("\r\ncorten-shell:", "\r\nx-more: 1\r\ncorten-shell:"));
+  assert.match(word, /The two builds answer differently in `page`/);
+  assert.match(same, /in all \d+ cases, but for the build's own hash in the pages named next\./);
+  // Pages carry no import map any more: one on either side, or on both, is compared as sent.
+  for (const mapped of [["base"], ["head"], ["base", "head"]]) assert.match(marked(undefined, mapped), /The two builds answer differently in `page`, `page-prose`/);
+});
+
 test("builds that answer differently are said to and fail nothing; a case either build gave no whole answer to is not a pass", (t) => {
   const differ = builds(t);
   const post = join(differ.head, "answers", "post.http");
@@ -2591,7 +2673,13 @@ test("the hosted commands agree on the exact merge, pair and attempt", { skip: p
   mkdirSync(tools);
   writeFileSync(join(tools, "valgrind"), "#!/bin/sh\nprintf '%s\\n' 'fixture-valgrind'\n", { mode: 0o755 });
   const env = fixtureGitEnv({ PATH: tools + ":" + process.env.PATH, GITHUB_RUN_ID: "123", GITHUB_RUN_ATTEMPT: "2" });
-  const run = (program, args, vars = {}) => spawnSync(program, args, { cwd, env: { ...env, ...vars }, encoding: "utf8", timeout: 10_000 });
+  // Only stops a command that hangs. Sealing copies hundreds of small files, which took more than
+  // 10 s on a busy disk.
+  const run = (program, args, vars = {}) => {
+    const result = spawnSync(program, args, { cwd, env: { ...env, ...vars }, encoding: "utf8", timeout: 60_000 });
+    assert.ifError(result.error);
+    return result;
+  };
   const git = (...args) => {
     const result = run("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args]);
     assert.equal(result.status, 0, result.stderr);

@@ -1,4 +1,4 @@
-import { base, check, besideText, spacedLikeButton } from "./helpers.mjs";
+import { base, check, besideText, spacedLikeButton, narrowList, listWraps } from "./helpers.mjs";
 
 export async function tabs(page) {
   // TabGroup
@@ -33,6 +33,12 @@ export async function tabs(page) {
   // An Icon beside a tab's text, as beside a button's (#793).
   const tabIcon = await tab("Listings").evaluate(besideText);
   check("Tabs: an icon beside a tab's text is the kit's gap apart and on its middle", spacedLikeButton(tabIcon), JSON.stringify(tabIcon));
+  // Tabs that do not fit on one line take another, and a name wider than the list wraps in its tab,
+  // so a phone's page does not scroll sideways and no tab is out of sight (#3716).
+  const narrowTabs = await narrowList(page, page.getByRole("tablist", { name: "Market" }));
+  check("Tabs: on a phone, tabs that do not fit on one line wrap inside the list", listWraps(narrowTabs), JSON.stringify(narrowTabs));
+  const narrowChoices = await narrowList(page, page.getByRole("radiogroup").first());
+  check("Segmented: on a phone, choices that do not fit on one line wrap inside the control", listWraps(narrowChoices), JSON.stringify(narrowChoices));
 
   // ChoiceGroup and ShownFor: one choice, parts in two cards.
   const period = (name) => page.getByRole("radio", { name });

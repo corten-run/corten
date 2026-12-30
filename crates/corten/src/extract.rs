@@ -348,13 +348,49 @@ pub(crate) async fn whole(body: Body, limit: usize) -> Result<Bytes, BodyRejecti
 /// the route's limit ([`crate::App::body_limit`], 2 MiB unless set; 413) or one that could not be
 /// read (400); `String` one that is not UTF-8 (400); `Json`
 /// and `Form` one without their content type (415), and `Json` one that does not parse (400) or
-/// whose value does not fit the type (422). A body extractor used without the deadline stage's
+/// whose value does not fit the type (422, which an API answers with the field's path in the
+/// Problem Details `fields`). A body extractor used without the deadline stage's
 /// request signal rejects with a 500. A handler that answers the rejection itself takes
 /// `Result<Json<T>, BodyRejection>`.
 #[derive(Debug)]
 pub struct BodyRejection {
     status: StatusCode,
     text: std::borrow::Cow<'static, str>,
+    #[cfg(feature = "json")]
+    fields: Option<Box<RefusedField>>,
+}
+
+/// The field of a JSON body, or the parameter of a route, that refused a request, for the `fields`
+/// of the failure as Problem Details ([`crate::api::render_json_failure`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RefusedField {
+    pub(crate) name: String,
+    pub(crate) message: String,
+}
+
+/// A [`RefusedField`] on the response that refuses, with what that answers: a middleware that
+/// writes an answer of its own over it leaves the extension behind, which says nothing of that one.
+#[derive(Clone)]
+struct Refusal {
+    status: StatusCode,
+    text: Bytes,
+    field: RefusedField,
+}
+
+impl RefusedField {
+    /// Puts the field on `res`, the refusal it caused.
+    #[cold]
+    pub(crate) fn refuse(self, res: &mut crate::http::Response) {
+        let text = res.body().held().cloned().unwrap_or_default();
+        let refusal = Refusal { status: res.status(), text, field: self };
+        res.extensions_mut().insert(refusal);
+    }
+
+    /// The field that refused, while `res` still is that refusal: its status and its text.
+    pub(crate) fn of(res: &crate::http::Response) -> Option<&RefusedField> {
+        let refusal = res.extensions().get::<Refusal>()?;
+        (refusal.status == res.status() && res.body().held() == Some(&refusal.text)).then_some(&refusal.field)
+    }
 }
 
 impl BodyRejection {
@@ -365,7 +401,18 @@ impl BodyRejection {
     }
 
     pub(crate) fn new(status: StatusCode, text: impl Into<std::borrow::Cow<'static, str>>) -> Self {
-        BodyRejection { status, text: text.into() }
+        BodyRejection {
+            status,
+            text: text.into(),
+            #[cfg(feature = "json")]
+            fields: None,
+        }
+    }
+
+    #[cfg(feature = "json")]
+    pub(crate) fn with_field(mut self, name: String, message: String) -> Self {
+        self.fields = Some(Box::new(RefusedField { name, message }));
+        self
     }
 
     /// The status it answers with.
@@ -395,7 +442,20 @@ impl crate::http::IntoResponse for BodyRejection {
     }
 
     fn into_response(self) -> crate::http::Response {
-        crate::cache::unshared(crate::http::IntoResponse::into_response((self.status, self.text)))
+        let BodyRejection {
+            status,
+            text,
+            #[cfg(feature = "json")]
+            fields,
+        } = self;
+        let res = crate::cache::unshared(crate::http::IntoResponse::into_response((status, text)));
+        #[cfg(feature = "json")]
+        if let Some(fields) = fields {
+            let mut res = res;
+            fields.refuse(&mut res);
+            return res;
+        }
+        res
     }
 }
 
@@ -487,21 +547,27 @@ pub fn pieces_up_to(body: Body, max: usize) -> Pieces {
 }
 
 std::thread_local! {
-    /// What a read of the request body waited for during the handler's poll that the deadline is
-    /// making ([`crate::page`]'s `within_deadline` and `within_late`): set by [`Arriving`] and
-    /// [`reading_past`], cleared before each poll.
+    /// What the handler waited for during the poll of it that the deadline is making
+    /// ([`crate::page`]'s `within_deadline` and `within_late`): set by [`Arriving`],
+    /// [`reading_past`] and [`wait_held`], cleared before each poll.
     static WAITED: std::cell::Cell<Waited> = const { std::cell::Cell::new(Waited::Nothing) };
+    /// Whether the poll under way is the one a passed deadline makes for a kept answer
+    /// ([`LastPoll`]).
+    static LAST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// What the handler's last poll waited for of the request body, for the deadline's answer.
+/// What the handler's last poll waited for, for the deadline's answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Waited {
-    /// Nothing of the body.
+    /// Nothing the deadline's answer differs by.
     Nothing,
     /// The client, to send more of the body.
     Body,
     /// The client, to send more of a body over its limit, read past so the client reads the 413.
     PastLimit(Over),
+    /// A handler with a kept answer behind it ([`crate::kept::Again::hold`]), which gives that
+    /// answer when it is polled once more ([`LastPoll`]).
+    Held,
 }
 
 /// The limit a body read past went over, as the reader's own error says it.
@@ -549,9 +615,40 @@ pub(crate) fn forget_wait() {
     WAITED.set(Waited::Nothing);
 }
 
-/// What the handler's last poll waited for of the request body.
+/// What the handler's last poll waited for.
 pub(crate) fn waited() -> Waited {
     WAITED.get()
+}
+
+/// Marks that the poll under way waits for a handler with a kept answer behind it.
+pub(crate) fn wait_held() {
+    if WAITED.get() == Waited::Nothing {
+        WAITED.set(Waited::Held);
+    }
+}
+
+/// While it is there, the poll under way is the last one of a request whose deadline has passed: a
+/// handler with a kept answer behind it gives that answer now. Kept apart from [`WAITED`], which a
+/// deadline inside the one that passed clears before its own poll. It is for the thread, so it is not
+/// `Send`: a request's future cannot hold it over a wait, while other requests run there.
+pub(crate) struct LastPoll(std::marker::PhantomData<*const ()>);
+
+impl LastPoll {
+    pub(crate) fn begin() -> Self {
+        LAST.set(true);
+        LastPoll(std::marker::PhantomData)
+    }
+
+    pub(crate) fn under_way() -> bool {
+        LAST.get()
+    }
+}
+
+impl Drop for LastPoll {
+    /// Also when the poll panics: the thread goes on to other requests.
+    fn drop(&mut self) {
+        LAST.set(false);
+    }
 }
 
 /// `fut`, a read of a body over `over`'s limit that is read past: a poll of it that waits marks
@@ -875,6 +972,47 @@ mod tests {
         assert_eq!(bytes_up_to(Body::from("12345"), 5).await.unwrap().as_deref(), Some(&b"12345"[..]));
         assert_eq!(bytes_up_to(streamed(&["12", "345"]), 5).await.unwrap().as_deref(), Some(&b"12345"[..]));
         assert_eq!(bytes_up_to(Body::empty(), 0).await.unwrap().as_deref(), Some(&b""[..]));
+    }
+
+    /// The field a refusal names is the answer's only while that is the refusal as it was made: a
+    /// layer that says another status or another text answers with its own.
+    #[cfg(feature = "json")]
+    #[test]
+    fn a_refused_field_is_named_only_by_the_refusal_as_it_was_made() {
+        let made = || {
+            super::BodyRejection::new(StatusCode::BAD_REQUEST, "qty: is required")
+                .with_field("qty".into(), "is required".into())
+                .into_response()
+        };
+        assert!(super::RefusedField::of(&made()).is_some());
+        let mut res = made();
+        *res.status_mut() = StatusCode::FORBIDDEN;
+        assert!(super::RefusedField::of(&res).is_none(), "another status");
+        let mut res = made();
+        *res.body_mut() = Body::from("not today");
+        assert!(super::RefusedField::of(&res).is_none(), "another text");
+    }
+
+    /// A poll that waits for the body and for a handler with a kept answer behind it is known by
+    /// the first of the two, which the deadline answers for.
+    #[test]
+    fn a_poll_that_waits_twice_is_known_by_its_first_wait() {
+        use super::{forget_wait, wait_held, waited, Arriving, Waited};
+        let wait_for_body = || {
+            let mut body = Arriving(Body::from_stream(stream::pending::<Result<Bytes, std::io::Error>>()));
+            let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+            assert!(http_body::Body::poll_frame(std::pin::Pin::new(&mut body), &mut cx).is_pending());
+        };
+        forget_wait();
+        wait_for_body();
+        assert_eq!(waited(), Waited::Body);
+        wait_held();
+        assert_eq!(waited(), Waited::Body);
+        forget_wait();
+        wait_held();
+        wait_for_body();
+        assert_eq!(waited(), Waited::Held);
+        forget_wait();
     }
 
     #[tokio::test]
@@ -1225,6 +1363,26 @@ mod tests {
         let bytes = (0..3000).map(|n| Ok::<_, std::io::Error>(Bytes::from(vec![b'a' + (n % 26) as u8])));
         let want: Vec<u8> = (0..3000).map(|n| b'a' + (n % 26) as u8).collect();
         assert_eq!(all(&mut pieces_up_to(Body::from_stream(stream::iter(bytes)), 3000)).await, Ok(want), "a byte at a time");
+    }
+
+    /// A body's stream is not asked for more once it has ended: it may panic then, as a stream is
+    /// allowed to.
+    #[tokio::test]
+    async fn a_body_s_stream_is_not_polled_past_its_end() {
+        let mut polls = 0;
+        let once = stream::poll_fn(move |_| {
+            polls += 1;
+            std::task::Poll::Ready(match polls {
+                1 => Some(Ok::<_, std::io::Error>(Bytes::from_static(b"12"))),
+                2 => None,
+                _ => panic!("polled past its end"),
+            })
+        });
+        let mut pieces = pieces_up_to(Body::from_stream(once), 5);
+        assert_eq!(pieces.chunk().await.unwrap().as_deref(), Some(&b"12"[..]));
+        for _ in 0..2 {
+            assert_eq!(pieces.chunk().await.unwrap(), None);
+        }
     }
 
     /// Over the limit is a 413 at the piece that went over (none of it handed out) and at every

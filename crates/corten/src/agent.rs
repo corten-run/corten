@@ -84,7 +84,7 @@
 //! a cookie-only `Identify` that answers [`Refused::sign_in`](crate::Refused::sign_in) gives an
 //! agent a `Bearer` challenge it cannot meet, since that `Identify` never reads a token. A rule
 //! the tools share with routes is a caller type over the token-reading one (below). A refusal is
-//! answered from that one [`Refused`](crate::Refused): its status (401, 403, 429, or 503 when who
+//! answered from that one [`Refused`](crate::Refused): its status (401, 403, 404, 429, or 503 when who
 //! is asking cannot be known now), its message, and its `WWW-Authenticate` or `Retry-After`, in
 //! JSON-RPC's envelope. Every tool of an endpoint takes the same first argument, `()` for anyone or
 //! a `Caller<T>`, and an endpoint whose tools take one identifies every request to it
@@ -306,11 +306,12 @@
 //! `ToJson` by hand too, beside its `ToJsonSchema`, two impls you keep in step (deriving `ToJson`
 //! beside a hand-written schema is E0119). A hand-written one writes exactly one JSON object. An
 //! output derived over types whose `ToJson` Corten or serde writes (every field, at any depth) goes
-//! into the response as written, unparsed; one that is, or holds, a `ToJson` or map key written by
-//! hand is parsed first, in every build, and one that is not one JSON object is the tool's internal
-//! error, logged with the tool's name, the output's size and the fault, not its data. A debug build
-//! (`corten dev`, tests without `--release`) parses every output and answers one that is not one
-//! object with the app's 500 and a log line naming the tool, so a test stops at it.
+//! into the response as written, unparsed; one that is, or holds, a `ToJson`, a `ToJsonMembers` or
+//! a map key written by hand, or a flattened field whose type is a type parameter or a
+//! `dyn ToJsonMembers`, is parsed first, in every build, and one that is not one JSON object is the
+//! tool's internal error, logged with the tool's name, the output's size and the fault, not its
+//! data. A debug build (`corten dev`, tests without `--release`) parses every output and answers one
+//! that is not one object with the app's 500 and a log line naming the tool, so a test stops at it.
 //!
 //! An output that derives only serde's `Serialize`, beside a schema written by hand, does not
 //! compile:
@@ -440,6 +441,56 @@ impl From<serde_json::Error> for ToolError {
     }
 }
 
+/// What a function shared with the app's handlers failed with (`load(&db, id).await?` in a tool, where
+/// `load` answers a [`corten::Result`](crate::Result)), by its status: a 409, 410, 412 or 429 is
+/// `Refused`, a 401 or 403 `Forbidden`, a 502, 503 or 504 `Upstream` and another 4xx `Invalid`, with
+/// the message a JSON client of a route would get: the error's own for a 4xx, which is written for
+/// the client, and the status's reason for the rest. Any other status is `Internal`: logged, and the
+/// agent only sees "internal error".
+///
+/// A route's own tool ([`Tools::from_route`]) fails by the same statuses, except that a redirect it
+/// answers is `Invalid`, where a 3xx given to an error here is `Internal`; that its 403 with a
+/// `Bearer` challenge that says `error="insufficient_scope"` is the endpoint's own 403 for that
+/// scope; and that its 401 can be the endpoint's own 401, with the challenge that tells a client
+/// where to get a token. Here a 401 or a 403 is always `Forbidden`, a result of the tool like any
+/// other ([`ToolError::InsufficientScope`] is the failure that names a scope). A tool that needs a
+/// caller takes a [`crate::Caller`], and the endpoint then answers the 401 before the tool runs.
+///
+/// ```
+/// use corten::{agent::{ToolError, Tools}, http::StatusCode, prelude::*, Error};
+///
+/// #[derive(FromJson)]
+/// struct Find { id: u32 }
+/// #[derive(ToJson)]
+/// struct Item { name: String }
+///
+/// /// What the item's page and its tool both read.
+/// async fn load(id: u32) -> corten::Result<Item> {
+///     Err(Error::new(format!("no item {id}")).with_status(StatusCode::NOT_FOUND))
+/// }
+///
+/// let _ = Tools::new("shop", "1.0").read_tool("item", "An item", |(), find: Find| async move { Ok(load(find.id).await?) });
+/// # let error = tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(load(7)).err().unwrap();
+/// # assert!(matches!(ToolError::from(error), ToolError::Invalid(message) if message == "no item 7"));
+/// ```
+impl From<crate::Error> for ToolError {
+    fn from(error: crate::Error) -> Self {
+        let status = error.status_code();
+        if !status.is_client_error() && !upstream(status) {
+            // Whole, so its log line names each cause under it.
+            return ToolError::Internal(error.into());
+        }
+        // The answer a handler would make of it: logged, with only what a client may be told.
+        let res = error.into_response();
+        let message = res.extensions().get::<crate::Failed>().map(|failed| &*failed.0);
+        let message = crate::api::shown(res.status(), message, false).to_owned();
+        if res.status() == StatusCode::UNAUTHORIZED {
+            return ToolError::Forbidden(message);
+        }
+        route_failure(res.status(), res.headers().get(header::RETRY_AFTER), Some(message))
+    }
+}
+
 type BoxFuture<T> = Pin<Box<dyn Future<Output = Result<T, Ran>> + Send>>;
 /// A tool, given who is calling (`()` or a [`crate::Caller`]): its output as JSON text.
 type Handler<A> = Arc<dyn Fn(A, Value) -> BoxFuture<String> + Send + Sync>;
@@ -462,17 +513,24 @@ type RouteHandler = Arc<dyn Fn(Value, Forward, &crate::router::Reentry) -> BoxFu
 /// request itself went through:
 ///
 /// - A rate limit of each client's requests, whatever their route (the app's, or an area's around
-///   both the endpoint and the route), may skip counting a marked request, so a tool call spends
-///   what its MCP request spent and no more. A limit of a route's or a method's requests never
-///   counted the MCP request, which went to the endpoint's path as a `POST`: it must count and
-///   limit the call, or an agent gets past it without end.
+///   both the endpoint and the route), may skip counting a marked request only where it counted
+///   that MCP request against the same client (a limit by caller may find another there, or none),
+///   so a tool call spends what its MCP request spent and no more. A limit of a route's or a
+///   method's requests never counted the MCP request, which went to the endpoint's path as a
+///   `POST`: it must count and limit the call, or an agent gets past it without end.
 /// - A concurrency limit should not take a second place for a marked request where the MCP
-///   request holds one of the same places: it holds it while its call is answered, and with no
-///   place left the call would wait for one until the request's deadline ends it. A limit of one
-///   route's places, which the MCP request holds none of, takes one for the call.
+///   request holds one of the same places until it is answered, as in the sample below (a permit
+///   kept in the request's extensions is released before the call): with no place left the call
+///   would wait for one until the request's deadline ends it. A limit of one route's places, which
+///   the MCP request holds none of, takes one for the call.
 /// - An authorization check must not take the mark as authorization. It says what the request
 ///   is, not who sent it: the route's [`Identify`](crate::Identify) finds the caller from the
 ///   credentials the client sent with the MCP request, which the call carries, as for any request.
+/// - A count of each client's requests kept in a caller's lookup ([`Identify`](crate::Identify))
+///   must count the call. Often nothing else looks that caller up for the MCP request (an endpoint
+///   whose tools take no caller, or a caller found another way), so a lookup that skipped a marked
+///   request would let an agent past the limit without end. Where the endpoint or a middleware does
+///   look it up, one client request counts twice: allow for it in the limit.
 ///
 /// A middleware that only adds headers to its answer (caching headers, a request id) may pass a
 /// marked request on at once: a tool's result takes nothing of them. Of its route's answer a call
@@ -497,7 +555,7 @@ type RouteHandler = Arc<dyn Fn(Value, Forward, &crate::router::Reentry) -> BoxFu
 /// impl Middleware for Limits {
 ///     async fn call(&self, req: Request, next: impl Next) -> Response {
 ///         if req.extensions().get::<ToolCall>().is_some() {
-///             // Counted, and holding its place, as the MCP request that asked for it.
+///             // Given to the app, so the MCP request was counted here and holds its place.
 ///             return next.run(req).await;
 ///         }
 ///         self.counted.fetch_add(1, Ordering::Relaxed);
@@ -655,9 +713,9 @@ fn forwarded(name: &HeaderName) -> bool {
 }
 
 /// A route that is an MCP tool: written by `#[corten::routes]` for a route that says
-/// `tool = "name"` (its `GET`, read-only, or its one other method) or `tool(idempotent) = "name"`
-/// (a write that a retried call repeats safely). Not a public API: add it with
-/// [`Tools::from_route`].
+/// `tool = "name"` (its `GET`, read-only, or its one other method), `tool(idempotent) = "name"`
+/// (a write that a retried call repeats safely) or `tool(get) = "name"` (its `GET`, beside its
+/// writes). Not a public API: add it with [`Tools::from_route`].
 ///
 /// A route's handler for another method reads the tool's input with its last argument, a
 /// `Json<T>` or a `Form<T>`, or reads no body (its arguments read only the head, the URL or the
@@ -703,8 +761,9 @@ fn forwarded(name: &HeaderName) -> bool {
 /// # fn main() {}
 /// ```
 ///
-/// A path or query parameter and a body field of one name would be one argument with two meanings,
-/// so they do not compile, by the names the URL and the body read (a body field's serde rename):
+/// A path or query parameter of the tool's input and a body field of one name would be one argument
+/// with two meanings, so they do not compile, by the names the URL and the body read (a body field's
+/// serde rename):
 ///
 /// ```compile_fail,E0080
 /// use corten::prelude::*;
@@ -749,6 +808,57 @@ fn forwarded(name: &HeaderName) -> bool {
 /// mod routes {
 ///     #[route("/items/{id}", post = save, tool(idempotent) = "items.save", tool_output = Saved)]
 ///     pub struct Item { pub id: String }
+/// }
+/// # fn main() {}
+/// ```
+///
+/// A write beside a `get` takes no query parameter a request may leave out, since those are the
+/// page's or the read's, so one may have a body field's name:
+///
+/// ```
+/// use corten::prelude::*;
+///
+/// #[derive(FromJson)]
+/// struct New { name: String }
+/// #[derive(ToJson)]
+/// struct Customer { name: String }
+///
+/// async fn search(Params(at): Params<routes::Customers>) -> JsonResult<Customer> {
+///     Ok(Json(Customer { name: at.name.unwrap_or_default() }))
+/// }
+/// async fn create(Json(new): Json<New>) -> JsonResult<Customer> {
+///     Ok(Json(Customer { name: new.name }))
+/// }
+///
+/// #[corten::routes]
+/// mod routes {
+///     #[route("/customers", get = search, post = create, tool = "customers.create", tool_output = Customer)]
+///     pub struct Customers { pub name: Option<String> } // GET /customers?name=ada
+/// }
+/// # fn main() {}
+/// ```
+///
+/// One the route requires is the write's too, so it may not:
+///
+/// ```compile_fail,E0080
+/// use corten::prelude::*;
+///
+/// #[derive(FromJson)]
+/// struct New { name: String }
+/// #[derive(ToJson)]
+/// struct Customer { name: String }
+///
+/// async fn search(Params(at): Params<routes::Customers>) -> JsonResult<Customer> {
+///     Ok(Json(Customer { name: at.name }))
+/// }
+/// async fn create(Json(new): Json<New>) -> JsonResult<Customer> {
+///     Ok(Json(Customer { name: new.name }))
+/// }
+///
+/// #[corten::routes]
+/// mod routes {
+///     #[route("/customers", get = search, post = create, tool = "customers.create", tool_output = Customer)]
+///     pub struct Customers { pub name: String }
 /// }
 /// # fn main() {}
 /// ```
@@ -817,8 +927,79 @@ fn forwarded(name: &HeaderName) -> bool {
 /// }
 /// # fn main() {}
 /// ```
+///
+/// A route with a `get` and a write names a tool of each, and `tool_output(get)` and
+/// `tool_description(get)` say of the read's what the plain words say of the write's:
+///
+/// ```
+/// use corten::{agent::Tools, prelude::*};
+///
+/// #[derive(FromJson, ToJson)]
+/// struct Customer { name: String }
+/// #[derive(ToJson)]
+/// struct Found { customers: Vec<Customer> }
+///
+/// async fn search(Params(at): Params<routes::Customers>) -> JsonResult<Found> {
+///     let _tag = at.tag;
+///     Ok(Json(Found { customers: Vec::new() }))
+/// }
+/// async fn create(Json(customer): Json<Customer>) -> JsonResult<Customer> {
+///     Ok(Json(customer))
+/// }
+///
+/// #[corten::routes]
+/// mod routes {
+///     /// Creates a customer.
+///     #[route("/customers", get = search, post = create,
+///         tool(get) = "customers.search", tool_output(get) = Found, tool_description(get) = "Finds customers.",
+///         tool = "customers.create", tool_output = Customer)]
+///     pub struct Customers { pub tag: Option<String> }
+/// }
+///
+/// let tools = Tools::<()>::new("shop", "1.0").from_route::<routes::Customers>();
+/// ```
+///
+/// The read's output is held to its `get` handler's answer, as the write's is to its own:
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+///
+/// #[derive(FromJson, ToJson)]
+/// struct Customer { name: String }
+/// #[derive(ToJson)]
+/// struct Found { customers: Vec<Customer> }
+///
+/// async fn search() -> JsonResult<Found> {
+///     Ok(Json(Found { customers: Vec::new() }))
+/// }
+/// async fn create(Json(customer): Json<Customer>) -> JsonResult<Customer> {
+///     Ok(Json(customer))
+/// }
+///
+/// #[corten::routes]
+/// mod routes {
+///     #[route("/customers", get = search, post = create, tool(get) = "customers.search", tool_output(get) = Customer)]
+///     pub struct Customers;
+/// }
+/// # fn main() {}
+/// ```
 #[doc(hidden)]
 pub trait RouteTool: crate::Route {
+    /// Adds each tool the route names, its read's (`tool(get)`) before its own.
+    fn __add<A: Send + 'static>(tools: Tools<A>) -> Tools<A>;
+}
+
+/// The tool a route names with `tool = ".."`, for [`RouteToolOf`].
+#[doc(hidden)]
+pub struct __OwnTool;
+
+/// The tool a route names with `tool(get) = ".."`, for [`RouteToolOf`].
+#[doc(hidden)]
+pub struct __ReadTool;
+
+/// One tool of a route: `D` is [`__OwnTool`] or [`__ReadTool`]. Not a public API.
+#[doc(hidden)]
+pub trait RouteToolOf<D>: crate::Route {
     /// The tool's name.
     const __NAME: &'static str;
     /// `tool_description = ".."`, or the route's doc comment.
@@ -833,8 +1014,6 @@ pub trait RouteTool: crate::Route {
     const __BESIDE_GET: bool;
     /// Its handler answers a screen, whose `data` member is the output.
     const __SCREEN: bool;
-    /// Each path and query field's doc comment, by the name the input gives it.
-    const __URL_DOCS: &'static [(&'static str, &'static str)];
     /// The method the tool's call sends.
     fn __method() -> http::Method;
     /// Its path and query parameters (`FromUrl`'s).
@@ -926,19 +1105,20 @@ where
     T::__body(generator)
 }
 
-/// Fails the build, as a `const _` the routes module writes, when one of a route tool's path or
-/// query names (`keys`, a `#[route(query)]` set's and a `#[route(prefix)]` family's included) is
-/// a name its handler's body reads.
+/// Fails the build, as a `const _` the routes module writes, when a path or query name of a route
+/// tool's input (`keys`, a `#[route(query)]` set's included) is a name its handler's body reads:
+/// the names [`route_input`] takes, so not a `#[route(prefix)]` family's, nor, for a write beside
+/// a `get`, one a request may leave out.
 #[doc(hidden)]
-pub const fn __route_input_check<H, T, S>(keys: &[crate::route::__private::Key], _: &H)
+pub const fn __route_input_check<H, T, S>(keys: &[crate::route::__private::Key], beside_get: bool, _: &H)
 where
     H: crate::route::__private::RouteHandler<T, S>,
     T: RouteToolBodyArgs,
 {
-    no_body_name(keys, T::__FIELD_NAMES);
+    no_body_name(keys, beside_get, T::__FIELD_NAMES);
 }
 
-const fn no_body_name(keys: &[crate::route::__private::Key], body: &[&str]) {
+const fn no_body_name(keys: &[crate::route::__private::Key], beside_get: bool, body: &[&str]) {
     use crate::route::__private::Key;
     let mut at = 0;
     while at < keys.len() {
@@ -946,30 +1126,23 @@ const fn no_body_name(keys: &[crate::route::__private::Key], body: &[&str]) {
             Key::Name(name) | Key::ReadOnly(name) => {
                 let mut field = 0;
                 while field < body.len() {
-                    if same_text(name.as_bytes(), body[field].as_bytes(), false) {
+                    if same_text(name.as_bytes(), body[field].as_bytes()) {
                         panic!("a route tool's path or query parameter and its body read one name, one argument with two meanings: rename one");
                     }
                     field += 1;
                 }
             }
-            Key::Prefix(prefix) => {
-                let mut field = 0;
-                while field < body.len() {
-                    if same_text(prefix.as_bytes(), body[field].as_bytes(), true) {
-                        panic!("a route tool's body reads a name its #[route(prefix)] family reads: rename one");
-                    }
-                    field += 1;
-                }
-            }
-            Key::Set(set) => no_body_name(set, body),
+            Key::Optional(_) if beside_get => {}
+            Key::Set(set) | Key::Optional(set) => no_body_name(set, beside_get, body),
+            Key::Prefix(_) => {}
         }
         at += 1;
     }
 }
 
-/// `a` is `b`, or with `prefix` starts it.
-const fn same_text(a: &[u8], b: &[u8], prefix: bool) -> bool {
-    if a.len() > b.len() || (!prefix && a.len() != b.len()) {
+/// `a` is `b`.
+const fn same_text(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
         return false;
     }
     let mut at = 0;
@@ -1102,14 +1275,14 @@ fn pieces(written: &'static str) -> Vec<Piece> {
     out
 }
 
-/// `R`'s input as one object, its definitions in `generator`, where each of its properties goes,
+/// `R`'s input to its tool `D` as one object, its definitions in `generator`, where each property goes,
 /// and whether its body is a form: its path's and query's parameters as `FromUrl` describes them
 /// (a `#[route(query)]` set's each, by its own name), each with its field's doc comment, then its
 /// body's fields. A `#[route(prefix)]` family, whose names are data, is not in it, nor, for a write
 /// beside a `get`, is a query parameter a request may leave out, which the page reads: the call
 /// sends neither. Panics where two have one name (a flattened body field's, which the build's check does not
 /// see).
-fn route_input<R: RouteTool>(generator: &mut Generator) -> (Value, BTreeMap<String, Place>, Option<bool>) {
+fn route_input<R: RouteToolOf<D>, D>(generator: &mut Generator) -> (Value, BTreeMap<String, Place>, Option<bool>) {
     let mut parameters = crate::route::__private::Parameters {
         generator: std::mem::take(generator),
         required_only: R::__BESIDE_GET,
@@ -1124,7 +1297,7 @@ fn route_input<R: RouteTool>(generator: &mut Generator) -> (Value, BTreeMap<Stri
         let name = parameter["name"].as_str().expect("a parameter has a name").to_owned();
         let place = if parameter["in"] == "path" { Place::Path } else { Place::Query };
         let mut schema = parameter["schema"].clone();
-        if let Some((_, doc)) = R::__URL_DOCS.iter().find(|(field, _)| *field == name) {
+        if let Some(doc) = parameter.get("description").and_then(Value::as_str) {
             schema = crate::json::schema::__private::described(schema, doc);
         }
         if parameter.get("required") == Some(&Value::Bool(true)) {
@@ -1158,9 +1331,10 @@ fn route_input<R: RouteTool>(generator: &mut Generator) -> (Value, BTreeMap<Stri
     (input, places, form)
 }
 
-/// `R`'s input as `corten::types` declares it (`Types::tools`).
-fn route_input_type<R: RouteTool>(generator: &mut Generator) -> Value {
-    generator.define::<R>(true, R::__INPUT_NAME, |generator| route_input::<R>(generator).0)
+/// `R`'s input to its tool `D` as `corten::types` declares it (`Types::tools`): a type for each tool,
+/// since a route's two take different ones.
+fn route_input_type<R: RouteToolOf<D>, D>(generator: &mut Generator) -> Value {
+    generator.define::<(R, D)>(true, R::__INPUT_NAME, |generator| route_input::<R, D>(generator).0)
 }
 
 /// The text a scalar argument is written as in a path or a query: a string's own, a number's or a
@@ -1287,7 +1461,8 @@ fn is_media(headers: &HeaderMap, media: &str) -> bool {
 /// the media type are read before the body: a success that is not JSON is the tool's internal
 /// error, its body not read. Its output is read whole, as a tool's written by a closure is, and
 /// parsed, so what goes into the JSON-RPC envelope is one JSON value, whatever a middleware did to
-/// the route's bytes. Arguments that give a path another of the app's routes answers (`new`
+/// the route's bytes; a release build does not parse again what Corten's own writer wrote and
+/// nothing took since ([`crate::body::Body::json`]). Arguments that give a path another of the app's routes answers (`new`
 /// beside `{id}`) are the caller's to correct, `Invalid`; a route the app does not serve is the
 /// app's fault, `Internal`, whatever the arguments. The request is sent as this is called, not
 /// when its future is first polled, so a call borrows the routes and the tool's input for that
@@ -1347,6 +1522,7 @@ async fn route_output(answering: crate::router::Answering, screen: bool) -> Resu
         let media = parts.headers.get(header::CONTENT_TYPE).and_then(|value| value.to_str().ok()).unwrap_or("");
         return Err(Ran::Corten(ToolError::internal(format!("its route answered {media:?}, not JSON"))));
     }
+    let json_well_formed = body.json_well_formed();
     let body = crate::body::to_bytes(body, usize::MAX).await.map_err(|error| Ran::Corten(ToolError::internal(error)))?;
     if screen {
         #[derive(serde::Deserialize)]
@@ -1359,8 +1535,11 @@ async fn route_output(answering: crate::router::Answering, screen: bool) -> Resu
             .map_err(|error| Ran::Corten(ToolError::internal(format!("its route's screen has no data: {error}"))))?;
         Ok(screen.data.get().to_owned())
     } else {
-        serde_json::from_slice::<serde::de::IgnoredAny>(&body)
-            .map_err(|error| Ran::Corten(ToolError::internal(format!("its route answered JSON that does not parse: {error}"))))?;
+        if cfg!(debug_assertions) || !json_well_formed {
+            serde_json::from_slice::<serde::de::IgnoredAny>(&body).map_err(|error| {
+                Ran::Corten(ToolError::internal(format!("its route answered JSON that does not parse: {error}")))
+            })?;
+        }
         String::from_utf8(body.into()).map_err(|error| Ran::Corten(ToolError::internal(error)))
     }
 }
@@ -1413,6 +1592,11 @@ async fn route_refusal(parts: http::response::Parts, body: crate::http::Body) ->
     }
 }
 
+/// A status that says a service the server calls failed.
+fn upstream(status: StatusCode) -> bool {
+    matches!(status, StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT)
+}
+
 /// A route's failure as its tool's, by its status (but a 401, and a 403 for a scope,
 /// [`route_refusal`]), with the Problem Details `detail` the route answered a data client with as the
 /// message, or the status's reason: 409, 410, 412 and 429 a state that moved on; 403 a caller the
@@ -1434,7 +1618,7 @@ fn route_failure(status: StatusCode, retry_after: Option<&HeaderValue>, detail: 
             ToolError::Refused(message)
         }
         StatusCode::FORBIDDEN => ToolError::Forbidden(message),
-        StatusCode::BAD_GATEWAY | StatusCode::SERVICE_UNAVAILABLE | StatusCode::GATEWAY_TIMEOUT => ToolError::Upstream(message),
+        status if upstream(status) => ToolError::Upstream(message),
         status if status.is_redirection() => ToolError::Invalid("its route answered a redirect, which is no tool result".into()),
         status if status.is_client_error() => ToolError::Invalid(message),
         status => ToolError::internal(format!("its route answered {status}: {message}")),
@@ -2260,6 +2444,9 @@ pub struct Tools<A = ()> {
     /// The views as the endpoint serves them, written once when the route is made; `None` for an
     /// endpoint without one, which answers as if MCP Apps did not exist.
     served: Option<Arc<Served>>,
+    /// `tools/list`'s result, written once when the route is made, after which no tool is added
+    /// (the tools are shared by then); empty until then.
+    listed: Arc<str>,
     /// The app's routes, for an endpoint with a route tool ([`Tools::from_route`]), whose call takes
     /// what the request forwards ([`Forward`]) through them and answers for the request's sender
     /// alone. Given once the routes are made, each per-core worker's to its own copy of the
@@ -2279,6 +2466,7 @@ impl<A> Clone for Tools<A> {
             named: self.named.clone(),
             uis: self.uis.clone(),
             served: self.served.clone(),
+            listed: self.listed.clone(),
             routes: self.routes.clone(),
         }
     }
@@ -2300,6 +2488,7 @@ impl<A> Tools<A> {
             challenge: Arc::default(),
             uis: Vec::new(),
             served: None,
+            listed: Arc::from(""),
             routes: None,
         }
     }
@@ -2456,7 +2645,8 @@ impl<A: Send + 'static> Tools<A> {
         let handler: Handler<A> = Arc::new(move |caller, args| {
             let handler = handler.clone();
             Box::pin(async move {
-                let input: I = serde_json::from_value(args).map_err(|error| Ran::Corten(error.into()))?;
+                // As a JSON body is read, with its bound on how many types a value is read through.
+                let input: I = crate::json::nest::from_value(args).map_err(|error| Ran::Corten(error.into()))?;
                 let output = handler(caller, input).await.map_err(Ran::Tool)?;
                 // A value in the output that its `ToJson` cannot write (a field whose own
                 // `Serialize` fails) panics there; the call answers it as the tool's internal
@@ -2483,7 +2673,8 @@ impl<A: Send + 'static> Tools<A> {
     }
 
     /// Adds the route `R` as a tool, which its routes module names one (`#[route("/items/{id}",
-    /// post = save, tool = "alerts.create", tool_output = AlertSet)]`): the tool's input is the
+    /// post = save, tool = "alerts.create", tool_output = AlertSet)]`); a route that says
+    /// `tool(get) = ".."` beside `tool = ".."` adds both. The tool's input is the
     /// route's path and query parameters and its handler's body, its output what the handler
     /// answers a data client, and a call is a request to the route, sent through the app's routes
     /// and the route's stages (its deadline and policy, and the app's and its area's or API's
@@ -2509,10 +2700,16 @@ impl<A: Send + 'static> Tools<A> {
     /// When a tool of its name is added already, when its route's body is not a struct, or when a
     /// path or query parameter and a body field have one name (a flattened field, which the build
     /// cannot see).
-    pub fn from_route<R: RouteTool>(mut self) -> Self {
+    pub fn from_route<R: RouteTool>(self) -> Self {
+        R::__add(self)
+    }
+
+    /// Adds `R`'s tool `D`, for [`RouteTool::__add`]. Not a public API.
+    #[doc(hidden)]
+    pub fn __add_route_tool<R: RouteToolOf<D>, D>(mut self) -> Self {
         let name = R::__NAME;
         let mut generator = Generator::new();
-        let (input, places, form) = route_input::<R>(&mut generator);
+        let (input, places, form) = route_input::<R, D>(&mut generator);
         generator.missing(&format!("tool {name}'s input"));
         let definitions = generator.definitions();
         let mut input_schema = input;
@@ -2536,11 +2733,11 @@ impl<A: Send + 'static> Tools<A> {
             description: R::__DESCRIPTION.into(),
             input_schema,
             output_schema: R::__output_schema(),
-            input_type: route_input_type::<R>,
+            input_type: route_input_type::<R, D>,
             output_type: R::__output_type,
             read_only: R::__method() == http::Method::GET,
             idempotent,
-            // Parsed by the call ([`route_call`]), so not again.
+            // The call parsed it where it had to ([`route_call`]), so not again.
             well_formed: true,
             handler: ToolHandler::Route(handler),
         };
@@ -2572,6 +2769,8 @@ impl<A: Send + 'static> Tools<A> {
         if !tools.uis.is_empty() {
             tools.served = Some(Arc::new(Served::new(&tools.name, &std::mem::take(&mut tools.uis), &tools.tools)));
         }
+        // The list of tools too, which no request changes: each answer copies the text.
+        tools.listed = json!({ "tools": tools.list() }).to_string().into();
         let companion = tools.authorization.clone().map(|authorization| {
             let challenge = tools.challenge.clone();
             crate::route::Companion(Arc::new(move |path| authorization.serve(path, &challenge)))
@@ -2705,7 +2904,7 @@ impl<A: Send + 'static> Tools<A> {
                 })
             }
             "ping" => json!({}),
-            "tools/list" => json!({ "tools": self.list() }),
+            "tools/list" => return answer(reply_raw(&id, &self.listed)),
             "resources/list" | "resources/read" | "resources/templates/list" if self.served.is_some() => {
                 let served = self.served.as_deref().expect("an endpoint with views");
                 let result = match method {
@@ -2750,6 +2949,9 @@ impl<A: Send + 'static> Tools<A> {
                 tracing::error!(error, "corten: who is asking the MCP endpoint cannot be known");
                 let message = "who is asking cannot be known now".to_string();
                 return rpc_error(Value::Null, StatusCode::SERVICE_UNAVAILABLE, -32603, message);
+            }
+            Told::Misplaced => {
+                return rpc_error(Value::Null, StatusCode::INTERNAL_SERVER_ERROR, -32603, "internal error".into());
             }
         };
         let invalid = status == StatusCode::UNAUTHORIZED && sent_bearer(headers);
@@ -2814,6 +3016,7 @@ impl<A: Send + 'static> Tools<A> {
         let message = message.unwrap_or(match status {
             StatusCode::UNAUTHORIZED => "unauthorized",
             StatusCode::FORBIDDEN => "not allowed",
+            StatusCode::NOT_FOUND => "not found",
             StatusCode::TOO_MANY_REQUESTS => "too many requests",
             _ => "refused",
         });
@@ -2860,6 +3063,7 @@ impl<A: Send + 'static> Tools<A> {
         value.value().clone()
     }
 
+    /// Each tool as `tools/list` names it, in the order of their names, for [`Tools::route`].
     fn list(&self) -> Vec<Value> {
         self.tools
             .iter()
@@ -3132,6 +3336,35 @@ mod tests {
         assert!(matches!(refused(crate::Refusal::Upstream, "no answer"), ToolError::Upstream(m) if m == "no answer"));
     }
 
+    /// A function's `corten::Error` in a tool is a failure of the tool by its status, a 401 too, and
+    /// tells the agent what a JSON client of a route is told: never a 5xx's message.
+    #[test]
+    fn an_error_shared_with_a_handler_is_its_tool_s_failure_by_status() {
+        use crate::{Error, Refused};
+        let of = |status, message: &'static str| ToolError::from(Error::new(message).with_status(status));
+        assert!(matches!(of(StatusCode::NOT_FOUND, "no item 7"), ToolError::Invalid(m) if m == "no item 7"));
+        assert!(matches!(of(StatusCode::CONFLICT, "moved on"), ToolError::Refused(m) if m == "moved on"));
+        assert!(matches!(of(StatusCode::BAD_GATEWAY, "db7 refused"), ToolError::Upstream(m) if m == "Bad Gateway"));
+        assert!(matches!(ToolError::from(Error::not_found()), ToolError::Invalid(m) if m == "Not Found"));
+        assert!(matches!(ToolError::from(Error::new("db7 is down")), ToolError::Internal(e) if e.to_string() == "db7 is down"));
+        // A refusal keeps its message and its wait; hidden behind another status, only that status.
+        let refused = |refused: Refused| ToolError::from(Error::from(refused));
+        assert!(
+            matches!(refused(Refused::forbidden().message("not your order")), ToolError::Forbidden(m) if m == "not your order")
+        );
+        assert!(matches!(
+            refused(Refused::too_many(std::time::Duration::from_secs(9))),
+            ToolError::Refused(m) if m == "Too Many Requests; Retry-After: 9"
+        ));
+        assert!(matches!(
+            refused(Refused::unauthorized(crate::Challenge::bearer("items"))),
+            ToolError::Forbidden(m) if m == "Unauthorized"
+        ));
+        assert!(matches!(refused(Refused::unavailable("db7 is down")), ToolError::Upstream(m) if m == "Service Unavailable"));
+        let hidden = Error::from(Refused::forbidden()).with_status(StatusCode::NOT_FOUND);
+        assert!(matches!(ToolError::from(hidden), ToolError::Invalid(m) if m == "Not Found"));
+    }
+
     #[derive(crate::json::ToJson)]
     struct Pong {
         pong: bool,
@@ -3278,6 +3511,42 @@ mod tests {
         Ok(crate::Json(DerivedValue { value: String::new() }))
     }
 
+    /// A lot, by its number.
+    #[derive(crate::json::FromJson)]
+    #[serde(transparent)]
+    pub struct DerivedLot(u32);
+
+    impl std::fmt::Display for DerivedLot {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{}", self.0)
+        }
+    }
+
+    /// Where an item is, a set within [`DerivedPart`].
+    #[derive(serde::Deserialize, crate::Route)]
+    #[route(query)]
+    pub struct DerivedPlace {
+        /// The shelf it is on.
+        pub shelf: Option<u32>,
+    }
+
+    /// The part of an item to read, shared by routes as a set.
+    #[derive(serde::Deserialize, crate::Route)]
+    #[route(query)]
+    pub struct DerivedPart {
+        /// The section to read.
+        pub section: Option<String>,
+        /// The revision to read,
+        /// or the newest.
+        #[serde(rename = "rev")]
+        pub revision: Option<u32>,
+        pub plain: Option<String>,
+        /// The lot it came in.
+        pub lot: Option<DerivedLot>,
+        #[route(query)]
+        pub place: DerivedPlace,
+    }
+
     #[crate::routes(area = DerivedArea, state = DerivedState)]
     mod derived_routes {
         #[route("/derived")]
@@ -3290,6 +3559,9 @@ mod tests {
             pub id: String,
             /// Tags to echo.
             pub tag: Vec<String>,
+            /// Not the set's fields' description.
+            #[route(query)]
+            pub part: super::DerivedPart,
         }
 
         /// Saves a note on an item.
@@ -3326,7 +3598,8 @@ mod tests {
     /// that says `x-elsewhere` as unknown with a `Bearer` challenge that names another resource's
     /// metadata (`x-elsewhere: only`, that alone), refuses one that says `x-scoped` as unknown with
     /// a `Bearer` challenge that names the scope it needs, and spoils the answer to one that says
-    /// `x-garble` (JSON that does not parse) or `x-text` (not JSON). The 403 for a scope, and each
+    /// `x-garble` (JSON that does not parse), `x-array` (a non-object JSON value), `x-wrap` (the
+    /// same body through a stream wrapper) or `x-text` (not JSON). The 403 for a scope, and each
     /// challenge for another resource, names that resource's metadata.
     struct Seen(SeenPaths, bool);
 
@@ -3337,8 +3610,9 @@ mod tests {
             if !self.1 {
                 return next.run(req).await;
             }
-            let [deny, scope, unknown, garble, text] =
-                ["x-deny", "x-scope", "x-unknown", "x-garble", "x-text"].map(|name| req.headers().contains_key(name));
+            let [deny, scope, unknown, garble, array, wrap, text] =
+                ["x-deny", "x-scope", "x-unknown", "x-garble", "x-array", "x-wrap", "x-text"]
+                    .map(|name| req.headers().contains_key(name));
             if deny {
                 return crate::Refused::forbidden().message("denied by the area").into_response();
             }
@@ -3379,6 +3653,15 @@ mod tests {
             if garble {
                 res.headers_mut().remove(header::CONTENT_LENGTH);
                 *res.body_mut() = Body::from(r#"{"value":"#);
+            }
+            if array {
+                res.headers_mut().remove(header::CONTENT_LENGTH);
+                *res.body_mut() = Body::from("[]");
+            }
+            if wrap {
+                res.headers_mut().remove(header::CONTENT_LENGTH);
+                let body = std::mem::take(res.body_mut());
+                *res.body_mut() = Body::from_stream(body.into_data_stream());
             }
             if text {
                 res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
@@ -3456,6 +3739,30 @@ mod tests {
         assert_eq!(input["properties"]["id"]["description"], "The item's id.", "{input}");
         assert_eq!(input["properties"]["tag"]["type"], "array", "{input}");
         assert_eq!(input["properties"]["tag"]["description"], "Tags to echo.", "{input}");
+        // A set's fields have their own, by the names the query reads.
+        assert_eq!(input["properties"]["section"]["description"], "The section to read.", "{input}");
+        assert_eq!(input["properties"]["rev"]["description"], "The revision to read,\nor the newest.", "{input}");
+        assert!(input["properties"]["plain"].get("description").is_none(), "{input}");
+        assert_eq!(input["properties"]["shelf"]["description"], "The shelf it is on.", "a set within the set: {input}");
+        // A field's comment stands beside its type's own, not in its place.
+        assert_eq!(
+            input["properties"]["lot"],
+            json!({ "$ref": "#/$defs/DerivedLot", "description": "The lot it came in." }),
+            "{input}"
+        );
+        assert_eq!(input["$defs"]["DerivedLot"]["description"], "A lot, by its number.", "{input}");
+        // `corten::types` writes the same comments.
+        let tools = Tools::<()>::new("derived", "1.0").from_route::<derived_routes::DerivedItem>();
+        let ts = crate::types::Types::new().tools(&tools).typescript();
+        for declared in [
+            "  /** The section to read. */\n  section?:",
+            "  /**\n   * The revision to read,\n   * or the newest.\n   */\n  rev?:",
+            "  /** The shelf it is on. */\n  shelf?:",
+            "  /** The lot it came in. */\n  lot?: DerivedLot",
+            "/** A lot, by its number. */\nexport type DerivedLot",
+        ] {
+            assert!(ts.contains(declared), "{declared}: {ts}");
+        }
         let save = tool("derived.save");
         assert_eq!(save["annotations"]["readOnlyHint"], false);
         assert_eq!(save["annotations"]["idempotentHint"], true);
@@ -3515,6 +3822,139 @@ mod tests {
         let key = "6f1c1e1c-3c4f-4c51-9a3f-6f0b8f6e2a10";
         let order = derived_rpc(&router, call("derived.order", json!({ "sku": "a", "submit": key })), &ada).await;
         assert_eq!(order["result"]["structuredContent"]["value"], format!("a {key}"), "{order}");
+    }
+
+    async fn derived_page(crate::Params(at): crate::Params<numbered_api::Numbered>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("{} {:?}", at.shelf, at.limit) }))
+    }
+
+    /// A route tool whose parameters are not text.
+    #[crate::routes(api = NumberedApi)]
+    mod numbered_api {
+        #[route("/numbered")]
+        pub struct NumberedApi;
+
+        /// Reads a shelf.
+        #[route("/numbered/{shelf}", get = derived_page, tool = "numbered.get", tool_output = DerivedValue)]
+        pub struct Numbered {
+            pub shelf: u32,
+            pub limit: Option<u8>,
+        }
+    }
+
+    /// A route tool's failure is one text, the `detail` of its route's 400: the `fields` a client of
+    /// the route gets beside it say the same, and a tool's failure has no place for them.
+    #[tokio::test]
+    async fn a_route_tool_s_wrong_argument_is_the_detail_of_its_route_s_failure() {
+        let tools = Tools::<()>::new("numbered", "1.0").from_route::<numbered_api::Numbered>();
+        let app = crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0)));
+        let router = app.api(numbered_api::api).router();
+        let fits = derived_rpc(&router, call("numbered.get", json!({ "shelf": 7, "limit": 5 })), &[]).await;
+        assert_eq!(fits["result"]["structuredContent"]["value"], "7 Some(5)", "{fits}");
+        let wrong = derived_rpc(&router, call("numbered.get", json!({ "shelf": 7, "limit": 300 })), &[]).await;
+        assert_eq!(wrong["result"]["isError"], true, "{wrong}");
+        assert_eq!(
+            wrong["result"]["content"][0]["text"],
+            "invalid arguments: Failed to deserialize query string: limit: invalid value: string \"300\", expected u8",
+            "{wrong}"
+        );
+        assert!(!wrong.to_string().contains("fields"), "{wrong}");
+    }
+
+    /// A tree two types to an array, which ends: without the bound a deep one reads.
+    #[derive(crate::json::FromJson)]
+    pub struct DeepTree(#[allow(dead_code)] Option<Vec<DeepTree>>);
+
+    /// An `Option` of itself, which a value that is not `null` never ends.
+    #[derive(crate::json::FromJson)]
+    pub struct DeepLink(#[allow(dead_code)] Option<Box<DeepLink>>);
+
+    #[derive(crate::json::FromJson)]
+    #[allow(dead_code)]
+    pub struct DeepInput {
+        tree: Option<DeepTree>,
+        link: Option<DeepLink>,
+    }
+
+    async fn deep_save(_: crate::Json<DeepInput>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: "read".to_owned() }))
+    }
+
+    /// A newtype with a schema, which a tool's parameter needs.
+    #[derive(crate::json::FromJson)]
+    pub struct Held<T>(#[allow(dead_code)] T);
+    pub type Held4<T> = Held<Held<Held<Held<T>>>>;
+    pub type Held16<T> = Held4<Held4<Held4<Held4<T>>>>;
+    pub type Held31 = Held16<Held4<Held4<Held4<Held<Held<Held<u32>>>>>>>;
+    pub type Held32 = Held16<Held16<u32>>;
+
+    impl<T: std::fmt::Display> std::fmt::Display for Held<T> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.0.fmt(f)
+        }
+    }
+
+    async fn deep_read(_: crate::Params<deep_routes::DeepRead>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: "read".to_owned() }))
+    }
+
+    #[crate::routes]
+    mod deep_routes {
+        /// Saves a tree.
+        #[route("/deep", post = deep_save, tool = "deep.route", tool_output = DerivedValue)]
+        pub struct Deep;
+
+        /// Saves a tree, beside a read that is a tool of its own.
+        #[route("/deep-read", get = deep_read, post = deep_save,
+            tool(get) = "deep.read", tool_output(get) = DerivedValue, tool = "deep.beside", tool_output = DerivedValue)]
+        pub struct DeepRead {
+            /// Through 32 types, the `Option` among them.
+            pub at: Option<super::Held31>,
+            pub past: Option<super::Held32>,
+        }
+    }
+
+    /// A tool's input is read through at most 128 types inside one another, as a JSON body is: by a
+    /// tool of its own, reading or writing, and by a route's, whose handler reads it as its body.
+    /// The type that ends comes first, so a missing bound fails there. The arguments of a route's
+    /// read are its parameters, read through at most 32.
+    #[tokio::test]
+    async fn a_tool_s_input_past_the_nesting_bound_is_refused() {
+        let tools = Tools::<()>::new("deep", "1.0")
+            .tool("deep.own", "Saves a tree.", |_, _: DeepInput| async {
+                Ok::<_, ToolError>(DerivedValue { value: "read".to_owned() })
+            })
+            .read_tool("deep.look", "Reads a tree.", |_, _: DeepInput| async {
+                Ok::<_, ToolError>(DerivedValue { value: "read".to_owned() })
+            })
+            .from_route::<deep_routes::Deep>()
+            .from_route::<deep_routes::DeepRead>();
+        let mut routes = deep_routes::router();
+        routes.0 = routes.0.route("/mcp", tools.route::<()>().0);
+        let router = crate::App::new(routes).router();
+        let arrays = |n: usize| (0..n).fold(Value::Null, |inner, _| if inner.is_null() { json!([]) } else { json!([inner]) });
+        for (input, reads) in [(json!({ "at": 1 }), true), (json!({ "past": 1 }), false)] {
+            let answer = derived_rpc(&router, call("deep.read", input), &[]).await;
+            assert_eq!(answer["result"]["structuredContent"]["value"] == "read", reads, "{answer}");
+            assert_eq!(answer.to_string().contains("past: a value nests at most 32 types deep"), !reads, "{answer}");
+        }
+        for name in ["deep.own", "deep.look", "deep.route", "deep.beside"] {
+            for (input, reads) in [
+                // The field's `Option`, then two types to an array.
+                (json!({ "tree": arrays(63) }), true),
+                (json!({ "tree": arrays(64) }), false),
+                (json!({ "link": null }), true),
+                (json!({ "link": 1 }), false),
+            ] {
+                let said = format!("{name} {}", input.to_string().chars().take(12).collect::<String>());
+                let answer = derived_rpc(&router, call(name, input), &[]).await;
+                if reads {
+                    assert_eq!(answer["result"]["structuredContent"]["value"], "read", "{said}: {answer}");
+                } else {
+                    assert!(answer.to_string().contains("a value nests at most 128 types deep"), "{said}: {answer}");
+                }
+            }
+        }
     }
 
     /// The endpoint's route in an API inside the routes' area, for
@@ -3815,13 +4255,167 @@ mod tests {
         let unreadable = derived_rpc(&router, call("derived.save", json!({ "id": "7", "note": 5 })), &ada).await;
         assert!(text(&unreadable).starts_with("invalid arguments:"), "{unreadable}");
         assert_eq!(area_seen.lock().unwrap().len(), 3, "the refused arguments sent no request");
-        // An answer a middleware spoiled is not spliced into the call's: JSON that does not parse,
-        // or a success that is not JSON, is the tool's internal error, logged, not sent.
+        // An answer a middleware spoiled is not spliced into the call's: JSON that does not parse, or
+        // a success that is not JSON, is the tool's internal error, logged, not sent.
         for spoiled in ["x-garble", "x-text"] {
             let (res, log) =
                 logging(derived_rpc(&router, call("derived.get", json!({ "id": "1" })), &[ada[0], (spoiled, "1")])).await;
             assert_eq!(text(&res), "internal error", "{spoiled}: {res}");
             assert!(log.contains("its route answered"), "{spoiled}: {log}");
+        }
+        // The route's own bytes through a middleware's wrapper are parsed, then sent.
+        let wrapped = derived_rpc(&router, call("derived.get", json!({ "id": "1" })), &[ada[0], ("x-wrap", "1")]).await;
+        assert_eq!(wrapped["result"]["isError"], false, "x-wrap: {wrapped}");
+        assert_eq!(wrapped["result"]["structuredContent"]["value"], "ada kept 1 ", "x-wrap: {wrapped}");
+        // A value that is no object, refused as a closure tool's is. A debug build panics there.
+        #[cfg(not(debug_assertions))]
+        {
+            let (res, log) =
+                logging(derived_rpc(&router, call("derived.get", json!({ "id": "1" })), &[ada[0], ("x-array", "1")])).await;
+            assert_eq!(text(&res), "internal error", "x-array: {res}");
+            assert!(log.contains("must write one JSON object"), "x-array: {log}");
+        }
+    }
+
+    /// A `ToJson` the app wrote by hand, and wrote wrong when it holds nothing.
+    pub struct HandWritten(Option<u8>);
+
+    impl ToJson for HandWritten {
+        fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"a\":");
+            if let Some(n) = self.0 {
+                n.write_json(out);
+            }
+            out.push(b'}');
+        }
+    }
+
+    impl ToJsonSchema for HandWritten {
+        fn json_schema(_: &mut Generator) -> Value {
+            json!({ "type": "object" })
+        }
+    }
+
+    /// Members the app writes by hand, wrong, for a type serde alone would write well.
+    #[derive(serde::Serialize)]
+    pub struct HandMembers;
+
+    impl crate::json::ToJsonMembers for HandMembers {
+        fn write_json_members(&self, out: &mut Vec<u8>, _: bool) -> bool {
+            out.extend_from_slice(b",\"kind\":");
+            false
+        }
+    }
+
+    impl ToJsonSchema for HandMembers {
+        fn json_schema(_: &mut Generator) -> Value {
+            json!({ "type": "object" })
+        }
+    }
+
+    #[derive(crate::json::ToJson)]
+    pub struct Flattens {
+        id: u8,
+        #[serde(flatten)]
+        kind: HandMembers,
+    }
+
+    async fn flattened() -> crate::JsonResult<Flattens> {
+        Ok(crate::Json(Flattens { id: 1, kind: HandMembers }))
+    }
+
+    /// Says its JSON is well formed, and it is not: what shows whether a call parsed it. Holds how
+    /// much white space it writes.
+    pub struct Vouched(usize);
+
+    impl ToJson for Vouched {
+        fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"a\":");
+            out.resize(out.len() + self.0, b' ');
+            out.push(b'}');
+        }
+        fn __well_formed() -> bool {
+            true
+        }
+    }
+
+    impl ToJsonSchema for Vouched {
+        fn json_schema(_: &mut Generator) -> Value {
+            json!({ "type": "object" })
+        }
+    }
+
+    async fn vouched() -> crate::JsonResult<Vouched> {
+        Ok(crate::Json(Vouched(0)))
+    }
+
+    async fn vouched_kept() -> crate::Public<crate::JsonResult<Vouched>> {
+        crate::Public::new(std::time::Duration::from_secs(60), crate::JsonResult::Ok(crate::Json(Vouched(5000))))
+    }
+
+    async fn hand_written(crate::Params(at): crate::Params<hand_api::HandThing>) -> crate::JsonResult<HandWritten> {
+        Ok(crate::Json(HandWritten(at.n)))
+    }
+
+    #[crate::routes(api = HandApi)]
+    mod hand_api {
+        #[route("/hand-api")]
+        pub struct HandApi;
+
+        /// Reads what the app writes itself.
+        #[route("/hand-api/thing", get = hand_written, tool = "hand.get", tool_output = HandWritten)]
+        pub struct HandThing {
+            pub n: Option<u8>,
+        }
+
+        /// Reads what flattens members the app writes itself.
+        #[route("/hand-api/flat", get = flattened, tool = "hand.flat", tool_output = Flattens)]
+        pub struct HandFlat;
+
+        /// Reads what says it is well formed.
+        #[route("/hand-api/vouched", get = vouched, tool = "hand.vouched", tool_output = Vouched)]
+        pub struct Vouches;
+
+        /// Reads one the app may keep.
+        #[route("/hand-api/kept", get = vouched_kept, tool = "hand.kept", tool_output = Vouched)]
+        pub struct VouchesKept;
+    }
+
+    fn hand_app() -> Router {
+        let tools = Tools::<()>::new("hand", "1.0")
+            .from_route::<hand_api::HandThing>()
+            .from_route::<hand_api::HandFlat>()
+            .from_route::<hand_api::Vouches>()
+            .from_route::<hand_api::VouchesKept>();
+        crate::App::new(crate::Routes::from(Table::new().route("/mcp", tools.route::<()>().0))).api(hand_api::api).router()
+    }
+
+    /// A release build does not parse again what a type that writes well-formed JSON wrote, once
+    /// the answer has come through the app's own stages; a debug build does. (A type that is wrong
+    /// about itself shows which.)
+    #[tokio::test]
+    async fn only_a_debug_build_parses_a_route_tool_s_well_formed_answer() {
+        let call = call("hand.vouched", json!({})).to_string();
+        let req = Request::post("/mcp").header("content-type", "application/json").body(Body::from(call)).unwrap();
+        let (res, _) = logging(hand_app().oneshot(req)).await;
+        let body = res.unwrap().into_body().collect().await.unwrap().to_bytes();
+        let body = std::str::from_utf8(&body).unwrap();
+        assert_eq!(body.contains(r#""structuredContent":{"a":}"#), !cfg!(debug_assertions), "{body}");
+        assert_eq!(body.contains("internal error"), cfg!(debug_assertions), "{body}");
+    }
+
+    /// A release build too parses a route's answer whose `ToJson` or flattened members the app wrote
+    /// by hand, and one the app keeps, whatever its type says, before it is spliced into the call's:
+    /// what does not parse is the tool's internal error, not sent.
+    #[tokio::test]
+    async fn a_route_tool_s_answer_an_app_s_own_to_json_wrote_is_parsed() {
+        let router = hand_app();
+        let good = derived_rpc(&router, call("hand.get", json!({ "n": 7 })), &[]).await;
+        assert_eq!(good["result"]["structuredContent"], json!({ "a": 7 }), "{good}");
+        for tool in ["hand.get", "hand.flat", "hand.kept", "hand.kept"] {
+            let (bad, log) = logging(derived_rpc(&router, call(tool, json!({})), &[])).await;
+            assert_eq!(bad["result"]["content"][0]["text"], "internal error", "{tool}: {bad}");
+            assert!(log.contains("its route answered JSON that does not parse"), "{tool}: {log}");
         }
     }
 
@@ -4034,6 +4628,88 @@ mod tests {
         }
     }
 
+    /// A route's 403 is the endpoint's where its `Bearer` challenge says a scope is missing: naming the
+    /// endpoint's metadata, and the scope only when the route's can be sent. Another scheme's
+    /// challenge that says so is the tool's failure.
+    #[tokio::test]
+    async fn a_route_s_403_is_the_endpoint_s_for_a_bearer_scope_alone() {
+        /// Refuses each request of the area with the challenge its `x-challenge` says.
+        struct Refuses;
+        impl crate::Middleware for Refuses {
+            async fn call(&self, req: Request<Body>, _: impl crate::Next) -> crate::response::Response {
+                let mut res = crate::response::IntoResponse::into_response(StatusCode::FORBIDDEN);
+                res.headers_mut().insert(header::WWW_AUTHENTICATE, req.headers()["x-challenge"].clone());
+                res
+            }
+        }
+        let tools = Tools::<()>::new("derived", "1.0")
+            .authorization(Authorization::new::<Mcp>("https://cards.example", "https://auth.example"))
+            .from_route::<derived_routes::DerivedItem>();
+        let router = crate::App::new(crate::Routes::new())
+            .api::<Mcp>(|api| api.route::<Mcp>(tools.route()))
+            .area(|area| derived_routes::area(area, DerivedState("kept")).middleware(Refuses))
+            .router();
+        let unnamed = r#"Bearer error="insufficient_scope", resource_metadata="https://cards.example/.well-known/oauth-protected-resource/mcp""#;
+        for (sent, answered) in [
+            (r#"Bearer error="insufficient_scope""#, Some(unnamed)),
+            (r#"Bearer error="insufficient_scope", scope="items:read  items:write""#, Some(unnamed)),
+            (r#"Basic error="insufficient_scope", scope="items:write""#, None),
+        ] {
+            let req = Request::post("/mcp").header("content-type", "application/json").header("x-challenge", sent);
+            let body = call("derived.get", json!({ "id": "1" })).to_string();
+            let (status, headers, body) = send(&router, req.body(Body::from(body)).unwrap()).await;
+            let challenge = headers.get("www-authenticate").map(|value| value.to_str().unwrap());
+            let expected = if answered.is_some() { StatusCode::FORBIDDEN } else { StatusCode::OK };
+            assert_eq!((status, challenge), (expected, answered), "{sent}: {body}");
+        }
+    }
+
+    /// An argument sent as `null` is one left out, and a value the router reads only with the text
+    /// after it in its segment (`{name}.xml`) may be a `.`, which alone a client resolves away.
+    #[tokio::test]
+    async fn a_null_argument_is_left_out_and_a_dot_before_text_is_a_value() {
+        let (router, _, area_seen) = derived_app(true);
+        for (name, arguments, value) in [
+            ("derived.get", json!({ "id": "1", "rev": null, "section": null }), "ada kept 1 "),
+            ("derived.feed", json!({ "name": "." }), "."),
+        ] {
+            let res = derived_rpc(&router, call(name, arguments), &[("authorization", "Bearer ada")]).await;
+            assert_eq!(res["result"]["structuredContent"]["value"], value, "{name}: {res}");
+        }
+        assert_eq!(*area_seen.lock().unwrap(), ["/derived/items/1", "/derived/feeds/..xml"]);
+    }
+
+    /// Arguments that are there are an object: a list, a text or `null` is refused.
+    #[tokio::test]
+    async fn a_call_s_arguments_are_an_object() {
+        for arguments in [json!([]), json!("x"), json!(null)] {
+            let (status, res) = rpc(call("ping", arguments.clone()), true).await;
+            let said = (status, &res["error"]["code"], &res["error"]["message"]);
+            assert_eq!(said, (StatusCode::OK, &json!(-32602), &json!("arguments must be an object")), "{arguments}");
+        }
+    }
+
+    /// An answer's type is JSON in any case and with any parameters, and only by its whole name.
+    #[test]
+    fn a_media_type_is_read_by_its_name_alone() {
+        for (sent, json) in [
+            ("application/json", true),
+            ("Application/JSON ; charset=utf-8", true),
+            ("application/json-seq", false),
+            ("text/plain; a=application/json", false),
+        ] {
+            let headers = HeaderMap::from_iter([(header::CONTENT_TYPE, HeaderValue::from_static(sent))]);
+            assert_eq!(is_media(&headers, crate::api::JSON), json, "{sent}");
+        }
+    }
+
+    /// An output that says it is well formed, so is not parsed, is still looked at at both ends.
+    #[test]
+    fn an_output_that_is_not_parsed_starts_and_ends_as_an_object() {
+        assert_eq!(not_one_object(" {\"a\":1}\n", false), None);
+        assert!(not_one_object("{\"a\":1} x", false).is_some());
+    }
+
     /// A route's 401 that sends several challenges is the endpoint's 401 with its `Bearer` one,
     /// the scheme an MCP client's token has, naming the bearer token sent invalid, on an endpoint
     /// that found no caller. On one whose own `Identify` found a caller for a request that sent a
@@ -4176,6 +4852,132 @@ mod tests {
         let (status, _, body) = send(&router, req.body(Body::empty()).unwrap()).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(*seen.lock().unwrap(), ["GET /derived/feeds/news.xml /derived/feeds/{name} client"]);
+    }
+
+    /// A team's address, which its MCP endpoint and its notes start with.
+    #[derive(crate::Route)]
+    #[route("/teams/{team}")]
+    struct TeamAt {
+        #[allow(dead_code)]
+        team: String,
+    }
+
+    std::thread_local! {
+        /// The teams this test's thread looked a [`Mate`] up in, in order.
+        static MATES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Who the token names, in the team the address names: `red` is in the red team only, `both` in
+    /// the red and the blue one.
+    #[derive(Clone, Hash)]
+    struct Mate {
+        team: String,
+        agent: String,
+    }
+
+    impl<S: Sync> crate::Identify<S> for Mate {
+        async fn identify(parts: &http::request::Parts, state: &S) -> Result<Self, crate::Refused> {
+            let crate::Params(at) = crate::Params::<TeamAt>::of(parts)?;
+            MATES.with(|teams| teams.borrow_mut().push(at.team.clone()));
+            let crate::Caller(Agent(agent)) = crate::Caller::<Agent>::find(parts, state).await?;
+            match (at.team.as_str(), agent.as_str()) {
+                ("red", "red" | "both") | ("blue", "both") => Ok(Mate { team: at.team, agent }),
+                ("quiet", _) => Err(crate::Refused::not_found().message("no such team")),
+                _ => Err(crate::Refused::not_found()),
+            }
+        }
+    }
+
+    async fn team_note(
+        crate::Caller(mate): crate::Caller<Mate>,
+        crate::Params(at): crate::Params<team_routes::TeamNote>,
+    ) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("{} in {} reads {}/{}", mate.agent, mate.team, at.team, at.id) }))
+    }
+
+    #[crate::routes]
+    mod team_routes {
+        #[route("/teams/{team}/notes/{id}", get = team_note, tool = "team.note", tool_output = DerivedValue)]
+        pub struct TeamNote {
+            pub team: String,
+            pub id: u32,
+        }
+    }
+
+    /// The caller an MCP endpoint found by its own address is not the caller of the route a tool
+    /// call reaches: each is looked up for the team its own address names.
+    #[tokio::test]
+    async fn a_tool_s_route_finds_its_caller_by_its_own_address() {
+        async fn note(router: &Router, endpoint: &str, token: &str, team: &str) -> (StatusCode, Value, Vec<String>) {
+            let message = call("team.note", json!({ "team": team, "id": 7 }));
+            let req = Request::post(endpoint).header("content-type", "application/json");
+            let req = req.header("authorization", format!("Bearer {token}")).body(Body::from(message.to_string())).unwrap();
+            let (status, _, body) = send(router, req).await;
+            (status, serde_json::from_str(&body).unwrap(), MATES.with(|teams| std::mem::take(&mut *teams.borrow_mut())))
+        }
+        let tools = Tools::<crate::Caller<Mate>>::new("team", "1.0").from_route::<team_routes::TeamNote>();
+        let anyone = Tools::<()>::new("any", "1.0").from_route::<team_routes::TeamNote>();
+        let mut routes = team_routes::router();
+        routes.0 = routes.0.route("/teams/{team}/mcp", tools.route::<()>().0).route("/mcp", anyone.route::<()>().0);
+        let router = crate::App::new(routes).router();
+
+        for (token, team) in [("both", "blue"), ("both", "red"), ("red", "red")] {
+            let (status, body, asked) = note(&router, "/teams/red/mcp", token, team).await;
+            let want = format!("{token} in {team} reads {team}/7");
+            assert_eq!((status, &body["result"]["structuredContent"]["value"]), (StatusCode::OK, &json!(want)), "{body}");
+            assert_eq!(asked, ["red", team], "the endpoint's team, then the route's");
+        }
+        // Let in by the red team's endpoint, and not by the blue team's route: the failure a team
+        // that is not there is.
+        let (status, private, asked) = note(&router, "/teams/red/mcp", "red", "blue").await;
+        assert_eq!((status, &private["result"]["isError"]), (StatusCode::OK, &json!(true)), "{private}");
+        assert_eq!(asked, ["red", "blue"]);
+        assert_eq!(note(&router, "/teams/red/mcp", "red", "nowhere").await.1, private);
+        // An endpoint for anyone, whose calls are each for the team they name.
+        let (_, body, asked) = note(&router, "/mcp", "red", "red").await;
+        assert_eq!(body["result"]["structuredContent"]["value"], "red in red reads red/7", "{body}");
+        assert_eq!(asked, ["red"]);
+        assert_eq!(note(&router, "/mcp", "red", "blue").await.1, private);
+    }
+
+    /// The endpoint answers a refused 404 in JSON-RPC's envelope, with the refusal's message or
+    /// "not found", one answer for a private team and a missing one; and a caller read where its
+    /// address is not is the app's mistake, a 500 that does not say why.
+    #[tokio::test]
+    async fn an_endpoint_whose_caller_is_not_found_is_a_404() {
+        async fn list(router: &Router, endpoint: &str) -> (StatusCode, HeaderMap, String) {
+            let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
+            let req = Request::post(endpoint).header("content-type", "application/json").header("authorization", "Bearer red");
+            send(router, req.body(Body::from(message)).unwrap()).await
+        }
+        let tools = || {
+            let ping = |_: crate::Caller<Mate>, _: Nothing| async { Ok(Pong { pong: true }) };
+            Tools::new("team", "1.0").read_tool("ping", "Answers pong", ping).route::<()>().0
+        };
+        let table = Table::new().route("/teams/{team}/mcp", tools()).route("/mcp", tools());
+        let router = crate::App::new(crate::Routes::from(table)).router();
+        assert_eq!(list(&router, "/teams/red/mcp").await.0, StatusCode::OK);
+        let private = list(&router, "/teams/blue/mcp").await;
+        assert_eq!(private, list(&router, "/teams/nowhere/mcp").await);
+        let (status, headers, body) = private;
+        let body: Value = serde_json::from_str(&body).unwrap();
+        let error =
+            |code: i64, message: &str| json!({ "jsonrpc": "2.0", "id": null, "error": { "code": code, "message": message } });
+        assert_eq!((status, body), (StatusCode::NOT_FOUND, error(-32001, "not found")));
+        assert!(headers["cache-control"].to_str().unwrap().starts_with("private"), "{headers:?}");
+        let (status, _, body) = list(&router, "/teams/quiet/mcp").await;
+        assert_eq!(
+            (status, serde_json::from_str::<Value>(&body).unwrap()),
+            (StatusCode::NOT_FOUND, error(-32001, "no such team"))
+        );
+
+        let lines = Lines(Default::default());
+        let _guard = log_to(&lines);
+        let (status, _, body) = list(&router, "/mcp").await;
+        let body: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((status, body), (StatusCode::INTERNAL_SERVER_ERROR, error(-32603, "internal error")));
+        let logged = String::from_utf8(lines.0.lock().unwrap().clone()).unwrap();
+        assert!(logged.contains("/teams/{team}"), "{logged}");
     }
 
     async fn derived_where(
@@ -4333,8 +5135,8 @@ mod tests {
 
     /// A route tool's call forwards the MCP request's headers but those that frame, code or
     /// describe that request's own body (a digest, language or range of the JSON-RPC message
-    /// would be wrong of the route's body), negotiate or condition its answer, or are MCP's or
-    /// Corten's runtime's own.
+    /// would be wrong of the route's body), negotiate or condition its answer, resume a stream,
+    /// manage its connection, or are MCP's or Corten's runtime's own.
     #[test]
     fn a_route_tool_s_call_forwards_no_header_of_the_mcp_request_s_own_body() {
         let mut req = Request::post("/mcp").body(Body::empty()).unwrap();
@@ -4348,12 +5150,30 @@ mod tests {
             ("digest", "SHA-256=AAAA"),
             ("content-md5", "AAAA"),
             ("content-range", "bytes 0-1/2"),
+            ("range", "bytes=0-1"),
+            ("accept-encoding", "gzip"),
             ("content-language", "fr"),
             ("content-type", "application/json"),
             ("content-length", "2"),
             ("if-none-match", "\"1\""),
+            ("if-match", "\"1\""),
+            ("if-modified-since", "Thu, 01 Jan 2026 00:00:00 GMT"),
+            ("if-unmodified-since", "Thu, 01 Jan 2026 00:00:00 GMT"),
+            ("if-range", "\"1\""),
+            ("expect", "100-continue"),
+            ("prefer", "respond-async"),
+            ("last-event-id", "4"),
+            ("connection", "keep-alive"),
+            ("keep-alive", "timeout=5"),
+            ("proxy-connection", "keep-alive"),
+            ("te", "trailers"),
+            ("trailer", "expires"),
+            ("transfer-encoding", "chunked"),
+            ("upgrade", "h2c"),
             ("mcp-session-id", "s"),
+            ("mcp-protocol-version", "2025-06-18"),
             ("corten-mode", "data"),
+            ("corten-target", "main"),
         ] {
             req.headers_mut().append(HeaderName::from_static(name), HeaderValue::from_static(value));
         }
@@ -4482,6 +5302,7 @@ mod tests {
         crate::Params(item): crate::Params<beside_routes::Beside>,
         crate::Json(body): crate::Json<DerivedBody>,
     ) -> crate::JsonResult<DerivedValue> {
+        assert_eq!((item.note, item.least.count), (None, None), "the body's, not the query's");
         let value = format!("{} v{} {:?} {:?} {}", item.id, item.version, item.offers, item.tag, body.note);
         Ok(crate::Json(DerivedValue { value }))
     }
@@ -4505,8 +5326,19 @@ mod tests {
             /// Which offers the page shows.
             pub offers: Option<super::BesideOffers>,
             pub tag: Vec<String>,
+            /// Only offers with this note, which the write's body has a field for.
+            pub note: Option<String>,
+            #[route(query)]
+            pub least: Least,
             /// The version the write replaces.
             pub version: u32,
+        }
+
+        /// A set with another name of the body's.
+        #[derive(crate::Route)]
+        #[route(query)]
+        pub struct Least {
+            pub count: Option<u32>,
         }
 
         /// Saves a note alone.
@@ -4524,7 +5356,8 @@ mod tests {
 
     /// The tool of a write on a page's route says what the write does, not what the page is, and
     /// does not take what the page reads: a query parameter a request may leave out is the page's,
-    /// and one it may not is the write's too. A write on a route of its own takes its whole URL.
+    /// and one it may not is the write's too. So the page's may have a body field's name. A write on
+    /// a route of its own takes its whole URL.
     #[tokio::test]
     async fn a_write_beside_a_page_takes_its_own_description_and_not_the_page_s_query() {
         let tools = Tools::<()>::new("beside", "1.0").from_route::<beside_routes::Beside>().from_route::<beside_routes::Alone>();
@@ -4552,6 +5385,143 @@ mod tests {
         assert_eq!(got["result"]["content"][0]["text"], "invalid arguments: unknown argument `offers`", "{got}");
         let got = derived_rpc(&router, call("beside.alone", json!({ "id": "7", "quiet": true, "note": "n" })), &[]).await;
         assert_eq!(got["result"]["structuredContent"]["value"], "7 Some(true) n", "{got}");
+    }
+
+    async fn collection_search(
+        crate::Caller(agent): crate::Caller<Agent>,
+        crate::Params(at): crate::Params<collection_routes::Collection>,
+    ) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("search {} {:?} {:?}", agent.0, at.tag, at.page) }))
+    }
+
+    async fn collection_create(crate::Json(body): crate::Json<DerivedBody>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("create {}", body.note) }))
+    }
+
+    async fn member_get(crate::Params(at): crate::Params<collection_routes::Member>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: format!("get {}", at.id) }))
+    }
+
+    async fn member_write(_: crate::Params<collection_routes::Member>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: "written".into() }))
+    }
+
+    async fn same_name() -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: "same name".into() }))
+    }
+
+    /// A REST collection, whose read and write are a tool each, and its member, whose read is one
+    /// beside two writes that are none.
+    #[crate::routes]
+    mod collection_routes {
+        /// Creates a customer.
+        #[route("/customers", get = collection_search, post = collection_create,
+            tool(get) = "customers.search", tool_description(get) = "Finds customers.", tool_output(get) = DerivedValue,
+            tool = "customers.create", tool_output = DerivedValue)]
+        pub struct Collection {
+            /// The tag they have.
+            pub tag: Option<String>,
+            pub page: Option<u32>,
+        }
+
+        /// Reads a customer.
+        #[route("/customers/{id}", get = member_get, put = member_write, delete = member_write,
+            tool(get) = "customers.get", tool_output(get) = DerivedValue)]
+        pub struct Member {
+            pub id: String,
+        }
+
+        #[route("/search", post = same_name, tool = "customers.search", tool_output = DerivedValue)]
+        pub struct SameName;
+    }
+
+    fn collection_tools() -> Tools<()> {
+        Tools::new("customers", "1.0").from_route::<collection_routes::Collection>().from_route::<collection_routes::Member>()
+    }
+
+    /// Refuses every `GET`.
+    struct NoReads;
+
+    impl crate::Middleware for NoReads {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            use crate::response::IntoResponse;
+            if req.method() == http::Method::GET {
+                return crate::Refused::forbidden().message("no reads").into_response();
+            }
+            next.run(req).await
+        }
+    }
+
+    /// The read of a route with writes is a tool as a `GET`-only route's is: read-only, with the
+    /// whole query and no body, beside the write's tool, which keeps its own input.
+    #[tokio::test]
+    async fn a_route_s_read_is_a_tool_beside_its_write_s() {
+        let app = crate::App::new(collection_routes::router());
+        let router = app.api::<Mcp>(|api| api.route::<Mcp>(collection_tools().route())).router();
+        let listed = derived_rpc(&router, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }), &[]).await;
+        let tools = listed["result"]["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 3, "{listed}");
+        let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("{name}: {listed}"));
+        let search = tool("customers.search");
+        assert_eq!(search["description"], "Finds customers.");
+        assert_eq!(search["annotations"], json!({ "readOnlyHint": true, "idempotentHint": true }));
+        let input = &search["inputSchema"];
+        assert_eq!(input["properties"].as_object().unwrap().len(), 2, "{input}");
+        assert_eq!(input["properties"]["tag"]["description"], "The tag they have.", "{input}");
+        assert!(input["properties"]["page"].is_object() && input.get("required").is_none(), "{input}");
+        let create = tool("customers.create");
+        assert_eq!(create["description"], "Creates a customer.");
+        assert_eq!(create["annotations"], json!({ "readOnlyHint": false, "idempotentHint": false }));
+        let input = &create["inputSchema"];
+        assert_eq!(input["required"], json!(["note"]), "{input}");
+        assert!(input["properties"].get("tag").is_none() && input["properties"].get("page").is_none(), "{input}");
+        assert_eq!(tool("customers.get")["annotations"]["readOnlyHint"], true);
+
+        let ada = [("authorization", "Bearer ada")];
+        for (name, arguments, value) in [
+            ("customers.search", json!({ "tag": "vip", "page": 2 }), "search ada Some(\"vip\") Some(2)"),
+            ("customers.search", json!({}), "search ada None None"),
+            ("customers.create", json!({ "note": "new" }), "create new"),
+            ("customers.get", json!({ "id": "7" }), "get 7"),
+        ] {
+            let got = derived_rpc(&router, call(name, arguments), &ada).await;
+            assert_eq!(got["result"]["structuredContent"]["value"], value, "{name}: {got}");
+        }
+    }
+
+    /// A middleware that decides by method sees the read tool's call as a `GET` and the write's as
+    /// its `POST`.
+    #[tokio::test]
+    async fn a_middleware_sees_a_read_tool_s_call_as_a_get() {
+        let app = crate::App::new(collection_routes::router()).middleware(NoReads);
+        let router = app.api::<Mcp>(|api| api.route::<Mcp>(collection_tools().route())).router();
+        let ada = [("authorization", "Bearer ada")];
+        let search = derived_rpc(&router, call("customers.search", json!({})), &ada).await;
+        assert_eq!(search["result"]["isError"], true, "{search}");
+        assert_eq!(search["result"]["content"][0]["text"], "not allowed: no reads", "{search}");
+        let create = derived_rpc(&router, call("customers.create", json!({ "note": "new" })), &ada).await;
+        assert_eq!(create["result"]["structuredContent"]["value"], "create new", "{create}");
+    }
+
+    /// A route's two tools declare an input each for `corten::types`.
+    #[test]
+    fn a_route_s_two_tools_declare_their_own_inputs() {
+        let ts = crate::types::Types::new().tools(&collection_tools()).typescript();
+        let input = |name: &str| {
+            let (_, rest) = ts.split_once(&format!("export interface {name} {{")).unwrap_or_else(|| panic!("{name}: {ts}"));
+            rest.split_once("\n}").unwrap().0
+        };
+        assert!(ts.contains("\"customers.search\": { input: CollectionGetInput; output: DerivedValue }"), "{ts}");
+        assert!(ts.contains("\"customers.create\": { input: CollectionInput; output: DerivedValue }"), "{ts}");
+        let (search, create) = (input("CollectionGetInput"), input("CollectionInput"));
+        assert!(search.contains("tag?:") && !search.contains("note"), "{ts}");
+        assert!(create.contains("note:") && !create.contains("tag"), "{ts}");
+    }
+
+    #[test]
+    #[should_panic(expected = "tool customers.search is defined twice")]
+    fn a_read_tool_named_as_another_route_s_is_refused() {
+        let _ = collection_tools().from_route::<collection_routes::SameName>();
     }
 
     /// Arguments that give a path another of the app's routes answers are the caller's to
@@ -5111,8 +6081,8 @@ mod tests {
     }
 
     /// Which outputs a release build parses: one whose `ToJson` is derived over types that write
-    /// well-formed JSON (Corten's, serde's, `Raw`) is not; one that is, or holds, a `ToJson` or
-    /// map key written by hand is.
+    /// well-formed JSON (Corten's, serde's, `Raw`) is not; one that is, or holds, a `ToJson`,
+    /// flattened members or a map key written by hand is.
     #[test]
     fn an_output_is_parsed_only_where_a_to_json_is_written_by_hand() {
         macro_rules! for_schema {
@@ -5164,6 +6134,71 @@ mod tests {
         }
         #[derive(crate::json::ToJson)]
         struct Keyed(std::collections::BTreeMap<Key, u8>);
+        // Flattened: its members are asked, not the `Serialize` or `ToJson` that writes the type alone.
+        #[derive(serde::Serialize)]
+        struct Members;
+        for_schema!(Members);
+        impl crate::json::ToJsonMembers for Members {
+            fn write_json_members(&self, _: &mut Vec<u8>, first: bool) -> bool {
+                first
+            }
+        }
+        #[derive(crate::json::ToJson)]
+        struct Whole {
+            theirs: Members,
+        }
+        #[derive(crate::json::ToJson)]
+        struct Flat {
+            #[serde(flatten)]
+            whole: Option<Box<Whole>>,
+        }
+        #[derive(crate::json::ToJson)]
+        struct HandFlat {
+            #[serde(flatten)]
+            hand: Members,
+        }
+        #[derive(crate::json::ToJson)]
+        struct HoldsHandFlat {
+            #[serde(flatten)]
+            flat: Option<Box<HandFlat>>,
+        }
+        #[allow(dead_code)]
+        #[derive(crate::json::ToJson)]
+        enum FlatIn {
+            One {
+                #[serde(flatten)]
+                hand: Members,
+            },
+        }
+        // A `dyn ToJsonMembers` is still a type an app can hold, and not known to be derived; nor is
+        // a flattened type parameter.
+        #[derive(crate::json::ToJson)]
+        struct AnyFlat {
+            #[serde(flatten)]
+            any: Box<dyn crate::json::ToJsonMembers>,
+        }
+        #[derive(crate::json::ToJson)]
+        struct Around<T: crate::json::ToJsonMembers> {
+            #[serde(flatten)]
+            inner: T,
+        }
+        // Transparent: its one field is written as itself, so its type's `ToJson` is asked.
+        #[derive(crate::json::ToJson)]
+        #[serde(transparent)]
+        struct Alone<T> {
+            #[serde(flatten)]
+            only: T,
+        }
+        let any = AnyFlat { any: Box::new(Whole { theirs: Members }) };
+        assert_eq!(any.to_json(), r#"{"theirs":null}"#);
+        assert!(!<AnyFlat>::__well_formed());
+        assert!(!<Around<Whole>>::__well_formed());
+        assert!(<Alone<std::collections::BTreeMap<String, u8>>>::__well_formed());
+        assert!(!<Alone<Hand>>::__well_formed());
+        assert!(<Flat>::__well_formed());
+        assert!(!<HandFlat>::__well_formed());
+        assert!(!<HoldsHandFlat>::__well_formed());
+        assert!(!<FlatIn>::__well_formed());
         // Trees: asked once per type, so these answer rather than recurse forever.
         #[derive(crate::json::ToJson)]
         struct Node {
@@ -5712,6 +6747,52 @@ mod tests {
         }
         assert!(resource_path("/mcp") && resource_path("/") && resource_path("/api/mcp"));
         assert!(!resource_path("/mcp/") && !resource_path("/mcp/{id}") && !resource_path("mcp"));
+    }
+
+    /// Every loopback host takes plain http, as a browser takes one for a secure context, and each
+    /// number of an address before its last is one byte.
+    #[test]
+    fn every_loopback_host_takes_plain_http_and_an_address_s_numbers_are_bytes() {
+        for (given, origin) in [
+            ("http://[::1]:3000", Some("http://[::1]:3000")),
+            ("http://localhost:80", Some("http://localhost")),
+            ("http://shop.localhost:3000", Some("http://shop.localhost:3000")),
+            ("http://notlocalhost", None),
+            ("https://255.255.255.255", Some("https://255.255.255.255")),
+            ("https://256.0.0.1", None),
+            ("https://1.256.1", None),
+        ] {
+            assert_eq!(web_origin(given).as_deref(), origin, "{given}");
+        }
+    }
+
+    #[test]
+    fn a_scope_is_printable_ascii_without_a_space_a_quote_or_a_backslash() {
+        for scope in ["read", "orders:write", "https://cards.example/scope", "!#[]~"] {
+            assert!(scope_token(scope), "{scope}");
+        }
+        for scope in ["", "a b", "a\"b", "a\\b", "a\tb", "caf\u{e9}"] {
+            assert!(!scope_token(scope), "{scope:?}");
+        }
+    }
+
+    /// An issuer may have a path (RFC 8414 2), and no query or fragment.
+    #[test]
+    #[should_panic(expected = "an authorization server is its issuer URL")]
+    fn an_issuer_with_a_query_is_refused_at_startup() {
+        let _ = Authorization::new::<Mcp>("https://cards.example", "https://auth.example/tenant?x=1");
+    }
+
+    /// The metadata of an endpoint at `/` is at the well-known path alone (RFC 9728 3.1: the
+    /// resource's lone `/` is left out).
+    #[test]
+    fn an_endpoint_at_the_root_has_its_metadata_at_the_bare_well_known_path() {
+        let authorization = Authorization::new::<Root>("https://cards.example", "https://auth.example/tenant");
+        assert_eq!(authorization.resource(), "https://cards.example/");
+        assert_eq!(authorization.servers, ["https://auth.example/tenant"]);
+        let challenge = OnceLock::new();
+        assert_eq!(authorization.serve("/", &challenge).0, "/.well-known/oauth-protected-resource");
+        assert_eq!(challenge.get().unwrap().metadata, "https://cards.example/.well-known/oauth-protected-resource");
     }
 
     #[test]
@@ -6291,5 +7372,378 @@ mod tests {
     #[should_panic(expected = "a view's Ui::base takes an origin")]
     fn a_base_off_https_is_refused_at_startup() {
         let _ = Ui::new("item", CARD).base("http://cards.example");
+    }
+
+    /// `tools/list`'s answer as it was made for each request before the list was written once: every
+    /// tool's entry built from its schemas, then the whole message written.
+    fn listed_for_each_request<A>(tools: &Tools<A>, id: &Value) -> String {
+        let served = (!tools.uis.is_empty()).then(|| Served::new(&tools.name, &tools.uis, &tools.tools));
+        let list: Vec<Value> = tools
+            .tools
+            .iter()
+            .map(|(name, tool)| {
+                let mut listed = json!({
+                    "name": name,
+                    "description": tool.description,
+                    "inputSchema": tool.input_schema,
+                    "outputSchema": tool.output_schema,
+                    "annotations": { "readOnlyHint": tool.read_only, "idempotentHint": tool.idempotent },
+                });
+                if let Some(meta) = served.as_ref().and_then(|served| served.meta.get(name)) {
+                    listed["_meta"] = meta.clone();
+                }
+                listed
+            })
+            .collect();
+        json!({ "jsonrpc": "2.0", "id": id, "result": { "tools": list } }).to_string()
+    }
+
+    /// Every answer to `tools/list` is the bytes of a list built for that request, as each was
+    /// before the list was written when the route is made: for tools of every kind, an `id` of every
+    /// kind, and an endpoint wherever it is served.
+    #[tokio::test]
+    async fn the_list_of_tools_is_the_bytes_of_one_built_for_the_request() {
+        // What a request says that the answer repeats (its `id`, as JSON-RPC allows one and as it
+        // does not) or that it ignores (`params`).
+        const IDS: [&str; 13] = [
+            "1",
+            "0",
+            "-7",
+            "1.5",
+            "1.0",
+            "1e2",
+            "18446744073709551615",
+            r#""abc""#,
+            r#""""#,
+            r#""a\"b\u00e9 c""#,
+            "null",
+            "[1]",
+            r#"{"b":1,"a":2}"#,
+        ];
+        async fn same<A>(what: &str, tools: &Tools<A>, router: &Router, path: &str, token: Option<&str>) -> usize {
+            let mut size = 0;
+            for id in IDS {
+                let want = listed_for_each_request(tools, &serde_json::from_str(id).unwrap());
+                for params in ["", r#","params":{}"#, r#","params":{"cursor":"next"}"#, r#","params":null"#] {
+                    let message = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"tools/list"{params}}}"#);
+                    // Twice: the second answer is the first's text.
+                    for _ in 0..2 {
+                        let mut req = Request::post(path).header("content-type", "application/json");
+                        if let Some(token) = token {
+                            req = req.header("authorization", format!("Bearer {token}"));
+                        }
+                        let res = router.clone().oneshot(req.body(Body::from(message.clone())).unwrap()).await.unwrap();
+                        let personal = res.extensions().get::<crate::cache::Personal>().is_some();
+                        let (parts, body) = res.into_parts();
+                        let body = String::from_utf8(body.collect().await.unwrap().to_bytes().to_vec()).unwrap();
+                        assert_eq!(parts.status, StatusCode::OK, "{what}, id {id}: {body}");
+                        assert_eq!(parts.headers[header::CONTENT_TYPE], "application/json", "{what}, id {id}");
+                        assert_eq!(personal, token.is_some(), "{what}, id {id}: only a caller's list is personal");
+                        assert_eq!(body, want, "{what}, id {id}, params {params:?}");
+                        size = body.len();
+                    }
+                }
+            }
+            // A batch was never answered, and is not now.
+            let req = Request::post(path).header("content-type", "application/json");
+            let req = match token {
+                Some(token) => req.header("authorization", format!("Bearer {token}")),
+                None => req,
+            };
+            let batch = r#"[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]"#;
+            let (status, _, body) = send(router, req.body(Body::from(batch)).unwrap()).await;
+            assert_eq!(status, StatusCode::OK, "{what}: {body}");
+            assert!(body.contains("-32600") && !body.contains("result"), "{what}: {body}");
+            size
+        }
+        let table =
+            |route: crate::Methods<()>| crate::App::new(crate::Routes::from(Table::new().route("/mcp", route.0))).router();
+
+        // No tool at all.
+        let tools = Tools::<()>::new("empty", "1.0");
+        let size = same("no tools", &tools, &table(tools.clone().route()), "/mcp", None).await;
+        assert_eq!(size, r#"{"id":{"b":1,"a":2},"jsonrpc":"2.0","result":{"tools":[]}}"#.len());
+
+        // Closure tools of each kind: a write, a keyed write, an idempotent write and a read, with
+        // inputs and outputs of several shapes.
+        let closures = || {
+            Tools::new("closures", "1.0")
+                .tool("inventory.adjust", "Adjust quantity", |(), input: Adjust| async move {
+                    let _ = input.note;
+                    Ok(Adjusted { id: input.id, quantity: input.delta })
+                })
+                .tool("orders.place", "Place an order", |(), order: Order| async move {
+                    let _ = order.sku;
+                    Ok(Placed { key: order.submit.as_str().to_string() })
+                })
+                .tool("orders.maybe", "Place an order \"now\"\n\u{e9}", |(), order: MaybeKeyed| async move {
+                    Ok(Placed { key: order.submit.map_or(order.sku, |key| key.as_str().to_string()) })
+                })
+                .idempotent_tool("stock.set", "Set the quantity", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+                .read_tool("ping", "Answers pong", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+        };
+        let tools = closures();
+        same("closure tools", &tools, &table(tools.clone().route()), "/mcp", None).await;
+
+        // Views: a tool a view shows, one it owns (app-only), one with a view that declares
+        // nothing, and one with none.
+        let viewed = || {
+            closures()
+                .read_tool("item.get", "An item", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+                .read_tool("item.refresh", "The item now", |(), _: Nothing| async { Ok(Pong { pong: true }) })
+                .ui(Ui::new("item", CARD)
+                    .title("Item card")
+                    .description("An item, as a card")
+                    .shows("item.get")
+                    .owns("item.refresh"))
+                .ui(Ui::new("plain", "<!doctype html><title>Plain</title>").shows("ping"))
+        };
+        let tools = viewed();
+        let router = crate::App::new(crate::Routes::new()).api::<Mcp>(|api| api.route::<Mcp>(tools.clone().route())).router();
+        same("tools with views", &tools, &router, "/mcp", None).await;
+
+        // Route tools (reads, writes, a form, a keyed write, a read beside a write) with closure
+        // tools and a view of a route tool, on an endpoint in an API, in an API inside an area, and
+        // in an app served under another's prefix.
+        let routed = || {
+            viewed()
+                .from_route::<derived_routes::DerivedItem>()
+                .from_route::<derived_routes::DerivedSave>()
+                .from_route::<derived_routes::DerivedForm>()
+                .from_route::<derived_routes::DerivedFeed>()
+                .from_route::<derived_routes::DerivedRemove>()
+                .from_route::<derived_routes::DerivedOrder>()
+                .from_route::<derived_routes::DerivedVisit>()
+                .from_route::<derived_api::Thing>()
+                .from_route::<collection_routes::Collection>()
+                .from_route::<collection_routes::Member>()
+                .ui(Ui::new("customer", CARD).shows("customers.get").owns("customers.search"))
+        };
+        let app = || {
+            crate::App::new(collection_routes::router())
+                .area(|area| derived_routes::area(area, DerivedState("kept")))
+                .api(derived_api::api)
+        };
+        let tools = routed();
+        assert_eq!(tools.tools.len(), 18);
+        let router = app().api::<Mcp>(|api| api.route::<Mcp>(tools.clone().route())).router();
+        same("route tools", &tools, &router, "/mcp", None).await;
+        let router = app().api::<AreaMcp>(|api| api.route::<AreaMcp>(tools.clone().route())).router();
+        same("an endpoint in an area", &tools, &router, "/derived/mcp", None).await;
+        let inner = app().api::<Mcp>(|api| api.route::<Mcp>(tools.clone().route())).router();
+        let mounted = inner.layer(tower::util::MapRequestLayer::new(|mut req: crate::http::Request| {
+            let inner = req.uri().path().strip_prefix("/outer").expect("under the prefix").to_string();
+            *req.uri_mut() = inner.parse().unwrap();
+            req
+        }));
+        same("an endpoint in a mounted app", &tools, &mounted, "/outer/mcp", None).await;
+        // A call still reaches a route tool's route, and a closure tool, on that endpoint.
+        let ada = [("authorization", "Bearer ada")];
+        let got = derived_rpc(&router_for_calls(&tools), call("customers.get", json!({ "id": "7" })), &ada).await;
+        assert_eq!(got["result"]["structuredContent"]["value"], "get 7", "{got}");
+
+        // An endpoint whose tools take a caller: the caller's list, and no list without one.
+        let tools = Tools::new("checked", "1.0")
+            .tool("inventory.adjust", "Adjust quantity", |_: crate::Caller<Agent>, input: Adjust| async move {
+                let _ = input.note;
+                Ok(Adjusted { id: input.id, quantity: input.delta })
+            })
+            .read_tool("ping", "Answers pong", |_: crate::Caller<Agent>, _: Nothing| async { Ok(Pong { pong: true }) });
+        let router = table(tools.clone().route());
+        same("a caller's tools", &tools, &router, "/mcp", Some("ada")).await;
+        let list = Request::post("/mcp").header("content-type", "application/json");
+        let list = list.body(Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)).unwrap();
+        let (status, _, body) = send(&router, list).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+        assert!(!body.contains("inventory.adjust"), "{body}");
+    }
+
+    /// The app of [`the_list_of_tools_is_the_bytes_of_one_built_for_the_request`]'s
+    /// route tools, its endpoint at `/mcp`.
+    fn router_for_calls(tools: &Tools<()>) -> Router {
+        crate::App::new(collection_routes::router())
+            .area(|area| derived_routes::area(area, DerivedState("kept")))
+            .api(derived_api::api)
+            .api::<Mcp>(|api| api.route::<Mcp>(tools.clone().route()))
+            .router()
+    }
+
+    std::thread_local! {
+        /// On this test's thread: the lookups of a [`Metered`] or a [`MeteredMate`], and those of
+        /// them for a request that is no route tool's call.
+        static METERED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+        /// What [`ReadsMate`] found for each request: whether it was a route tool's call, and
+        /// whether the caller was found.
+        static MATE_READS: std::cell::RefCell<Vec<(bool, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Notes a lookup, and whether a lookup that skipped a route tool's call would have counted it.
+    fn metered(parts: &http::request::Parts) {
+        let (all, unmarked) = METERED.get();
+        let call = parts.extensions.get::<ToolCall>().is_some();
+        METERED.set((all + 1, unmarked + usize::from(!call)));
+    }
+
+    /// An [`Agent`] whose lookup notes each time it runs.
+    #[derive(Clone, Hash)]
+    struct Metered(Agent);
+
+    impl<S: Sync> crate::Identify<S> for Metered {
+        async fn identify(parts: &http::request::Parts, state: &S) -> Result<Self, crate::Refused> {
+            metered(parts);
+            <Agent as crate::Identify<S>>::identify(parts, state).await.map(Metered)
+        }
+    }
+
+    /// A caller whose lookup finds a [`Metered`].
+    #[derive(Clone, Hash)]
+    struct MeteredOwner(String);
+
+    impl<S: Sync> crate::Identify<S> for MeteredOwner {
+        async fn identify(parts: &http::request::Parts, state: &S) -> Result<Self, crate::Refused> {
+            let crate::Caller(Metered(agent)) = crate::Caller::<Metered>::find(parts, state).await?;
+            Ok(MeteredOwner(agent.0))
+        }
+    }
+
+    /// A caller found by its route's address, whose lookup notes each time it finds the address.
+    #[derive(Clone, Hash)]
+    struct MeteredMate(String);
+
+    impl<S: Sync> crate::Identify<S> for MeteredMate {
+        async fn identify(parts: &http::request::Parts, state: &S) -> Result<Self, crate::Refused> {
+            let crate::Params(at) = crate::Params::<metered_routes::MeteredTeam>::of(parts)?;
+            metered(parts);
+            let agent = <Agent as crate::Identify<S>>::identify(parts, state).await?;
+            Ok(MeteredMate(format!("{} of {}", agent.0, at.team)))
+        }
+    }
+
+    async fn metered_get(crate::Caller(Metered(agent)): crate::Caller<Metered>) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: agent.0 }))
+    }
+
+    async fn metered_team(
+        crate::Caller(MeteredMate(mate)): crate::Caller<MeteredMate>,
+        _: crate::Params<metered_routes::MeteredTeam>,
+    ) -> crate::JsonResult<DerivedValue> {
+        Ok(crate::Json(DerivedValue { value: mate }))
+    }
+
+    #[crate::routes]
+    mod metered_routes {
+        /// Says who asks.
+        #[route("/metered", get = metered_get, tool = "metered.get", tool_output = DerivedValue)]
+        pub struct MeteredGet;
+
+        /// Says who asks, of which team.
+        #[route("/metered/{team}", get = metered_team, tool = "metered.team", tool_output = DerivedValue)]
+        pub struct MeteredTeam {
+            pub team: String,
+        }
+    }
+
+    /// Reads a [`Metered`] for every request, as a middleware that needs the caller does.
+    struct ReadsMetered;
+
+    impl crate::Middleware for ReadsMetered {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            let (parts, body) = req.into_parts();
+            let _ = crate::Caller::<Metered>::find(&parts, &()).await;
+            next.run(Request::from_parts(parts, body)).await
+        }
+    }
+
+    /// Reads a [`MeteredMate`] for every request, and notes what it found.
+    struct ReadsMate;
+
+    impl crate::Middleware for ReadsMate {
+        async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+            let (parts, body) = req.into_parts();
+            let found = crate::Caller::<MeteredMate>::find(&parts, &()).await.is_ok();
+            MATE_READS.with_borrow_mut(|mates| mates.push((parts.extensions.get::<ToolCall>().is_some(), found)));
+            next.run(Request::from_parts(parts, body)).await
+        }
+    }
+
+    /// A count of each client's requests kept in a caller's lookup must count a route tool's call.
+    /// For an endpoint whose tools take no caller the call is the only time the lookup runs, and a
+    /// caller found by its route's address is found for the call alone, whatever reads it around
+    /// the endpoint: a lookup that skipped the marked request would count nothing. Where the
+    /// endpoint's caller runs the lookup (the same caller, or one that finds it), or a middleware
+    /// reads it, the call is its second run.
+    #[tokio::test]
+    async fn a_count_kept_in_a_lookup_must_count_a_route_tool_s_call() {
+        fn endpoint(kind: usize) -> crate::Methods<()> {
+            let tools = || {
+                Tools::<()>::new("metered", "1.0")
+                    .from_route::<metered_routes::MeteredGet>()
+                    .from_route::<metered_routes::MeteredTeam>()
+            };
+            match kind {
+                0 | 3 => tools().route(),
+                1 => Tools::new("metered", "1.0")
+                    .read_tool(
+                        "who",
+                        "Says who asks",
+                        |crate::Caller(Metered(agent)): crate::Caller<Metered>, _: Nothing| async move {
+                            Ok(DerivedValue { value: agent.0 })
+                        },
+                    )
+                    .from_route::<metered_routes::MeteredGet>()
+                    .route(),
+                _ => Tools::new("metered", "1.0")
+                    .read_tool(
+                        "who",
+                        "Says who asks",
+                        |crate::Caller(owner): crate::Caller<MeteredOwner>, _: Nothing| async move {
+                            Ok(DerivedValue { value: owner.0 })
+                        },
+                    )
+                    .from_route::<metered_routes::MeteredGet>()
+                    .route(),
+            }
+        }
+        let app = |kind: usize| crate::App::new(metered_routes::router()).api::<Mcp>(|api| api.route::<Mcp>(endpoint(kind)));
+        let ada = [("authorization", "Bearer ada")];
+        let taken = || METERED.replace((0, 0));
+        // Each endpoint, with how often the lookup runs for a route tool's call and how often of
+        // those for a request that is no call.
+        let endpoints = [
+            ("tools for anyone", (1, 0)),
+            ("tools for the route's caller", (2, 1)),
+            ("tools for a caller that finds the route's", (2, 1)),
+            ("tools for anyone, in a middleware that reads the route's caller", (2, 1)),
+        ];
+        for (kind, (what, call_lookups)) in endpoints.into_iter().enumerate() {
+            let router = if kind == 3 { app(kind).middleware(ReadsMetered).router() } else { app(kind).router() };
+            taken();
+            let got = derived_rpc(&router, call("metered.get", json!({})), &ada).await;
+            assert_eq!(got["result"]["structuredContent"]["value"], "ada", "{what}: {got}");
+            assert_eq!(taken(), call_lookups, "{what}: a route tool's call");
+            if kind == 1 || kind == 2 {
+                let got = derived_rpc(&router, call("who", json!({})), &ada).await;
+                assert_eq!(got["result"]["structuredContent"]["value"], "ada", "{what}: {got}");
+                assert_eq!(taken(), (1, 1), "{what}: a closure tool's call");
+            }
+            let plain = Request::get("/metered").header("authorization", "Bearer ada").body(Body::empty()).unwrap();
+            let (status, _, body) = send(&router, plain).await;
+            assert_eq!((status, body.as_str()), (StatusCode::OK, r#"{"value":"ada"}"#), "{what}");
+            assert_eq!(taken(), (1, 1), "{what}: the route's own request");
+        }
+
+        // A caller found by its route's address has no address at the endpoint's: a middleware
+        // around both does not find it for the MCP request, and finds it for the call.
+        let router = app(0).middleware(ReadsMate).router();
+        taken();
+        MATE_READS.take();
+        let got = derived_rpc(&router, call("metered.team", json!({ "team": "red" })), &ada).await;
+        assert_eq!(got["result"]["structuredContent"]["value"], "ada of red", "{got}");
+        assert_eq!(MATE_READS.take(), [(false, false), (true, true)], "not found for the MCP request, found for the call");
+        assert_eq!(taken(), (1, 0), "the lookup reaches its count for the call alone");
+        let plain = Request::get("/metered/red").header("authorization", "Bearer ada").body(Body::empty()).unwrap();
+        let (status, _, body) = send(&router, plain).await;
+        assert_eq!((status, body.as_str()), (StatusCode::OK, r#"{"value":"ada of red"}"#));
+        assert_eq!((MATE_READS.take(), taken()), (vec![(false, true)], (1, 1)), "the route's own request");
     }
 }

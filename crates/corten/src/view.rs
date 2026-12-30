@@ -36,7 +36,7 @@
 //! - Attributes: `class="x"`, `required`, `href={url::Item { id: &item.id }}` (a link is a route,
 //!   [`crate::route`]), `aria-label={("Remove ", &item.name)}` (a tuple prints its parts in order,
 //!   without building a string). A `bool` value prints the bare name when true and nothing when
-//!   false; `None` leaves the attribute out. `{..attrs}` spreads an [`Attrs`] value
+//!   false, but in `value`, which is text in HTML, the word `true` or `false`; `None` leaves the attribute out. `{..attrs}` spreads an [`Attrs`] value
 //!   (`<input {..e.aria(field)}>`, [`crate::Errors::within`]). A path in the app written as text in
 //!   a URL attribute (`href="/items"`) does not compile: see [`html!`].
 //! - `for`, `if`/`else`, `match` and `let` are written as in Rust, with markup in their braces.
@@ -72,6 +72,22 @@ use std::{
 };
 
 /// JSX-like markup that compiles to string pushes. See the [module docs](self).
+///
+/// The braces of a `for`, an `if` or a `match` arm hold markup, so an expression in them has braces
+/// of its own:
+///
+/// ```
+/// use corten::prelude::*;
+/// let left: Option<u32> = None;
+/// let view = html! { <p>match left { Some(n) => { {n}" left" } None => { {left.unwrap_or(0)} } }</p> };
+/// assert_eq!(view.to_html(), "<p>0</p>");
+/// ```
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+/// let left: Option<u32> = None;
+/// let _ = html! { <p>match left { Some(n) => { {n}" left" } None => { left.unwrap_or(0) } }</p> };
+/// ```
 ///
 /// A name assistive technology would drop does not compile: `aria-label` or `aria-labelledby` on
 /// a `<div>` or `<span>` with no `role`, or on an `<a>` with no `href` (ARIA prohibits a name
@@ -828,6 +844,43 @@ pub use corten_macros::html;
 /// Parameters that are `Copy` (references, numbers, `bool`) arrive with their declared type;
 /// others arrive by reference. The function body runs when the component renders.
 ///
+/// Elided lifetimes are a function's: each parameter that has one gets a lifetime of its own, so a
+/// function can give a component two of its arguments. The struct has them in the parameters'
+/// order, `Line<'_, '_>` here:
+///
+/// ```edition2024
+/// use corten::prelude::*;
+///
+/// #[component]
+/// fn Line(name: &str, note: &str) -> impl Render {
+///     html! { <p title={note}>{name}</p> }
+/// }
+/// fn line(name: &str, note: &str) -> impl Render {
+///     html! { <Line name={name} note={note} /> }
+/// }
+/// fn first<'n, 't>(line: &Line<'n, 't>) -> &'n str {
+///     line.name
+/// }
+///
+/// assert_eq!(line("Pikachu", "Sold").to_html(), r#"<p title="Sold">Pikachu</p>"#);
+/// assert_eq!(first(&Line { name: "Pikachu", note: "Sold" }), "Pikachu");
+/// ```
+///
+/// Elided ones come before named ones: `C<'_, '_, 'a>`. One in an `impl` type is not another: it is
+/// the first other parameter's, or one for all the `impl` types where no other parameter leaves one
+/// out. One in the arguments of a `fn(..)` pointer is the pointer's own and does not count.
+///
+/// An `impl` type may borrow without `+ '_`, which alone does not compile:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[component]
+/// fn Frame(children: impl Render + '_) -> impl Render {
+///     html! { <div>{children}</div> }
+/// }
+/// ```
+///
 /// A single tag is a view holding its props and construction scope. Borrow it as a view
 /// (`&impl Render` or `&dyn Render`), not as the props, which would lose the scope. Use
 /// `&view.props` when you explicitly want the fields rather than the view.
@@ -1442,6 +1495,12 @@ impl<T: Id> Render for Remove<T> {
 /// page of results) gets only its new rows: the server reads and renders one page, and the rows
 /// the page has stay as they are, with what the user did to them.
 ///
+/// It does not look at the ids already in the list: a row the page shows is added a second time,
+/// which the browser console warns of under `corten dev`.
+/// Send only rows the page does not have, by a cursor: the id of the last row shown for Load more,
+/// and [`Fragment::cursor`](crate::Fragment::cursor) for a live stream, which resumes after it
+/// ([`LiveSince`](crate::LiveSince)). To draw a row again, send the row itself, by its own id.
+///
 /// ```
 /// use corten::{prelude::*, view::{Append, Id}};
 ///
@@ -1990,6 +2049,14 @@ pub(crate) fn escape_from_within(out: &mut String, range: std::ops::Range<usize>
     out.extend_from_within(start..range.end);
 }
 
+/// Escapes what `out` holds from `start` on, as [`escape_into`] writes it.
+pub(crate) fn escape_from(out: &mut String, start: usize) {
+    if crate::ascii::any(&out.as_bytes()[start..], crate::ascii::html) {
+        let text = out.split_off(start);
+        escape_each(&text, out);
+    }
+}
+
 /// The index of the first byte from `from` on that `escape_into` replaces. Most text has none, so
 /// it skips eight bytes at a time while none of them is one, and finds it in those eight with the
 /// table.
@@ -2321,8 +2388,10 @@ fn push_float(value: impl zmij::Float, out: &mut String) {
     }
 }
 
-/// An attribute value. `true` prints the bare name and `false` nothing; `None` leaves the
-/// attribute out; text, numbers and `#[derive(UrlValue)]` enums print ` name="value"`, escaped.
+/// An attribute value. `true` prints the bare name and `false` nothing, but in `value`, which HTML
+/// reads as text, they are the words `true` and `false`, as a form's `bool` field reads them, on a
+/// custom element too (`value={on.then_some("")}` is there or not); `None` leaves the attribute out;
+/// text, numbers and `#[derive(UrlValue)]` enums print ` name="value"`, escaped.
 /// Types that implement only `Display` work in an `html!` attribute too, but not inside an
 /// `Option` (`Option<T>` needs `T: AttrValue`): write `.map(|v| v.to_string())` for one.
 pub trait AttrValue {
@@ -2338,8 +2407,12 @@ pub(crate) fn quoted(name: &str, value: &(impl Render + ?Sized), out: &mut Strin
 }
 
 impl AttrValue for bool {
+    #[inline]
     fn write_attr(&self, name: &str, out: &mut String) {
-        if *self {
+        if name.eq_ignore_ascii_case(" value") {
+            out.push_str(name);
+            out.push_str(if *self { "=\"true\"" } else { "=\"false\"" });
+        } else if *self {
             out.push_str(name)
         }
     }
@@ -2540,6 +2613,16 @@ pub mod __private {
     )]
     pub trait PostNotLink {}
 
+    /// A value whose type is not known, since an error elsewhere hides it (`href={url::Item { id }}` where
+    /// `url` did not compile), could be a post's as far as the compiler can tell. With no impl it
+    /// would be refused as one; with two, the compiler waits for the type, and says nothing more
+    /// when an error it has reported is why it never comes.
+    #[diagnostic::do_not_recommend]
+    impl PostNotLink for NotPost<'_, Untyped> {}
+    #[diagnostic::do_not_recommend]
+    impl PostNotLink for NotPost<'_, [Untyped]> {}
+    pub enum Untyped {}
+
     /// An attribute value that may write nothing.
     pub trait MayWriteNone {}
     impl<T> MayWriteNone for Option<T> {}
@@ -2552,6 +2635,12 @@ pub mod __private {
         note = "put the name in the link as text instead, `<span class={{VisuallyHidden {{}}}}>\"..\"</span>`, which stays when there is no href"
     )]
     pub trait HrefWritten {}
+
+    /// As for [`PostNotLink`].
+    #[diagnostic::do_not_recommend]
+    impl HrefWritten for NamedHref<'_, Untyped> {}
+    #[diagnostic::do_not_recommend]
+    impl HrefWritten for NamedHref<'_, [Untyped]> {}
 
     /// The attributes a start tag writes besides its spread, lowercase.
     pub trait Written {
@@ -2733,6 +2822,7 @@ pub mod __private {
     }
 
     use super::{escape_display, AttrValue, Render};
+    use crate::route::{write_link_attr, Href};
 
     thread_local! {
         static HEAD_SCRATCH: std::cell::Cell<String> = const { std::cell::Cell::new(String::new()) };
@@ -3027,58 +3117,78 @@ pub mod __private {
         }
     }
 
+    // `html!` writes `(&&&&&Attr(&value)).__attr(..)`, which takes the first of these that fits, the
+    // one for the most `&`s first: an `AttrValue`, `Display` text, a link, a reference to one.
     pub struct Attr<'a, T: ?Sized>(pub &'a T);
 
     pub trait AttrViaValue {
         fn __attr(&self, name: &str, out: &mut String);
     }
 
-    impl<T: AttrValue + ?Sized> AttrViaValue for Attr<'_, T> {
+    impl<T: AttrValue + ?Sized> AttrViaValue for &&&&Attr<'_, T> {
         #[inline]
         fn __attr(&self, name: &str, out: &mut String) {
             self.0.write_attr(name, out)
         }
     }
 
-    // Tried when the value is no `AttrValue`: text written with `Display`. It matches any value,
-    // so one that is neither is an error about attributes (`AttrText`), not a private method.
     pub trait AttrViaDisplay {
-        fn __attr(&self, name: &str, out: &mut String)
-        where
-            Self: AttrText;
+        fn __attr(&self, name: &str, out: &mut String);
     }
 
-    impl<T: ?Sized> AttrViaDisplay for &Attr<'_, T> {
+    impl<T: Display + ?Sized> AttrViaDisplay for &&&Attr<'_, T> {
         #[inline]
-        fn __attr(&self, name: &str, out: &mut String)
-        where
-            Self: AttrText,
-        {
-            self.__text(name, out)
-        }
-    }
-
-    #[diagnostic::on_unimplemented(
-        message = "this value cannot be written in an attribute",
-        label = "not text, a link, an id or an attribute value",
-        note = "an attribute takes text (a type that implements `Display`), a link (a typed route, `&dyn Href` or `Box<dyn Href>`), a `#[derive(Id)]` id, or a type that implements `AttrValue`",
-        note = "if the value is an `Option`: it leaves the attribute out when `None`, and its `Some` takes text (`&str`, `String`, a number), a `#[derive(UrlValue)]` enum or another `AttrValue`, so an `Option` of other `Display` text is written `.map(|v| v.to_string())`"
-    )]
-    pub trait AttrText {
-        fn __text(&self, name: &str, out: &mut String);
-    }
-
-    // Not named in the error: a value that is not text is told what an attribute takes, not that
-    // it lacks `Display`.
-    #[diagnostic::do_not_recommend]
-    impl<T: Display + ?Sized> AttrText for &Attr<'_, T> {
-        fn __text(&self, name: &str, out: &mut String) {
+        fn __attr(&self, name: &str, out: &mut String) {
             out.push_str(name);
             out.push_str("=\"");
             escape_display(self.0, out);
             out.push('"');
         }
     }
+
+    // A link not known to be either: in a component generic over it (`R: Route`, `L: Href`), given
+    // by value or, as a prop is, by reference.
+    pub trait AttrViaLink {
+        fn __attr(&self, name: &str, out: &mut String);
+    }
+
+    impl<T: Href + ?Sized> AttrViaLink for &&Attr<'_, T> {
+        #[inline]
+        fn __attr(&self, name: &str, out: &mut String) {
+            write_link_attr(self.0, name, out)
+        }
+    }
+
+    impl<T: Href + ?Sized> AttrViaLink for &Attr<'_, &T> {
+        #[inline]
+        fn __attr(&self, name: &str, out: &mut String) {
+            write_link_attr(*self.0, name, out)
+        }
+    }
+
+    // Tried when the value is none of those. It matches any value, so one that cannot be written is an
+    // error about attributes (`AttrText`), not about a private method.
+    pub trait AttrViaNothing {
+        fn __attr(&self, name: &str, out: &mut String)
+        where
+            Self: AttrText;
+    }
+
+    impl<T: ?Sized> AttrViaNothing for Attr<'_, T> {
+        fn __attr(&self, _: &str, _: &mut String)
+        where
+            Self: AttrText,
+        {
+        }
+    }
+
+    #[diagnostic::on_unimplemented(
+        message = "this value cannot be written in an attribute",
+        label = "not text, a link, an id or an attribute value",
+        note = "an attribute takes text (a type that implements `Display`), a link (a typed route, `&dyn Href`, `Box<dyn Href>`, or a value of a type parameter bound by `Href` or `Route`, itself or behind one `&`), a `#[derive(Id)]` id, or a type that implements `AttrValue`",
+        note = "if the value is an `Option`: it leaves the attribute out when `None`, and its `Some` takes text (`&str`, `String`, a number), a `#[derive(UrlValue)]` enum or another `AttrValue`, so an `Option` of other `Display` text is written `.map(|v| v.to_string())`"
+    )]
+    pub trait AttrText {}
 
     // A component parameter that is Copy arrives as its own type; anything else by reference.
     pub struct Param<'a, T: ?Sized>(pub &'a T);

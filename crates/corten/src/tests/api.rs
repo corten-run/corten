@@ -1093,6 +1093,34 @@ async fn an_upgrade_under_a_nested_api_takes_its_origins() {
     assert_eq!(router.oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
 }
 
+/// Under an API that allows any origin, any site's page may switch as it may write: without cookies.
+#[tokio::test]
+async fn an_upgrade_under_an_api_that_allows_any_origin_carries_no_cookies() {
+    use crate::upgrade::Upgrade;
+    async fn nothing(_: crate::upgrade::Stream, _: crate::Signal) {}
+    let router = App::new(Routes::new())
+        .api::<ApiRoot>(|api| {
+            let switch = crate::Methods::reads(get(|upgrade: Upgrade| async move { upgrade.websocket(nothing) }));
+            api.allow_any_origin().route::<ApiSlow>(switch)
+        })
+        .router();
+    for (cookie, status) in [(None, StatusCode::BAD_REQUEST), (Some("session=abc"), StatusCode::FORBIDDEN)] {
+        let mut req = Request::get("/api/slow")
+            .header("origin", "https://far.example")
+            .header("sec-fetch-site", "cross-site")
+            .header("connection", "upgrade")
+            .header("upgrade", "websocket")
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-key", "dGhlIHNhbXBsZSBub25jZQ==");
+        if let Some(cookie) = cookie {
+            req = req.header("cookie", cookie);
+        }
+        let got = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap().status();
+        // Allowed: a oneshot cannot switch.
+        assert_eq!(got, status, "{cookie:?}");
+    }
+}
+
 /// A route an outer API writes under an inner API's prefix would answer with the inner one's
 /// settings: the app does not start.
 #[test]
@@ -1824,6 +1852,296 @@ async fn an_api_writes_the_failures_corten_answers_in_its_own_shape() {
     assert_eq!(body, r#"{"mine":1}"#, "a handler's own JSON failure passes through");
 }
 
+/// The state of a stock line, a word in its address.
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StockState {
+    New,
+    Used,
+}
+
+impl std::fmt::Display for StockState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            StockState::New => "new",
+            StockState::Used => "used",
+        })
+    }
+}
+
+/// A type of the app's own, whose words for a value that does not fit repeat it.
+#[derive(serde::Deserialize)]
+#[serde(try_from = "String")]
+pub struct Sku(String);
+
+impl TryFrom<String> for Sku {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, String> {
+        match text.starts_with("SKU-") {
+            true => Ok(Sku(text)),
+            false => Err(format!("{text} is no SKU, expected SKU-{text}")),
+        }
+    }
+}
+
+impl std::fmt::Display for Sku {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A type of the app's own that says what it expects in serde's way, in words that hold serde's.
+pub struct Grade(char);
+
+impl<'de> serde::Deserialize<'de> for Grade {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        match text.as_str() {
+            "A" | "B" => Ok(Grade(text.as_bytes()[0].into())),
+            _ => Err(serde::de::Error::invalid_value(serde::de::Unexpected::Str(&text), &"a grade, expected A or B")),
+        }
+    }
+}
+
+impl std::fmt::Display for Grade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
+    }
+}
+
+#[derive(crate::Route)]
+#[route(query)]
+pub struct StockPaging {
+    pub page: Option<u32>,
+}
+
+/// A set that refuses a value itself, naming no parameter.
+pub struct StockChoice(Option<u32>);
+
+#[derive(crate::Route)]
+#[route(query)]
+pub struct StockChoiceRead {
+    pub choice: Option<u32>,
+}
+
+impl crate::route::FromQuery for StockChoice {
+    type Link<'a> = StockChoiceRead;
+    type Read = StockChoiceRead;
+
+    fn link(&self) -> StockChoiceRead {
+        StockChoiceRead { choice: self.0 }
+    }
+
+    fn from_query(read: StockChoiceRead) -> Result<Self, crate::form::FormError> {
+        match read.choice {
+            Some(9) => Err(serde::de::Error::custom("no such choice")),
+            choice => Ok(StockChoice(choice)),
+        }
+    }
+}
+
+#[crate::routes(api = StockApi)]
+mod stock_api {
+    use super::*;
+
+    #[route("/stock")]
+    pub struct StockApi;
+
+    #[route("/stock/shelves/{shelf}/{name}", get = stock)]
+    pub struct Shelf {
+        pub shelf: u32,
+        pub name: String,
+        pub count: u32,
+        #[serde(rename = "perPage")]
+        pub per_page: Option<u32>,
+        pub state: Vec<StockState>,
+        pub sku: Option<Sku>,
+        pub grade: Option<Grade>,
+        #[route(prefix = "dim.")]
+        pub dims: std::collections::BTreeMap<String, u32>,
+        #[route(query)]
+        pub paging: StockPaging,
+        #[route(query)]
+        pub choice: StockChoice,
+    }
+
+    #[route("/stock/files/{number}.xml", get = stock_file)]
+    pub struct File {
+        pub number: u32,
+    }
+}
+
+async fn stock(crate::Params(at): crate::Params<stock_api::Shelf>) -> String {
+    let words: Vec<_> = at.state.iter().map(ToString::to_string).collect();
+    format!("{} {} {} {:?} {:?} {:?}", at.shelf, at.name, at.count, at.per_page, words, at.sku.map(|sku| sku.0))
+}
+
+async fn stock_file(crate::Params(at): crate::Params<stock_api::File>) -> String {
+    at.number.to_string()
+}
+
+#[crate::routes]
+mod stock_pages {
+    #[route("/shelf/{shelf}", get = stock_page)]
+    pub struct ShelfPage {
+        pub shelf: u32,
+    }
+}
+
+async fn stock_page(req: Req, crate::Params(at): crate::Params<stock_pages::ShelfPage>) -> HtmlResult {
+    req.test_page("Shelf", html! { <p>{at.shelf}</p> })
+}
+
+/// A path or query parameter that does not fit is named in the 400's `fields`, as the address
+/// writes it, with what was expected of it and never the value sent: the first one that does not
+/// fit, as for a body. The words are Corten's and serde's; what an app's type expects is its own.
+#[tokio::test]
+async fn a_parameter_that_does_not_fit_is_named_in_the_problem_s_fields() {
+    let router = App::new(Routes::new()).api(stock_api::api).router();
+    let (status, _, body) =
+        call_with(router.clone(), "GET", "/stock/shelves/7/a?count=1&state=new&sku=SKU-1&grade=A&dim.size=9&page=2", None, None)
+            .await;
+    assert_eq!((status, &body[..]), (StatusCode::OK, r#"7 a 1 None ["new"] Some("SKU-1")"#));
+    for (what, uri, fields) in [
+        ("a path parameter", "/stock/shelves/hush/a?count=1", r#"{"shelf":"invalid value, expected u32"}"#),
+        ("one that is not UTF-8", "/stock/shelves/7/%FF?count=1", r#"{"name":"invalid UTF-8"}"#),
+        ("one followed by text", "/stock/files/hush.xml", r#"{"number":"invalid value, expected u32"}"#),
+        ("a query parameter", "/stock/shelves/7/a?count=hush", r#"{"count":"invalid value, expected u32"}"#),
+        ("a missing one", "/stock/shelves/7/a", r#"{"count":"missing field `count`"}"#),
+        (
+            "one sent twice",
+            "/stock/shelves/7/a?count=1&count=2",
+            r#"{"count":"sent 2 times; a field that takes several values is a Vec"}"#,
+        ),
+        ("a renamed one", "/stock/shelves/7/a?count=1&perPage=hush", r#"{"perPage":"invalid value, expected u32"}"#),
+        ("a set's", "/stock/shelves/7/a?count=1&page=hush", r#"{"page":"invalid value, expected u32"}"#),
+        ("a prefix's", "/stock/shelves/7/a?count=1&dim.size=hush", r#"{"dim.size":"invalid value, expected u32"}"#),
+        ("a word in a list", "/stock/shelves/7/a?count=1&state=hush", r#"{"state":"unknown variant, expected `new` or `used`"}"#),
+        // The app's own words repeat the value, so they stay in `detail`.
+        ("the app's own type", "/stock/shelves/7/a?count=1&sku=hush", r#"{"sku":"invalid value"}"#),
+        ("several, the path's first", "/stock/shelves/hush/a?count=hush&page=hush", r#"{"shelf":"invalid value, expected u32"}"#),
+        ("several, the route's order", "/stock/shelves/7/a?page=hush&count=hush", r#"{"count":"invalid value, expected u32"}"#),
+        // A value that looks like the end of serde's message.
+        (
+            "a value with the words in it",
+            "/stock/shelves/7/a?count=1,%20expected%20hush",
+            r#"{"count":"invalid value, expected u32"}"#,
+        ),
+        // What the app's type expects may hold them too.
+        (
+            "words with the words in them",
+            "/stock/shelves/7/a?count=1&grade=x,%20expected%20hush",
+            r#"{"grade":"invalid value, expected a grade, expected A or B"}"#,
+        ),
+    ] {
+        let (status, headers, body) = call_with(router.clone(), "GET", uri, None, Some("text/html")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{what}: {body}");
+        assert_eq!(headers["content-type"], "application/problem+json", "{what}");
+        assert!(body.starts_with(r#"{"title":"Bad Request","status":400,"detail":""#), "{what}: {body}");
+        assert!(body.ends_with(&format!(r#","fields":{fields}}}"#)), "{what}: {body}");
+    }
+    // A set that refuses names no parameter, so there is none to give.
+    let (status, _, body) = call_with(router, "GET", "/stock/shelves/7/a?count=1&choice=9", None, None).await;
+    assert_eq!(
+        (status, &body[..]),
+        (
+            StatusCode::BAD_REQUEST,
+            r#"{"title":"Bad Request","status":400,"detail":"Failed to deserialize query string: no such choice"}"#
+        )
+    );
+}
+
+/// Only Corten's own JSON failure has the `fields`: a page route's too, for a request for data.
+#[tokio::test]
+async fn a_page_s_parameter_is_named_to_a_request_for_data_alone() {
+    let router = App::new(stock_pages::router()).error_page(test_error_page, ()).dev(false).router();
+    let get = |mode, accept| call_with(router.clone(), "GET", "/shelf/hush", mode, accept);
+    let (status, headers, body) = get(None, Some("application/json")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(headers["content-type"], "application/problem+json");
+    assert_eq!(
+        body,
+        r#"{"title":"Bad Request","status":400,"detail":"Invalid URL: Cannot parse `hush` to a `u32`","fields":{"shelf":"invalid value, expected u32"}}"#
+    );
+    let (status, _, body) = get(None, Some("text/html")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.contains("<html") && !body.contains("expected u32"), "{body}");
+    let (status, _, body) = get(None, None).await;
+    assert_eq!((status, &body[..]), (StatusCode::BAD_REQUEST, "Invalid URL: Cannot parse `hush` to a `u32`"));
+}
+
+/// Answers in the place of the response it is given.
+struct Instead(fn(StatusCode, Body) -> (StatusCode, Body));
+
+impl crate::Middleware for Instead {
+    async fn call(&self, req: Request<Body>, next: impl crate::Next) -> crate::response::Response {
+        let (mut parts, body) = next.run(req).await.into_parts();
+        let (status, body) = self.0(parts.status, body);
+        parts.status = status;
+        crate::response::Response::from_parts(parts, body)
+    }
+}
+
+/// The `fields` are the refusal's: an answer a middleware writes over it, by its text or its status,
+/// has none, and a refusal a middleware passes on keeps them.
+#[tokio::test]
+async fn an_answer_written_over_a_refusal_names_no_field_of_it() {
+    let parameter = |instead| async move {
+        let router = App::new(Routes::new()).api(stock_api::api).middleware(Instead(instead)).router();
+        let (_, _, body) = call_with(router, "GET", "/stock/files/hush.xml", None, None).await;
+        body
+    };
+    let kept = parameter(|status, body| (status, body)).await;
+    assert!(kept.ends_with(r#","fields":{"number":"invalid value, expected u32"}}"#), "{kept}");
+    let gone = r#"{"title":"Not Found","status":404,"detail":"No such page."}"#;
+    assert_eq!(parameter(|_, _| (StatusCode::NOT_FOUND, Body::from("No such page."))).await, gone);
+    let text = r#"{"title":"Bad Request","status":400,"detail":"No such page."}"#;
+    assert_eq!(parameter(|status, _| (status, Body::from("No such page."))).await, text);
+    let status = parameter(|_, body| (StatusCode::NOT_FOUND, body)).await;
+    assert!(status.starts_with(r#"{"title":"Not Found","status":404,"detail":"Invalid URL: "#), "{status}");
+    assert!(!status.contains("fields"), "{status}");
+}
+
+#[cfg(feature = "json")]
+#[derive(crate::FromJson)]
+pub struct StockLine {
+    qty: u32,
+}
+
+#[cfg(feature = "json")]
+#[crate::routes(api = StockInApi)]
+mod stock_in_api {
+    #[route("/stock-in")]
+    pub struct StockInApi;
+
+    #[route("/stock-in/lines", post = stock_in)]
+    pub struct Lines;
+}
+
+#[cfg(feature = "json")]
+async fn stock_in(crate::Json(line): crate::Json<StockLine>) -> String {
+    line.qty.to_string()
+}
+
+/// So are those of a JSON body.
+#[cfg(feature = "json")]
+#[tokio::test]
+async fn an_answer_written_over_a_refused_body_names_no_field_of_it() {
+    let sent = |instead| async move {
+        let router = App::new(Routes::new()).api(stock_in_api::api).middleware(Instead(instead)).router();
+        let req = Request::post("/stock-in/lines").header("content-type", "application/json");
+        let res = router.oneshot(req.body(Body::from(r#"{"qty":"x"}"#)).unwrap()).await.unwrap();
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+    };
+    let kept = sent(|status, body| (status, body)).await;
+    assert!(
+        kept.starts_with(r#"{"title":"Unprocessable Entity","status":422,"#) && kept.contains(r#","fields":{"qty":""#),
+        "{kept}"
+    );
+    let gone = r#"{"title":"Not Found","status":404,"detail":"No such order."}"#;
+    assert_eq!(sent(|_, _| (StatusCode::NOT_FOUND, Body::from("No such order."))).await, gone);
+}
 #[tokio::test]
 async fn an_allowed_origin_may_call_the_api_from_the_browser_but_not_post_the_pages() {
     let router = api_app(|api| api.allow_origin("https://partner.example/"));
@@ -1866,6 +2184,184 @@ async fn an_allowed_origin_may_call_the_api_from_the_browser_but_not_post_the_pa
     let res = router.oneshot(preflight("https://evil.example")).await.unwrap();
     assert!(!res.headers().contains_key("access-control-allow-origin"), "another origin's preflight fails");
     assert_eq!(res.headers()["content-type"], "application/problem+json");
+}
+
+/// A script on an allowed site reads where a new record is, when to try again, how to authenticate
+/// and a file's name: an answer to it that has one of those headers says a script may read it. One
+/// without them, and any answer to another site, says nothing; a header the app exposes stays so.
+#[tokio::test]
+async fn an_allowed_site_s_script_can_read_the_headers_an_answer_acts_through() {
+    async fn answer(headers: http::HeaderMap) -> crate::Result<Response> {
+        match headers.get("x-want").map_or("", |v| v.to_str().unwrap()) {
+            "made" => Ok((StatusCode::CREATED, [(header::LOCATION, "/api/items/7")], "made").into_response()),
+            "slow down" => Err(crate::Refused::too_many(Duration::from_secs(9)))?,
+            "sign in" => Err(crate::Refused::unauthorized(crate::Challenge::bearer("items")))?,
+            "own" => Ok((
+                [
+                    (header::LOCATION, "/api/items/7"),
+                    (header::ACCESS_CONTROL_EXPOSE_HEADERS, "x-total"),
+                    (http::HeaderName::from_static("x-total"), "12"),
+                    (header::ETAG, "\"7\""),
+                ],
+                "own",
+            )
+                .into_response()),
+            _ => Ok("plain".into_response()),
+        }
+    }
+    let router = App::new(Routes::new())
+        .api::<ApiRoot>(|api| api.route::<ApiSlow>(crate::Methods::reads(get(answer))).allow_origin("https://partner.example"))
+        .router();
+    for (want, origin, status, exposed) in [
+        ("made", "https://partner.example", 201, &["location"][..]),
+        ("slow down", "https://partner.example", 429, &["retry-after"]),
+        ("sign in", "https://partner.example", 401, &["www-authenticate"]),
+        ("own", "https://partner.example", 200, &["x-total", "location"]),
+        ("plain", "https://partner.example", 200, &[]),
+        ("made", "https://evil.example", 201, &[]),
+    ] {
+        let req = Request::get("/api/slow").header("origin", origin).header("x-want", want).body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.status().as_u16(), status, "{want}");
+        let named: Vec<&str> =
+            res.headers().get_all("access-control-expose-headers").iter().map(|v| v.to_str().unwrap()).collect();
+        assert_eq!(named, exposed, "{want} for {origin}");
+    }
+}
+
+/// An API that allows any origin, `null` among them, under the rule its named ones have: a write
+/// that carries cookies is refused, and no answer lets a script read what cookies fetched. What it
+/// answers is the same whoever asked, so no `Vary` names `Origin`.
+#[tokio::test]
+async fn an_api_that_allows_any_origin_takes_each_one_s_writes_without_cookies() {
+    let router = api_app(|api| api.allow_any_origin());
+    let varies = |headers: &http::HeaderMap| {
+        headers
+            .get_all("vary")
+            .iter()
+            .any(|v| v.to_str().unwrap().split(',').any(|name| name.trim().eq_ignore_ascii_case("origin")))
+    };
+    for origin in ["https://partner.example", "http://localhost:3000", "capacitor://localhost", "null"] {
+        for site in [Some("cross-site"), None] {
+            let write = |uri: &str| {
+                let mut req = Request::post(uri).header("origin", origin);
+                if let Some(site) = site {
+                    req = req.header("sec-fetch-site", site);
+                }
+                req.body(Body::empty()).unwrap()
+            };
+            let at = format!("{origin}, {site:?}");
+            let res = router.clone().oneshot(write("/api/post")).await.unwrap();
+            assert_eq!(res.status(), StatusCode::OK, "{at}");
+            assert_eq!(res.headers()["access-control-allow-origin"], "*", "{at}");
+            assert!(!res.headers().contains_key("access-control-allow-credentials"), "{at}");
+            assert!(!varies(res.headers()), "{at}: {:?}", res.headers());
+            let mut with_cookie = write("/api/post");
+            with_cookie.headers_mut().insert("cookie", "session=abc".parse().unwrap());
+            let res = router.clone().oneshot(with_cookie).await.unwrap();
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "{at}: with the visitor's cookies");
+            assert!(!res.headers().contains_key("access-control-allow-origin"), "{at}: {:?}", res.headers());
+            let res = router.clone().oneshot(write("/")).await.unwrap();
+            assert_eq!(res.status(), StatusCode::FORBIDDEN, "{at}: the pages still refuse it");
+        }
+    }
+    // The app's own page keeps its cookies, and a read says the same to a client that names no
+    // origin, its failure too.
+    let own = Request::post("/api/post").header("sec-fetch-site", "same-origin").header("cookie", "session=abc");
+    assert_eq!(router.clone().oneshot(own.body(Body::empty()).unwrap()).await.unwrap().status(), StatusCode::OK);
+    for (path, status) in [("/api/items/7", 200), ("/api/missing", 404)] {
+        let mut answers = Vec::new();
+        for origin in [None, Some("https://partner.example")] {
+            let mut req = Request::get(path);
+            if let Some(origin) = origin {
+                req = req.header("origin", origin).header("sec-fetch-site", "cross-site");
+            }
+            let res = router.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(res.status().as_u16(), status, "{path}");
+            assert_eq!(res.headers()["access-control-allow-origin"], "*", "{path}");
+            assert!(!varies(res.headers()), "{path}: {:?}", res.headers());
+            answers.push(res.headers().clone());
+        }
+        assert_eq!(answers[0], answers[1], "{path}: the same lines whoever asked");
+    }
+}
+
+/// The preflight of an API that allows any origin names the method and headers asked for, since `*`
+/// leaves `Authorization` out, varies on those two alone, and is the same whichever site asked.
+#[tokio::test]
+async fn an_api_that_allows_any_origin_answers_every_preflight() {
+    let router = api_app(|api| api.allow_any_origin());
+    for origin in ["https://partner.example", "null"] {
+        let preflight = Request::builder()
+            .method("OPTIONS")
+            .uri("/api/post")
+            .header("origin", origin)
+            .header("access-control-request-method", "POST")
+            .header("access-control-request-headers", "authorization, content-type");
+        let res = router.clone().oneshot(preflight.body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(res.status(), StatusCode::NO_CONTENT, "{origin}");
+        let headers = res.headers();
+        assert_eq!(headers["access-control-allow-origin"], "*");
+        assert_eq!(headers["access-control-allow-methods"], "POST");
+        assert_eq!(headers["access-control-allow-headers"], "authorization, content-type");
+        assert!(!headers.contains_key("access-control-allow-credentials"), "{headers:?}");
+        let vary: Vec<_> = headers.get_all("vary").iter().collect();
+        assert_eq!(vary, ["access-control-request-method, access-control-request-headers"]);
+    }
+    // An `OPTIONS` that asks for no method is no preflight: the route's own answer.
+    let plain = Request::builder().method("OPTIONS").uri("/api/post").header("origin", "https://partner.example");
+    let res = router.oneshot(plain.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::METHOD_NOT_ALLOWED);
+}
+
+/// The setting is one API's: named origins beside it add nothing, whichever is said first; an API
+/// nested in it, or around it, allows only what it says itself; and a script reads the headers an
+/// answer acts through, as on a named site.
+#[tokio::test]
+async fn any_origin_is_allowed_to_the_api_that_says_so_alone() {
+    let post = |uri: &str| {
+        let req = Request::post(uri).header("origin", "https://far.example").header("sec-fetch-site", "cross-site");
+        req.body(Body::empty()).unwrap()
+    };
+    for router in [
+        api_app(|api| api.allow_origin("https://near.example").allow_any_origin()),
+        api_app(|api| api.allow_any_origin().allow_origin("https://near.example")),
+    ] {
+        let res = router.oneshot(post("/api/post")).await.unwrap();
+        assert_eq!((res.status(), &res.headers()["access-control-allow-origin"]), (StatusCode::OK, &"*".parse().unwrap()));
+    }
+    let writes = || crate::Methods::writes(crate::router::post(|| async { (StatusCode::CREATED, [(header::LOCATION, "/x")]) }));
+    for (outer_any, inner_any) in [(true, false), (false, true)] {
+        let any = |api: bool| if api { StatusCode::CREATED } else { StatusCode::FORBIDDEN };
+        let router = App::new(Routes::new())
+            .api::<ApiRoot>(|api| if outer_any { api.allow_any_origin() } else { api }.route::<ApiPost>(writes()))
+            .api::<ApiItems>(|api| if inner_any { api.allow_any_origin() } else { api }.route::<ApiItem>(writes()))
+            .router();
+        for (path, allowed) in [("/api/post", outer_any), ("/api/items/7", inner_any)] {
+            let res = router.clone().oneshot(post(path)).await.unwrap();
+            assert_eq!(res.status(), any(allowed), "{path}, outer {outer_any}, inner {inner_any}");
+            let exposed = res.headers().get("access-control-expose-headers").map(|v| v.to_str().unwrap());
+            assert_eq!(exposed, allowed.then_some("location"), "{path}");
+        }
+    }
+}
+
+/// A route of such an API that says `without(allowed_origins)` starts, answers no preflight and
+/// takes no other site's write.
+#[tokio::test]
+async fn a_route_without_allowed_origins_is_the_app_s_own_in_an_api_that_allows_any() {
+    let router = App::new(Routes::new())
+        .api::<ApiRoot>(|api| {
+            let writes = crate::Methods::writes(crate::router::post(|| async { "posted" }));
+            api.allow_any_origin().route::<ApiPost>(writes.__without(8))
+        })
+        .router();
+    let far = Request::post("/api/post").header("origin", "https://far.example").header("sec-fetch-site", "cross-site");
+    let res = router.clone().oneshot(far.body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    let res = router.oneshot(Request::post("/api/post").body(Body::empty()).unwrap()).await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    assert!(!res.headers().contains_key("access-control-allow-origin"), "{:?}", res.headers());
 }
 
 /// `Api::allow_origin` keeps an origin as a browser writes it in `Origin`, so one written with
@@ -2620,5 +3116,110 @@ async fn planned_json_write_declines_other_readers_and_scopes() {
         let res = router.oneshot(request()).await.unwrap();
         assert!(res.status().is_success(), "router {at}: {}", res.status());
         assert!(res.body().read_fields().is_none(), "router {at} took the write plan");
+    }
+}
+
+/// A JSON body whose value is read through more than 128 types is a 400, and a parameter read
+/// through more than 32 is one too, the same from a plan as from the stages. A type that ends is
+/// checked before one that holds itself, so a missing bound fails there.
+#[cfg(feature = "json")]
+#[tokio::test(flavor = "current_thread")]
+async fn a_planned_read_or_write_past_a_nesting_bound_is_refused_as_its_stages_refuse_it() {
+    use crate::FromJson;
+    use serde::Deserialize;
+
+    /// Read by Corten's reader, two types to an array.
+    #[derive(FromJson)]
+    struct Derived(#[allow(dead_code)] Option<Vec<Derived>>);
+    /// Read by serde_json.
+    #[derive(Deserialize)]
+    struct Hand(#[allow(dead_code)] Option<Vec<Hand>>);
+    impl FromJson for Hand {}
+    #[derive(Deserialize)]
+    struct Linked(#[allow(dead_code)] Option<Box<Linked>>);
+    impl FromJson for Linked {}
+
+    #[derive(crate::Route)]
+    #[route("/api/derived/{id}")]
+    struct DerivedAt {
+        id: u32,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/hand/{id}")]
+    struct HandAt {
+        id: u32,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/linked/{id}")]
+    struct LinkedAt {
+        id: u32,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/read/{id}/{named}.txt")]
+    struct Reads {
+        id: In32<u32>,
+        named: In32<u32>,
+        at: Option<In31<u32>>,
+        past: Option<In32<u32>>,
+        #[route(prefix = "p.")]
+        prefixed: std::collections::BTreeMap<String, In<In32<u32>>>,
+    }
+    #[derive(crate::Route)]
+    #[route("/api/deep/{id}/{named}")]
+    struct Deep {
+        id: In32<u32>,
+        named: In<In32<u32>>,
+    }
+
+    let app = || {
+        App::new(Routes::new()).dev(false).policy(crate::security::Policy::new().host("localhost")).api::<ApiRoot>(|api| {
+            api.route::<DerivedAt>(crate::route::post(|_: Params<DerivedAt>, _: crate::Json<Derived>| async { "read" }))
+                .route::<HandAt>(crate::route::post(|_: Params<HandAt>, _: crate::Json<Hand>| async { "read" }))
+                .route::<LinkedAt>(crate::route::post(|_: Params<LinkedAt>, _: crate::Json<Linked>| async { "read" }))
+                .route::<Reads>(crate::route::get(|at: Params<Reads>| async move { format!("{} {}", at.id, at.named) }))
+                .route::<Deep>(crate::route::get(|_: Params<Deep>| async { "read" }))
+        })
+    };
+    let (native, ordinary) = (app().build_router(true), app().router());
+    let arrays = |n: usize| "[".repeat(n) + &"]".repeat(n);
+    let body = "a value nests at most 128 types deep";
+    let parameter = "a value nests at most 32 types deep";
+    for (method, uri, sent, refused) in [
+        ("POST", "/api/derived/1", arrays(64), None),
+        ("POST", "/api/derived/1", arrays(65), Some(body)),
+        ("POST", "/api/hand/1", arrays(64), None),
+        ("POST", "/api/hand/1", arrays(65), Some(body)),
+        ("POST", "/api/linked/1", "null".to_owned(), None),
+        ("POST", "/api/linked/1", "1".to_owned(), Some(body)),
+        ("GET", "/api/read/1/2.txt?at=3", String::new(), None),
+        ("GET", "/api/read/1/2.txt?past=3", String::new(), Some(parameter)),
+        ("GET", "/api/read/1/2.txt?p.a=3", String::new(), Some(parameter)),
+        ("GET", "/api/deep/1/2", String::new(), Some(parameter)),
+    ] {
+        let req = || {
+            let req = Request::builder().method(method).uri(uri).header(header::HOST, "localhost");
+            let req = if method == "POST" { req.header(header::CONTENT_TYPE, "application/json") } else { req };
+            req.body(Body::from(sent.clone())).unwrap()
+        };
+        let expected = ordinary.clone().oneshot(req()).await.unwrap();
+        let ran = || crate::app::PLANNED_WRITE_RUNS.get() + crate::app::PLANNED_REFUSALS.get();
+        let before = ran();
+        let got = native.clone().oneshot(req()).await.unwrap();
+        let said = format!("{method} {uri} {}", &sent[..sent.len().min(8)]);
+        if method == "POST" {
+            assert_eq!(ran() - before, 1, "{said}: the plan answered");
+        }
+        let status = if refused.is_some() { StatusCode::BAD_REQUEST } else { StatusCode::OK };
+        assert_eq!((expected.status(), got.status()), (status, status), "{said}");
+        let bytes = got.into_body().collect().await.unwrap().to_bytes();
+        assert_eq!(bytes, expected.into_body().collect().await.unwrap().to_bytes(), "{said}");
+        let text = String::from_utf8(bytes.to_vec()).unwrap();
+        assert!(text.contains(refused.unwrap_or_default()), "{said}: {text}");
+        // A parameter's refusal is under its name in `fields` too, in words that repeat no value.
+        for (at, name) in [("?past", "past"), ("?p.a", "p.a"), ("/deep/", "named")] {
+            if uri.contains(at) {
+                assert!(text.contains(&format!(r#""fields":{{"{name}":"{parameter}"}}"#)), "{said}: {text}");
+            }
+        }
     }
 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { zstdDecompressSync } from "node:zlib";
+import { constants, zstdCompressSync, zstdDecompressSync } from "node:zlib";
 import { Answers, casesFor, FILE_TAG, HSTS, prefill, recorded } from "./requests.mjs";
 
 const cases = casesFor(false);
@@ -223,8 +223,14 @@ export function releaseAnswer(identity, side, name, bytes, native = false, optio
   return recorded(name, bytes, expected, options);
 }
 
-const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "prefill-f32-exact", ...Object.keys(prefillChanges)]);
-const POLICY = new Set(["text", "text-browser", "media", "media-stream", "json", "json-prose", "json-compressed-own", "rebuilt-json", "screen-json",
+const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie", "page-layout", "prefill-f32-exact",
+  "error-page", "error-page-private", "error-page-relayed", ...Object.keys(prefillChanges)]);
+// Their shell key is not `page`'s: a handler that reads its `Caller` has the caller in the key, and
+// the probe's error page and its layout that reads a count have layouts of their own.
+const OWN_KEY = new Set(["page-caller-browser", "page-caller-cookie", "page-layout", "error-page", "error-page-private", "error-page-relayed"]);
+// The level a page is compressed at per request (`ZSTD_LEVEL` in `crates/corten/src/compress.rs`).
+const ZSTD = { params: { [constants.ZSTD_c_compressionLevel]: 1 } };
+const POLICY = new Set(["text", "text-browser", "relay-client", "relay-unchecked", "relay-unchecked-post", "media", "media-stream", "json", "json-prose", "json-compressed-own", "rebuilt-json", "screen-json",
   "close", "close-own", "switch", "switch-own", ...DOCUMENTS,
   ...Object.keys(cases).filter((name) => name.startsWith("static-"))]);
 
@@ -393,11 +399,11 @@ export class MarkerError extends Error {}
 export const mapRemoved = ([base, head]) => base.hash !== null && head.hash === null;
 
 /**
- * Normalize only the verified build markers: the shell meta, the runtime's URL and, on a build
- * with an import map, the map and its hash, which are taken out, so a release with the map and a
+ * Normalize only the verified build markers: the shell meta, the name of whom a layout's reads
+ * found, the runtime's URL and, on a build with an import map, the map and its hash, which are taken out, so a release with the map and a
  * candidate without it compare equal when nothing else differs ([`IMPORT_MAP_REMOVED`]).
  */
-export function normalizedReleaseAnswer(name, bytes, { asset, shell, hash }, removed = false) {
+export function normalizedReleaseAnswer(name, bytes, { asset, shell: pageShell, hash }, removed = false) {
   if (!POLICY.has(name)) return bytes;
   let [head, body] = parts(bytes);
   const fields = head.match(/^content-security-policy: [^\r\n]*$/gim);
@@ -407,20 +413,34 @@ export function normalizedReleaseAnswer(name, bytes, { asset, shell, hash }, rem
     once(policy, hash ? `script-src 'self' 'sha256-${hash}';` : "script-src 'self';", "script-src 'self';"));
   if (DOCUMENTS.has(name)) {
     const headers = head.match(/^corten-shell: [^\r\n]*$/gim);
+    const own = OWN_KEY.has(name);
+    const shell = own ? /^corten-shell: ([0-9a-f]{16})$/.exec(headers?.[0] ?? "")?.[1] : pageShell;
     assert.ok(headers?.length === 1 && headers[0] === `corten-shell: ${shell}`, "document shell differs from page");
+    assert.ok(!own || shell !== pageShell, "a document with a key of its own has page's");
     head = head.replace(/^corten-shell: [^\r\n]*$/im, "corten-shell: build");
     // A revalidated page sends its shell key and no document.
     if (cases[name].status === 304) return Buffer.from(head + "\r\n\r\n", "latin1");
     const coded = cases[name].encoding === "zstd";
     if (coded) {
-      // The retained header proves the encoded length, the same on both sides, except across the
-      // map's removal, which changes it: then the decompressed body is compared byte for byte and
-      // the case's oracle has proved the framing, so only that pair leaves the length out.
-      if (removed) head = once(head + "\r\n", `\r\ncontent-length: ${body.length}\r\n`, "\r\ncontent-length: coded\r\n").slice(0, -2);
+      // Two builds' keys compress to lengths a few bytes apart, so the length kept is what the
+      // build sent beyond this Node's own zstd of the same document, with the frame's descriptor
+      // (its fifth byte, which says which fields and checksum the frame has). A build that sends
+      // more bytes for the document, or frames it otherwise, still differs. A Node whose zstd is
+      // not Corten's gives both sides an offset, and may refuse a pair whose offsets are not equal.
+      // Across the map's removal the document itself changes: then the decompressed body is compared
+      // byte for byte and the case's oracle has proved the framing, so only that pair leaves both out.
+      const sent = body.length;
+      const frame = body[4];
       body = zstdDecompressSync(body, { maxOutputLength: 64 * 1024 });
+      const over = removed ? "" : ` ${sent - zstdCompressSync(body, ZSTD).length} ${frame}`;
+      head = once(head + "\r\n", `\r\ncontent-length: ${sent}\r\n`, `\r\ncontent-length: coded${over}\r\n`).slice(0, -2);
     }
     let html = body.latin1Slice();
     html = once(html, `<meta name="corten-shell" content="${shell}">`, '<meta name="corten-shell" content="build">');
+    // Both this name and the shell key have the build's own key mixed in by XOR (`callers_key` in
+    // `crates/corten/src/page.rs`), so what the two differ by is the page's and the visitor's alone.
+    html = html.replace(/(?<=<meta name="corten-callers" content=")[0-9a-f]{16}(?=">)/, (callers) =>
+      (BigInt(`0x${callers}`) ^ BigInt(`0x${shell}`)).toString(16).padStart(16, "0"));
     if (hash) {
       const tag = `<script type="importmap">{"imports":{"corten":"${asset}"}}</script>`;
       html = once(html, tag, "");

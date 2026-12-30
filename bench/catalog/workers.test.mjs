@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createServer, request } from "node:http";
+import { Agent, createServer, request } from "node:http";
 import { records } from "./fixtures.mjs";
 import { verifyControl } from "./apparatus.mjs";
 
@@ -46,7 +46,7 @@ async function start(t) {
   assert.equal(ready.identities.length, 3);
   assert.equal((await read("/health")).code, 200);
   const control = async (value) => { const r = await read(value?.observation ? "/__catalog/observe" : "/__catalog/control", value); assert.equal(r.code, 200, output); state = JSON.parse(r.body); return state; };
-  return { child, read, control, done, output: () => output };
+  return { child, port, read, control, done, output: () => output };
 }
 
 test("two real HTTP workers acknowledge shared reset/override/status epochs and exact local-count aggregates", { timeout: 12000 }, async (t) => {
@@ -78,6 +78,25 @@ test("two real HTTP workers acknowledge shared reset/override/status epochs and 
     assert.ok(process.samples.length >= 2);
     assert.ok(process.samples.at(-1).cpuUsec >= process.samples[0].cpuUsec);
     assert.ok(BigInt(process.samples.at(-1).beginNs) > BigInt(process.samples[0].endNs));
+  }
+});
+
+test("a burst of connections splits evenly between the two workers", { timeout: 12000 }, async (t) => {
+  const p = await start(t);
+  for (let round = 0; round < 5; round++) {
+    await p.control({});
+    // Every socket opens before any answer, so each read has a connection of its own.
+    const agent = new Agent({ keepAlive: true });
+    try {
+      await Promise.all(Array.from({ length: 64 }, () => new Promise((resolve, reject) => {
+        const req = request({ hostname: "127.0.0.1", port: p.port, path: "/catalog/records/record_1", agent }, (res) => {
+          res.resume(); res.on("end", () => resolve(assert.equal(res.statusCode, 200))); res.on("error", reject);
+        });
+        req.on("error", reject); req.end();
+      })));
+    } finally { agent.destroy(); }
+    const state = await p.control();
+    assert.deepEqual(state.workers.map((w) => w.requests.record_1), [32, 32], `round ${round}`);
   }
 });
 

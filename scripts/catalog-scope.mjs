@@ -14,7 +14,7 @@ const notCatalogInputs = new Set([
   "bench/live/apps/laravel/composer.lock", "bench/live/apps/laravel/Dockerfile", "bench/live/apps/laravel/README.md",
   "bench/live/apps/laravel/test/inputs.mjs", "bench/workloads/deployments.test.mjs",
 ]);
-const catalogShared = [".github/workflows/catalog.yml", "scripts/catalog-scope.mjs", "bench/load-tool.mjs",
+const catalogShared = [".github/workflows/catalog.yml", "scripts/catalog-scope.mjs", "bench/load-tool.mjs", "bench/load-lead.js",
   "bench/catalog", "bench/client-heavy", "bench/fullstack-browser", "bench/hardening",
   "bench/json-api", "bench/live", "bench/marketplace", "bench/mixed-production", "bench/workloads",
   // The catalog and marketplace checkers read these for every app.

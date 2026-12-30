@@ -11,7 +11,13 @@ pub struct CertificateId;
 
 const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
-pub static RELEASE: LazyLock<Option<(&'static str, &'static str)>> = LazyLock::new(|| {
+/// The release the site names, and its day: the last one published, which the Site workflow gives
+/// its build as `X.Y.Z YYYY-MM-DD`. A build given none names the changelog's newest, whose heading
+/// is there from the release's preparation, before it is published.
+pub static RELEASE: LazyLock<Option<(&'static str, &'static str)>> =
+    LazyLock::new(|| option_env!("CORTEN_SITE_RELEASE").and_then(|given| given.split_once(' ')).or_else(newest));
+
+fn newest() -> Option<(&'static str, &'static str)> {
     CHANGELOG.lines().find_map(|line| {
         let (version, date) = line.strip_prefix("## ")?.split_once(" (")?;
         let date = date.strip_suffix(')')?;
@@ -19,7 +25,7 @@ pub static RELEASE: LazyLock<Option<(&'static str, &'static str)>> = LazyLock::n
             && version.split('.').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
         numbered.then_some((version, date))
     })
-});
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Workload {
@@ -51,25 +57,30 @@ pub struct Group {
 
 const SHARED_RUN: Run = Run { measures: "", commit: "2c95a9b3685a", date: "2026-12-20", host: "c-8" };
 /// The nightly run the speed groups' latest results come from.
-const NIGHTLY_RUN: Run = Run { measures: "", commit: "34825cb7196f", date: "2026-12-21", host: "c-8" };
+const NIGHTLY_RUN: Run = Run { measures: "", commit: "cf73f7e97ea5", date: "2026-12-24", host: "c-8" };
+const CLIENT_HEAVY_RUN: Run = Run { measures: "", commit: "624716246774", date: "2026-12-29", host: "c-8" };
+const LOCALIZED_MARKETPLACE_RUN: Run = Run { measures: "", commit: "624716246774", date: "2026-12-29", host: "c-8" };
+const LIVE_DELIVERY_RUN: Run = Run { measures: "", commit: "624716246774", date: "2026-12-29", host: "c-8" };
+/// Recoverable Live is a weekly group and remains on its last run.
+const RECOVERABLE_RUN: Run = Run { measures: "", commit: "ba28a7d6c1c4", date: "2026-12-22", host: "c-8" };
 /// Fullstack Browser is the weekly group and remains on its last run.
 const FULLSTACK_RUN: Run = Run { measures: "", commit: "12de6b2574ff", date: "2026-12-13", host: "c-8" };
 
 /// JSON API uses the current nightly run on its c-32 host.
-const JSON_API_RUN: Run = Run { measures: "", commit: "34825cb7196f", date: "2026-12-21", host: "c-32" };
+const JSON_API_RUN: Run = Run { measures: "", commit: "624716246774", date: "2026-12-29", host: "c-32" };
 
 pub const GROUPS: [Group; 9] = [
     Group {
         workload: Workload::CatalogPage,
         name: "Catalog Page",
         run: Run { measures: "Lean HTML rendering from memory and an HTTP upstream", host: "c-32", ..NIGHTLY_RUN },
-        corten: "At 64 users, 55,349 successful requests a second from memory and 16,287 over HTTP, ahead of axum + Maud's 43,428 and 14,809. All eight adapters passed, including FastAPI at 256 users.",
+        corten: "At 64 users, 45,595 successful requests a second from memory and 12,865 over HTTP, ahead of axum + Maud's 36,685 and 12,031. FastAPI failed at 256 users, so the report is incomplete.",
     },
     Group {
         workload: Workload::LocalizedMarketplace,
         name: "Localized Marketplace",
-        run: Run { measures: "Localized HTML and neutral JSON under production load", ..NIGHTLY_RUN },
-        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 9,053 against Topcoat's 1,991, HTML over HTTP 3,711 against Topcoat's 1,501, JSON from memory 19,464 against ASP.NET's 5,941, JSON over HTTP 6,458 against ASP.NET's 2,691. The report marks other adapters' failed 256-user profiles.",
+        run: Run { measures: "Localized HTML and neutral JSON under production load", ..LOCALIZED_MARKETPLACE_RUN },
+        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 9,702 against Topcoat's 2,163, HTML over HTTP 4,114 against Topcoat's 1,685, JSON from memory 21,194 against ASP.NET's 6,497, JSON over HTTP 6,849 against ASP.NET's 3,169. Failed a load profile: none.",
     },
     Group {
         workload: Workload::Hardening,
@@ -81,7 +92,7 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::JsonApi,
         name: "JSON API",
         run: Run { measures: "JSON API throughput, request latency, and server cost", ..JSON_API_RUN },
-        corten: "At 64 users, the highest requests a second in all four cases: from memory, catalog-v1 55,153 requests a second against ntex's 51,138 and marketplace-v2 46,903 against ntex's 37,030; over an HTTP upstream, catalog-v1 19,595 against axum + Maud's 16,941 and marketplace-v2 13,358 against axum + Maud's 10,339. FastAPI recorded three failed requests across the loads.",
+        corten: "At 64 users, the highest requests a second in all four cases: from memory, catalog-v1 55,113 requests a second against ntex's 49,731 and marketplace-v2 46,562 against axum + Maud's 35,626; over an HTTP upstream, catalog-v1 19,391 against axum + Maud's 17,732 and marketplace-v2 13,519 against ntex's 10,427. Corten had no failed requests; all comparison apps had no failed requests.",
     },
     Group {
         workload: Workload::MixedProduction,
@@ -98,20 +109,20 @@ pub const GROUPS: [Group; 9] = [
     Group {
         workload: Workload::ClientHeavy,
         name: "Client Heavy",
-        run: Run { measures: "Mounting and updating interactive browser screens", ..NIGHTLY_RUN },
-        corten: "Corten had the lowest mount-ready time at 39.8 ms against React's 44.5 ms and created 1000 rows in 54.2 ms against Solid's 54.9 ms. Three samples per adapter, not a ranking.",
+        run: Run { measures: "Mounting and updating interactive browser screens", ..CLIENT_HEAVY_RUN },
+        corten: "Corten created 1000 rows in 67.5 ms against Solid's 70.2 ms. Corten had the lowest mount-ready time at 43.1 ms against React's 48.6 ms. Three samples per adapter, not a ranking.",
     },
     Group {
         workload: Workload::LiveDelivery,
         name: "Live Delivery",
-        run: Run { measures: "Delivery and slow-reader behavior with bounded browser fan-out", ..NIGHTLY_RUN },
-        corten: "At four clients, the second-smallest container memory sample (9.4 MiB against Gin's 6.9 MiB); at two clients, p95 26.5 ms against Gin's 22.0 ms. One run per fan-out level, so small gaps are not conclusive.",
+        run: Run { measures: "Updates to 1,000 and 10,000 clients, and every client reconnecting at once", ..LIVE_DELIVERY_RUN },
+        corten: "With 10,000 clients on one core, 99,894 updates delivered a second of the 100,000 sent, with median p99 delay of 234.1 ms (Leptos 266.1; Gin 553.8), and 91 MiB (Drogon 99). When every client dropped at once, all were back in 2,043 ms with nothing missed (Leptos 2,308 ms). These are medians of five passes; overlapping ranges are not rankings.",
     },
     Group {
         workload: Workload::RecoverableLive,
         name: "Recoverable Live",
-        run: Run { measures: "Reconnect, replay, and snapshot recovery plus bounded fan-out", ..NIGHTLY_RUN },
-        corten: "6/6 journeys passed, each required recovery within 10 seconds, and at four clients the smallest container memory sample (7.4 MiB); p95 at two clients was 27.8 ms against Topcoat's 24.9 ms. One run per fan-out level.",
+        run: Run { measures: "Missed updates, expired history and slow readers in a browser, pass or fail", ..RECOVERABLE_RUN },
+        corten: "Passed all six journeys, as did the other six apps: normal updates, a disconnect, missed updates, expired history, a gap and a slow reader. Pass or fail, not timings.",
     },
 ];
 
@@ -127,90 +138,21 @@ pub fn runs() -> Vec<(&'static str, &'static str, usize)> {
     runs
 }
 
-pub type Behind = &'static [(&'static str, &'static str, &'static str, &'static [&'static str])];
+/// The cells of the reports where another app did better than Corten, one a line: the group, the
+/// case, the column, Corten's median and the apps ahead with theirs, a tab between. The test
+/// `where_corten_trails_is_the_reports` writes the file from the reports, which the image is built
+/// without.
+const TRAILING: &str = include_str!("trailing.tsv");
 
-pub const TRAILING: [(Workload, &str, Behind); 4] = [
-    (
-        Workload::RecoverableLive,
-        "In Recoverable Live, Leptos and Topcoat had a lower p95 at two clients (27.4 and 24.9 ms against Corten's 27.8). Leptos used less CPU at four clients (53.4 ms against Corten's 53.6).",
-        &[
-            ("", "p95 ms (2 clients)", "Leptos and Topcoat had a lower p95 at two clients", &["leptos", "topcoat"]),
-            ("", "CPU ms", "Leptos used less CPU", &["leptos"]),
-        ],
-    ),
-    (
-        Workload::LiveDelivery,
-        "In Live Delivery, ASP.NET and Express had a lower p95 at one client (29.4 and 27.4 ms against Corten's 29.6), ASP.NET, Gin and Leptos at two (26.3, 22.0 and 25.6 ms against 26.5). Gin used less memory at four clients (6.9 MiB against Corten's 9.4).",
-        &[
-            ("", "p95 ms (1 client)", "ASP.NET and Express had a lower p95 at one client", &["aspnet", "express"]),
-            ("", "p95 ms (2 clients)", "ASP.NET, Gin and Leptos at two", &["aspnet", "gin", "leptos"]),
-            ("", "Current MiB", "Gin used less memory", &["gin"]),
-        ],
-    ),
-    (
-        Workload::JsonApi,
-        "In JSON API's catalog-v1 from memory, axum + Maud had a lower p95 (1.49 ms against Corten's 1.67). Over HTTP, ntex had a lower peak memory sample (12.74 MiB against Corten's 12.94).",
-        &[
-            ("catalog-v1 / fixture", "p95 ms", "axum + Maud had a lower p95", &["axum-maud"]),
-            ("catalog-v1 / api", "Peak MiB", "ntex had a lower peak memory sample", &["ntex"]),
-        ],
-    ),
-    (
-        Workload::LocalizedMarketplace,
-        "In Localized Marketplace, Corten trailed by up to 8 ms from container start to the first 200 with identity encoding. Leptos had a lower first-200 time for rotating HTML from memory (212 ms against 213), Topcoat and Leptos served rotating HTML over HTTP sooner (197 and 192 ms against 200), Leptos and Drogon had lower successful request times for rotating HTML over HTTP (18.55 and 18.81 ms against 19.08), Topcoat, Leptos, Gin and Drogon had lower successful request times for locale-neutral JSON from memory (13.89, 12.95, 13.81 and 12.94 ms against 14.59), Leptos served locale-neutral JSON from HTTP sooner (192 ms against 194), and Leptos and Drogon had lower successful request times for locale-neutral JSON from HTTP (15.30 and 14.63 ms against 16.18).",
-        &[
-            (
-                "Rotating pages (en-US/fr-FR/de-DE) / Memory source · Identity offer / Cold start",
-                "First 200 from container start ms",
-                "Leptos had a lower first-200 time for rotating HTML from memory",
-                &["leptos"],
-            ),
-            (
-                "Rotating pages (en-US/fr-FR/de-DE) / HTTP source · Identity offer / Cold start",
-                "First 200 from container start ms",
-                "Topcoat and Leptos served rotating HTML over HTTP sooner",
-                &["topcoat", "leptos"],
-            ),
-            (
-                "Rotating pages (en-US/fr-FR/de-DE) / HTTP source · Identity offer / Cold start",
-                "Successful request ms",
-                "Leptos and Drogon had lower successful request times for rotating HTML over HTTP",
-                &["leptos", "drogon"],
-            ),
-            (
-                "Locale-neutral JSON / Memory source · Identity offer / Cold start",
-                "Successful request ms",
-                "Topcoat, Leptos, Gin and Drogon had lower successful request times for locale-neutral JSON from memory",
-                &["topcoat", "leptos", "gin", "drogon"],
-            ),
-            (
-                "Locale-neutral JSON / HTTP source · Identity offer / Cold start",
-                "First 200 from container start ms",
-                "Leptos served locale-neutral JSON from HTTP sooner",
-                &["leptos"],
-            ),
-            (
-                "Locale-neutral JSON / HTTP source · Identity offer / Cold start",
-                "Successful request ms",
-                "Leptos and Drogon had lower successful request times for locale-neutral JSON from HTTP",
-                &["leptos", "drogon"],
-            ),
-        ],
-    ),
-];
+fn trailing() -> impl Iterator<Item = [&'static str; 5]> {
+    TRAILING.lines().filter_map(|line| line.split('\t').collect::<Vec<_>>().try_into().ok())
+}
 
 #[allow(dead_code)]
 pub(crate) fn number_data() -> Vec<&'static str> {
     let mut data = Vec::new();
     for group in &GROUPS {
         data.extend([group.name, group.run.measures, group.run.commit, group.run.date, group.run.host, group.corten]);
-    }
-    for (_, said, columns) in &TRAILING {
-        data.push(*said);
-        for (case, column, words, apps) in columns.iter().copied() {
-            data.extend([case, column, words]);
-            data.extend(apps.iter().copied());
-        }
     }
     data
 }
@@ -302,12 +244,36 @@ pub fn Certificate<'a>(req: &'a Req) -> impl Render {
             <section class={(Part, Trails)}>
                 <h3 class={Heading}>"Where Corten trails"</h3>
                 <p class={Lede}>
-                    for (_, said, _) in TRAILING {
-                        {said} " "
+                    if TRAILING.is_empty() {
+                        "In no case of the latest reports did another app do better than Corten. "
+                    } else {
+                        "Each case of the latest reports where another app did better than Corten, leaving out an app that failed the case. Where a report gives its passes' range, the app's whole range is the better one. "
                     }
-                    "The live groups ran once at each fan-out level, so their small gaps are not conclusive. "
                     <a href={links::results()}>"Read every report."</a>
                 </p>
+                if !TRAILING.is_empty() {
+                    <div class={Scroll} tabindex="0" role="region" aria-label="Where Corten trails">
+                        <table class={(Results, Groups)} aria-label="Where Corten trails">
+                            <thead>
+                                <tr>
+                                    <th scope="col">"Group and case"</th>
+                                    <th scope="col">"Medians"</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                for [group, case, column, ours, ahead] in trailing() {
+                                    <tr>
+                                        <th scope="row">
+                                            {group}
+                                            <span class={Measured}>{case}</span>
+                                        </th>
+                                        <td>{column} ": Corten " {ours} "; ahead, " {ahead}</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
             </section>
         </article>
     }
@@ -362,7 +328,7 @@ mod tests {
 
     #[test]
     fn the_release_is_the_changelogs_newest() {
-        let (version, date) = RELEASE.expect("CHANGELOG.md records a release");
+        let (version, date) = newest().expect("CHANGELOG.md records a release");
         assert!(CHANGELOG.contains(&format!("## {version} ({date})")));
     }
 
@@ -426,13 +392,10 @@ mod tests {
     /// No number the certificate says of a group is one its report does not have.
     #[test]
     fn every_number_said_of_a_group_is_in_its_report() {
-        let said = GROUPS
-            .iter()
-            .map(|group| (group.workload, group.corten))
-            .chain(TRAILING.iter().map(|&(workload, said, _)| (workload, said)));
-        for (workload, text) in said {
-            for number in numbers(text) {
-                assert!(reported(workload.report(), &number), "{}'s report has no {number}: {text}", workload.dir());
+        for group in &GROUPS {
+            for number in numbers(group.corten) {
+                let (report, dir) = (group.workload.report(), group.workload.dir());
+                assert!(reported(report, &number), "{dir}'s report has no {number}: {}", group.corten);
             }
         }
         assert_eq!(numbers("p95 27.5 ms, 41,451 a second, 12/12 cells, catalog-v1."), ["95", "27.5", "41,451", "12", "12", "1"]);
@@ -449,10 +412,33 @@ mod tests {
         report.lines().filter(|line| line.starts_with('|')).map(cells).filter(move |row| row[0] == app)
     }
 
-    /// A cell's first number: `3996.68 [3944.53, 4050.54]` is 3996.68, and a cell with none, as
-    /// `passed (2/2)` or `240/240`, is not a number.
+    /// A cell's lowest, median and highest reading: `2.2 [2.0–2.5] (4/5)`, `2.2 [2.0-2.5]`,
+    /// `2.2 [2.0, 2.5]` and `2.0/2.2/2.5` are 2.0, 2.2 and 2.5, and a cell with no range is its one
+    /// number three times. A cell with no number (`passed`, `240/240`) or an unverified one has none.
+    fn reading(cell: &str) -> Option<[f64; 3]> {
+        let number = |text: &str| text.trim().replace(',', "").parse::<f64>().ok();
+        if cell.contains("unverified") {
+            return None;
+        }
+        if let Some((median, rest)) = cell.split_once('[') {
+            let range = rest.split_once(']')?.0;
+            let (low, high) = ["–", ", ", "-"].iter().find_map(|between| range.split_once(between))?;
+            return Some([number(low)?, number(median)?, number(high)?]);
+        }
+        if let [low, median, high] = cell.split('/').collect::<Vec<_>>()[..] {
+            return Some([number(low)?, number(median)?, number(high)?]);
+        }
+        number(cell.split_whitespace().next()?).map(|one| [one; 3])
+    }
+
+    /// A cell's median, not a number where it has none.
     fn first(cell: &str) -> f64 {
-        cell.split_whitespace().next().and_then(|n| n.replace(',', "").parse().ok()).unwrap_or(f64::NAN)
+        reading(cell).map_or(f64::NAN, |[_, median, _]| median)
+    }
+
+    /// The lowest and highest a cell gives.
+    fn ends(cell: &str) -> (f64, f64) {
+        reading(cell).map_or((f64::NAN, f64::NAN), |[low, _, high]| (low, high))
     }
 
     /// A report's tables: the `###` heading each is under (empty where it is under none), its
@@ -479,31 +465,109 @@ mod tests {
         found
     }
 
-    /// Every report column with an app that did better than Corten.
-    fn behind_corten(report: &str) -> Vec<(String, String, Vec<String>)> {
+    /// Whether more of a report's column is better, or nothing where it compares no app: the load or
+    /// the host sets it, another column says it, or it lists which passes and not how many.
+    fn more_is_better(column: &str) -> Option<bool> {
+        match column {
+            "req/s"
+            | "Memory page successful req/s"
+            | "HTTP page successful req/s"
+            | "Successful req/s median [min, max]"
+            | "Successful req/s min/median/max"
+            | "Requests/CPU-second"
+            | "req/CPU-s"
+            | "Delivered/s"
+            | "Clients back" => Some(true),
+            "First 200 from container start ms"
+            | "Successful request ms"
+            | "p50 ms"
+            | "p95 ms"
+            | "p99 ms"
+            | "Delay p50 ms"
+            | "Delay p99 ms"
+            | "Half back ms"
+            | "All back ms"
+            | "Mount-ready (ms)"
+            | "Create 1000 rows (ms)"
+            | "CPU us/request"
+            | "CPU µs per delivery"
+            | "Steady MiB"
+            | "Peak MiB"
+            | "Memory MiB"
+            | "KiB per connection"
+            | "Failed"
+            | "Failed %"
+            | "Failed publishes"
+            | "Failed requests (all loads)"
+            | "Failed requests median [min, max]"
+            | "Failed requests min/median/max"
+            | "Drops median [min, max]"
+            | "Dropped"
+            | "Missed"
+            | "Missed per client"
+            | "Other"
+            | "Repeated"
+            | "Unsupported" => Some(false),
+            "App CPU %"
+            | "Attempted req/s median [min, max]"
+            | "Busiest load thread %"
+            | "CPU %"
+            | "Failed passes"
+            | "Fixture ops/s"
+            | "HTTP-upstream ops/s"
+            | "Missing/incomplete passes"
+            | "Passed / failed / requested passes"
+            | "Requests min/median/max"
+            | "Upstream CPU %"
+            | "Verified passes" => None,
+            _ => panic!("say whether more of a report's {column:?} is better"),
+        }
+    }
+
+    /// A cell where another app did better than Corten: Corten's median, and each app ahead with its
+    /// own.
+    struct Behind {
+        case: String,
+        column: String,
+        ours: f64,
+        ahead: Vec<(String, f64)>,
+    }
+
+    /// Every such cell of a report. An app is ahead when its whole range is, so one whose range meets
+    /// Corten's is not, and one that failed the case is not; Corten's own row counts, failed or not.
+    /// Requests come at a set rate in a fixed phase, so there only a whole request a second counts.
+    fn behind_corten(report: &str) -> Vec<Behind> {
         let mut behind = Vec::new();
         for (heading, heads, rows) in tables(report) {
-            if !["Adapter", "Framework"].contains(&heads[0].as_str()) {
+            if !["Adapter", "App", "Framework"].contains(&heads[0].as_str()) {
                 continue;
             }
-            let Some(ours) = rows.iter().find(|row| row[0] == "corten") else { continue };
-            for (column, head) in heads.iter().enumerate().skip(1) {
-                let more = head.contains("req/s") || head.contains("Requests/CPU-second");
-                let mine = first(&ours[column]);
-                if head == "CPU %" || mine.is_nan() {
-                    continue;
-                }
-                let better: Vec<String> = rows
-                    .iter()
-                    .filter(|row| row[0] != "corten" && !row[0].starts_with("Fail:"))
-                    .filter(|row| {
-                        let theirs = first(&row[column]);
-                        if more { theirs > mine } else { theirs < mine }
-                    })
-                    .map(|row| row[0].clone())
-                    .collect();
-                if !better.is_empty() {
-                    behind.push((heading.clone(), head.clone(), better));
+            // A table with a row for each app and case names the case in the columns after the app.
+            let named = |head: &&String| ["Case", "Payload / source", "Phase", "Profile"].contains(&head.as_str());
+            let of = 1 + heads[1..].iter().take_while(named).count();
+            for ours in rows.iter().filter(|row| ["corten", "Fail: corten"].contains(&row[0].as_str())) {
+                let mut case = vec![heading.as_str()];
+                case.extend(ours[1..of].iter().map(String::as_str));
+                let case = case.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" / ");
+                let fixed = case.contains(" / Fixed ") || case.ends_with(" / fixed");
+                for (at, head) in heads.iter().enumerate().skip(of) {
+                    let Some([our_low, median, our_high]) = reading(&ours[at]) else { continue };
+                    let Some(more) = more_is_better(head) else { continue };
+                    let whole = |n: f64| if fixed && head.contains("req/s") { n.round() } else { n };
+                    let ahead: Vec<(String, f64)> = rows
+                        .iter()
+                        .filter(|row| row[0] != "corten" && !row[0].starts_with("Fail:") && row[1..of] == ours[1..of])
+                        .filter_map(|row| Some((row, reading(&row[at])?)))
+                        .filter(
+                            |(_, [low, _, high])| {
+                                if more { whole(*low) > whole(our_high) } else { whole(*high) < whole(our_low) }
+                            },
+                        )
+                        .map(|(row, [_, theirs, _])| (row[0].clone(), theirs))
+                        .collect();
+                    if !ahead.is_empty() {
+                        behind.push(Behind { case: case.clone(), column: head.clone(), ours: median, ahead });
+                    }
                 }
             }
         }
@@ -514,54 +578,109 @@ mod tests {
     fn named(app: &str) -> &'static str {
         match app {
             "aspnet" => "ASP.NET",
+            "aspnet-aot" => "ASP.NET (Native AOT)",
             "axum-maud" => "axum + Maud",
             "django" => "Django",
             "drogon" => "Drogon",
             "express" => "Express",
+            "fastapi" => "FastAPI",
             "gin" => "Gin",
             "leptos" => "Leptos",
             "ntex" => "ntex",
             "nextjs" => "Next.js",
             "phoenix" => "Phoenix",
+            "proa" => "Proa",
             "rails" => "Rails",
+            "remix" => "Remix",
             "laravel" => "Laravel",
             "react" => "React",
             "solid" => "Solid",
+            "spring" => "Spring",
+            "svelte" => "Svelte",
             "topcoat" => "Topcoat",
+            "vue" => "Vue",
             _ => panic!("say how the certificate names {app}"),
         }
     }
 
-    /// Each column where Corten trails names every app ahead.
+    /// Holds a committed file to `text`, given what it has now. One that differs is rewritten, and the
+    /// test fails until the new one is committed, as `corten::types::Types::sync` does.
+    fn sync(file: &str, text: impl FnOnce(&str) -> String) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(file);
+        let was = std::fs::read_to_string(&path).expect("the file").replace("\r\n", "\n");
+        let now = text(&was);
+        if was != now {
+            std::fs::write(&path, now).expect("write the file");
+            panic!("{file} was behind the certificate or the reports and has been rewritten: commit it");
+        }
+    }
+
+    /// The README's table is the certificate's: the same runs and the same words.
     #[test]
-    fn every_column_where_corten_trails_is_named() {
-        for (workload, said, behind) in TRAILING {
-            let found = match workload {
-                Workload::JsonApi => behind_in_json_api(),
-                _ => behind_corten(workload.report()),
-            };
-            let declared: Vec<(String, String, Vec<String>)> = behind
-                .iter()
-                .map(|(heading, column, _, apps)| {
-                    (heading.to_string(), column.to_string(), apps.iter().map(|app| app.to_string()).collect())
-                })
-                .collect();
-            assert_eq!(found, declared, "{}", workload.dir());
-            for (_, column, words, apps) in behind {
-                assert!(said.contains(words), "{}: {column}: the sentence no longer says {words:?}", workload.dir());
-                for app in *apps {
-                    assert!(said.contains(named(app)), "{}: {column}: {app} is not named", workload.dir());
-                }
+    fn the_readme_says_what_the_certificate_says() {
+        sync("../../README.md", |readme| {
+            let (start, end) = ("<!-- Workload results -->\n", "<!-- End workload results -->");
+            let (before, rest) = readme.split_once(start).expect("the table's start");
+            let (_, after) = rest.split_once(end).expect("the table's end");
+            let mut table = "\n| Group | Run | Corten's result |\n|---|---|---|\n".to_string();
+            for group in &GROUPS {
+                let (run, dir) = (group.run, group.workload.dir());
+                table += &format!(
+                    "| [{}](bench/results/{dir}/report.md) | {}, {} | {} |\n",
+                    group.name, run.date, run.host, group.corten
+                );
+            }
+            format!("{before}{start}{table}\n{end}{after}")
+        });
+    }
+
+    /// A median as the certificate gives one: `2,401`, `170`, `12.97`, `9.2`.
+    fn short(n: f64) -> String {
+        if n >= 100.0 {
+            return grouped(n.round() as u32);
+        }
+        format!("{n:.2}").trim_end_matches('0').trim_end_matches('.').to_string()
+    }
+
+    /// The certificate names every cell where Corten trails, and every app ahead there.
+    #[test]
+    fn where_corten_trails_is_the_reports() {
+        let mut text = String::new();
+        for group in &GROUPS {
+            for Behind { case, column, ours, ahead } in behind_corten(group.workload.report()) {
+                let ahead: Vec<String> = ahead.iter().map(|(app, theirs)| format!("{} {}", named(app), short(*theirs))).collect();
+                text += &format!("{}\t{case}\t{column}\t{}\t{}\n", group.name, short(ours), ahead.join(", "));
             }
         }
-        for group in [Workload::LiveDelivery, Workload::RecoverableLive, Workload::JsonApi, Workload::LocalizedMarketplace] {
-            assert!(TRAILING.iter().any(|trailing| trailing.0 == group), "{}", group.dir());
-        }
-        let table = "### A / 64-user closed loop\n\n| Framework | req/s | p95 ms | CPU % |\n|---|---|---|---|\n| corten | 10 [9-11] | 2.0 | 99 |\n| gin | 12 | 1.5 [1-2] | 80 |\n| Fail: rails | 90 | 0.1 | 1 |\n| leptos | 8 | 3.0 | 70 |";
-        let found = behind_corten(table);
-        assert_eq!(found.len(), 2);
-        assert_eq!((found[0].1.as_str(), found[0].2.as_slice()), ("req/s", ["gin".to_string()].as_slice()));
-        assert_eq!((found[1].0.as_str(), found[1].1.as_str()), ("A / 64-user closed loop", "p95 ms"));
+        sync("src/trailing.tsv", |_| text);
+        assert_eq!(trailing().count(), TRAILING.lines().count());
+    }
+
+    #[test]
+    fn an_app_is_ahead_when_its_whole_range_is() {
+        let ahead = |report: &str| -> Vec<(String, String, Vec<String>)> {
+            let apps = |apps: Vec<(String, f64)>| apps.into_iter().map(|(app, _)| app).collect();
+            behind_corten(report).into_iter().map(|cell| (cell.case, cell.column, apps(cell.ahead))).collect()
+        };
+        let cell = |case: &str, column: &str, app: &str| (case.to_string(), column.to_string(), vec![app.to_string()]);
+        let table = "### A / 64-user closed loop\n\n| Framework | req/s | p95 ms | CPU % |\n|---|---|---|---|\n| corten | 10 [9-11] | 2.0 | 99 |\n| gin | 12 | 1.5 [1-1.9] | 80 |\n| Fail: rails | 90 | 0.1 | 1 |\n| leptos | 11.5 [10.5-12] | 3.0 | 70 |";
+        let case = "A / 64-user closed loop";
+        assert_eq!(ahead(table), [cell(case, "req/s", "gin"), cell(case, "p95 ms", "gin")]);
+        let paced = "### A / Fixed 150 req/s\n\n| Framework | req/s |\n|---|---|\n| corten | 150.00 |\n| gin | 150.01 |";
+        assert!(ahead(paced).is_empty());
+        assert_eq!(ahead(&paced.replace("150.00", "148.90")).len(), 1);
+        let passes = "| Adapter | Memory MiB |\n|---|---|\n| corten | 20 [18–22] |\n| gin | 17 [16–18] |\n| leptos | 16 [15–17] (4/5) |\n| rails | failed |";
+        assert_eq!(ahead(passes), [cell("", "Memory MiB", "leptos")]);
+        let cases = "| App | Case | Phase | Successful req/s min/median/max |\n|---|---|---|---|\n| corten | v1 | sat64 | 9/10/11 |\n| corten | v2 | sat64 | 9/10/11 |\n| gin | v1 | sat64 | 11/12/13 |\n| gin | v2 | sat64 | 12/13/14 |";
+        assert_eq!(ahead(cases), [cell("v2 / sat64", "Successful req/s min/median/max", "gin")]);
+        let fixed = "| App | Case | Phase | Successful req/s min/median/max |\n|---|---|---|---|\n| corten | v1 | fixed | 150.00/150.00/150.00 |\n| gin | v1 | fixed | 150.01/150.01/150.02 |";
+        assert!(ahead(fixed).is_empty());
+        assert_eq!(ahead(&fixed.replace("fixed", "sat64")).len(), 1);
+        let failed = "| Framework | p95 ms | Failed % |\n|---|---|---|\n| Fail: corten | 2.0 [1-3] | 3.57 [2.60-4.31] |\n| gin | 2.5 [2-3] | 0.00 [0.00-0.00] |";
+        assert_eq!(ahead(failed), [cell("", "Failed %", "gin")]);
+        assert_eq!(reading("45,595 [44,871, 45,739] (3/3)"), Some([44871.0, 45595.0, 45739.0]));
+        assert_eq!((reading("24/24"), reading("passed"), reading("12 unverified")), (None, None, None));
+        assert_eq!([2401.4, 170.0, 12.97, 9.2, 0.0].map(short), ["2,401", "170", "12.97", "9.2", "0"]);
     }
 
     /// A table's apps by one column, best first, and its rows: the table under `heading` with
@@ -619,50 +738,31 @@ mod tests {
         assert!(said(Workload::CatalogPage).contains(&catalog_said), "{catalog_said}");
         let (_, _, apps) = tables(catalog).into_iter().find(|(_, heads, _)| heads[0] == "Framework").expect("Catalog apps");
         assert_eq!(apps.len(), 8);
-        assert_eq!(apps.iter().find(|row| row[0] == "fastapi").expect("FastAPI's row")[3], "Pass");
-        assert!(apps.iter().all(|row| row[3] == "Pass"));
+        assert_eq!(apps.iter().find(|row| row[0] == "fastapi").expect("FastAPI's row")[3], "Fail");
+        assert_eq!(apps.iter().filter(|row| row[3] == "Pass").count(), 7);
         let far_side = "Corten served more pages a second than axum with Maud at 64 users, from memory and over HTTP";
         assert!(flat(include_str!("after.rs")).contains(far_side), "after.rs does not say {far_side}");
 
-        let localized = Workload::LocalizedMarketplace.report();
-        let cases = [
-            ("HTML from memory", "Rotating pages (en-US/fr-FR/de-DE) / Memory source", "topcoat"),
-            ("HTML over HTTP", "Rotating pages (en-US/fr-FR/de-DE) / HTTP source", "topcoat"),
-            ("JSON from memory", "Locale-neutral JSON / Memory source", "aspnet"),
-            ("JSON over HTTP", "Locale-neutral JSON / HTTP source", "aspnet"),
-        ];
-        for (case, source, other) in cases {
-            let heading = format!("{source} · Browser offer / 64-user closed loop");
-            let (next, ours, theirs) = top_two(&ranked(localized, &heading, "req/s", true), 0);
-            assert_eq!(next, other, "{case}");
-            let written = format!("{case} {ours} against {}'s {theirs}", named(other));
-            assert!(said(Workload::LocalizedMarketplace).contains(&written), "{written}");
-        }
-        assert!(tables(localized).iter().any(|(heading, _, rows)| {
-            heading.ends_with("256-user closed loop") && rows.iter().any(|row| row[0].starts_with("Fail: "))
-        }));
-        let mut widest = 0.0_f64;
-        for (heading, heads, rows) in tables(localized) {
-            if !heading.ends_with("Cold start") {
-                continue;
-            }
-            let ours = rows.iter().find(|row| row[0] == "corten").expect("Corten's row");
-            for column in 1..heads.len() {
-                let soonest = rows.iter().map(|row| first(&row[column])).fold(f64::INFINITY, f64::min);
-                widest = widest.max(first(&ours[column]) - soonest);
+        let marketplace = Workload::LocalizedMarketplace.report();
+        for (work, kind) in [("Rotating pages (en-US/fr-FR/de-DE)", "HTML"), ("Locale-neutral JSON", "JSON")] {
+            for (source, from) in [("Memory", "from memory"), ("HTTP", "over HTTP")] {
+                let heading = format!("{work} / {source} source · Browser offer / 64-user closed loop");
+                let (next, ours, theirs) = top_two(&ranked(marketplace, &heading, "req/s", true), 0);
+                let written = format!("{kind} {from} {ours} against {}'s {theirs}", named(&next));
+                assert!(said(Workload::LocalizedMarketplace).contains(&written), "{written}");
             }
         }
-        let trails = TRAILING.iter().find(|trailing| trailing.0 == Workload::LocalizedMarketplace).expect("the group").1;
-        assert!(trails.contains(&format!("by up to {} ms", widest.round())), "widest cold-start gap {widest}");
+        let mut failed: Vec<&str> =
+            marketplace.lines().filter_map(|line| Some(named(line.strip_prefix("| Fail: ")?.split_once(" |")?.0))).collect();
+        failed.sort_unstable();
+        failed.dedup();
+        let failed = if failed.is_empty() { "none".to_string() } else { failed.join(", ") };
+        let written = format!("Failed a load profile: {failed}.");
+        assert!(said(Workload::LocalizedMarketplace).ends_with(&written), "{written}");
 
         let json = Workload::JsonApi.report();
-        let cases = [
-            ("catalog-v1", "fixture", "ntex"),
-            ("marketplace-v2", "fixture", "ntex"),
-            ("catalog-v1", "api", "axum-maud"),
-            ("marketplace-v2", "api", "axum-maud"),
-        ];
-        for (payload, source, other) in cases {
+        let cases = [("catalog-v1", "fixture"), ("marketplace-v2", "fixture"), ("catalog-v1", "api"), ("marketplace-v2", "api")];
+        for (payload, source) in cases {
             let mut rates: Vec<(String, f64)> = json
                 .lines()
                 .filter(|line| line.starts_with("| "))
@@ -672,22 +772,19 @@ mod tests {
                 .collect();
             rates.sort_by(|a, b| b.1.total_cmp(&a.1));
             let (next, ours, theirs) = top_two(&rates, 0);
-            assert_eq!(next, other, "{payload} / {source}");
             let unit = if (payload, source) == ("catalog-v1", "fixture") { " requests a second" } else { "" };
-            let written = format!("{payload} {ours}{unit} against {}'s {theirs}", named(other));
+            let written = format!("{payload} {ours}{unit} against {}'s {theirs}", named(&next));
             assert!(said(Workload::JsonApi).contains(&written), "{written}");
         }
         let (_, _, outcomes) = tables(json).into_iter().find(|(_, heads, _)| heads[1] == "Case").expect("JSON API outcomes");
         assert_eq!(outcomes.len(), 120);
         let failed: Vec<_> = outcomes.iter().filter(|row| row[3] != "none" || row[4] != "none" || row[6] != "0/0/0").collect();
-        assert_eq!(failed.len(), 2);
-        assert!(failed.iter().all(|row| row[0] == "fastapi" && row[2] == "sat256" && row[4] == "none"));
-        assert_eq!(
-            failed.iter().map(|row| row[1].clone()).collect::<Vec<_>>(),
-            ["catalog-v1-api-neutral-json", "marketplace-v2-api-neutral-json"]
-        );
+        assert_eq!(failed.len(), 0, "unexpected failed JSON API outcomes: {failed:?}");
+        let lost = |app: &str| -> f64 { rows_of(json, app).filter(|row| row.len() == 11).map(|row| first(&row[10])).sum() };
+        assert_eq!((lost("drogon"), lost("fastapi")), (0.0, 0.0));
+        assert!(said(Workload::JsonApi).contains("Corten had no failed requests; all comparison apps had no failed requests"));
 
-        // Client Heavy: Corten mounted and created rows fastest.
+        // Client Heavy: who mounted and who created rows fastest.
         let mount = ranked(Workload::ClientHeavy.report(), "", "Mount-ready (ms)", false);
         assert_eq!((mount[0].0.as_str(), mount[1].0.as_str()), ("corten", "react"));
         assert!(said(Workload::ClientHeavy).contains(&format!(
@@ -701,18 +798,41 @@ mod tests {
                 .contains(&format!("created 1000 rows in {:.1} ms against Solid's {:.1} ms", rows[0].1, rows[1].1))
         );
 
-        // Live Delivery: Gin had the smallest memory sample and Corten the next smallest.
-        let memory = ranked(Workload::LiveDelivery.report(), "", "Current MiB", false);
-        assert_eq!((memory[0].0.as_str(), memory[1].0.as_str()), ("gin", "corten"));
-        let written = format!("({:.1} MiB against Gin's {:.1} MiB)", memory[1].1, memory[0].1);
+        // Live Delivery at 10,000 clients: report medians, and rank only non-overlapping ranges.
+        let live = |heading: &str, app: &str, column: &str| {
+            let (_, heads, rows) = tables(Workload::LiveDelivery.report())
+                .into_iter()
+                .find(|(under, heads, _)| under == heading && heads.iter().any(|head| head == column))
+                .expect("the table");
+            let at = heads.iter().position(|head| head == column).expect("the column");
+            rows.iter().find(|row| row[0] == app).expect("the app's row")[at].clone()
+        };
+        let (many, burst) = ("10,000 clients", "Every client reconnects at once");
+        let [ours, leptos, gin] = ["corten", "leptos", "gin"].map(|app| live(many, app, "Delay p99 ms"));
+        let [mib, drogon] = ["corten", "drogon"].map(|app| live(many, app, "Memory MiB"));
+        assert!(ends(&mib).1 < ends(&drogon).0, "{mib}; {drogon}");
+        let [back, next] = ["corten", "leptos"].map(|app| live(burst, app, "All back ms"));
+        assert!(ends(&back).1 < ends(&next).0, "{back}; {next}");
+        assert_eq!(ends(&live(burst, "corten", "Missed per client")), (0.0, 0.0));
+        let whole = |cell: &str| grouped(first(cell) as u32);
+        let written = format!(
+            "{} updates delivered a second of the 100,000 sent, with median p99 delay of {:.1} ms (Leptos {:.1}; Gin {:.1}), and {} MiB (Drogon {}). When every client dropped at once, all were back in {} ms with nothing missed (Leptos {} ms). These are medians of five passes; overlapping ranges are not rankings",
+            whole(&live(many, "corten", "Delivered/s")),
+            first(&ours),
+            first(&leptos),
+            first(&gin),
+            first(&mib),
+            first(&drogon),
+            whole(&back),
+            whole(&next)
+        );
         assert!(said(Workload::LiveDelivery).contains(&written), "{written}");
+        assert!(Workload::LiveDelivery.report().contains("\n5 passes, each with a fresh container"));
 
         let recoverable = Workload::RecoverableLive.report();
-        assert_eq!(rows_of(recoverable, "corten").next().expect("Corten's row")[1], "passed (6/6)");
-        assert!(recoverable.contains("pass/fail within their 10-second bound"));
-        let memory = ranked(recoverable, "", "Current MiB", false);
-        assert_eq!(memory[0].0, "corten");
-        assert!(said(Workload::RecoverableLive).contains(&format!("({:.1} MiB)", memory[0].1)));
+        assert!(recoverable.contains("Every app passed every journey."));
+        let (_, _, apps) = tables(recoverable).remove(0);
+        assert_eq!((apps.len(), apps.iter().filter(|row| row[1] == "Pass").count()), (7, 7));
 
         let hardening = Workload::Hardening.report();
         let corten = rows_of(hardening, "corten").next().expect("Corten's row");
@@ -760,31 +880,5 @@ mod tests {
             }
         }
         assert_eq!(fractions("Qualified, 12/12 cells; 228/240 on 2026-12-13."), ["12/12", "228/240"]);
-    }
-
-    /// The JSON API table has one row per app and case. Compare only verified rows of the same case.
-    fn behind_in_json_api() -> Vec<(String, String, Vec<String>)> {
-        let (_, heads, rows) = tables(Workload::JsonApi.report())
-            .into_iter()
-            .find(|(_, heads, _)| heads[1] == "Payload / source")
-            .expect("JSON API headline table");
-        assert_eq!(heads[4..8], ["req/s", "req/CPU-s", "Peak MiB", "p95 ms"]);
-        let mut behind = Vec::new();
-        for case in ["catalog-v1 / fixture", "catalog-v1 / api", "marketplace-v2 / fixture", "marketplace-v2 / api"] {
-            let rows: Vec<_> = rows.iter().filter(|row| row[1] == case && !row[4].contains("unverified")).collect();
-            let ours = rows.iter().find(|row| row[0] == "corten").expect("Corten's row");
-            for (column, more) in [(4, true), (5, true), (6, false), (7, false)] {
-                let mine = first(&ours[column]);
-                let better: Vec<String> = rows
-                    .iter()
-                    .filter(|row| if more { first(&row[column]) > mine } else { first(&row[column]) < mine })
-                    .map(|row| row[0].clone())
-                    .collect();
-                if !better.is_empty() {
-                    behind.push((case.to_string(), heads[column].clone(), better));
-                }
-            }
-        }
-        behind
     }
 }

@@ -437,6 +437,31 @@ if (HANDLERS) {
   const mark = SAYS_HANDLERS && document.querySelector(WHOLE_ONLY);
   if (mark) console.warn(`corten: this page says <Corten handlers />, and the handlers runtime loaded the whole runtime as well and handed the page to it, a second request, as the page has ${labelOf(mark)}, which only the whole runtime acts on and the server did not see as it rendered the page (raw HTML, an app's own Attrs or a component's own attribute wrote it): render it with html!, which gives the page the whole runtime alone, or write <Corten /> (docs/design.md#choice-runtime-per-page)`, mark);
 }
+/** Each element of an id drawn twice is reported once. @type {WeakSet<Element>} */
+const doubled = new WeakSet();
+
+/**
+ * Warns of each element just added whose id another on the page has: a row `view::Append` or a
+ * script adds to a list that shows it already. Only its own id, not one inside it: an icon drawn in
+ * each row may repeat the id of a definition. The page's ids are read once for all of them.
+ * @param {Iterable<Element>} added
+ */
+function twice(added) {
+  /** The first element added with each id, and what has it. @type {Map<string, { el: Element, all: Element[] }>} */
+  const ids = new Map();
+  for (const el of added) {
+    const id = attrOf(el, "id");
+    if (id && !ids.has(id) && !doubled.has(el) && Reflect.get(Node.prototype, "isConnected", el)) ids.set(id, { el, all: [] });
+  }
+  if (!ids.size) return;
+  for (const one of document.querySelectorAll("[id]")) ids.get(attrOf(one, "id") ?? "")?.all.push(one);
+  for (const [id, { el, all }] of ids) {
+    if (all.length < 2) continue;
+    for (const one of all) doubled.add(one);
+    console.warn(`corten: ${id} was added to a page that has an element with that id, so both show, and a patch changes only the first: add rows the list does not have (view::Append adds what it is given), or send the row itself, not in an Append, to draw it again`, el);
+  }
+}
+
 /** @param {Element} root */
 function checkAll(root) {
   check(root);
@@ -454,12 +479,15 @@ ready.then(() =>
     checkAll(document.documentElement);
     new MutationObserver((records) => {
       const drawn = new Set();
+      /** @type {Set<Element>} */
+      const added = new Set();
       for (const r of records) {
         if (r.type === "attributes") drawn.add(r.target);
-        else for (const node of r.addedNodes) if (node instanceof Element) drawn.add(node);
+        else for (const node of r.addedNodes) if (node instanceof Element) drawn.add(node), added.add(node);
       }
       setTimeout(() => {
         for (const el of drawn) if (Reflect.get(Node.prototype, "isConnected", el)) checkAll(/** @type {Element} */ (el));
+        twice(added);
       });
     }).observe(document.documentElement, {
       childList: true,

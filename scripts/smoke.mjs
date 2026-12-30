@@ -18,10 +18,12 @@ import { queuedPage, submitQueue } from "./smoke/submit-queue.mjs";
 import { busyForms } from "./smoke/busy.mjs";
 import { sectionNavigation, redirects, guardedNavigation, shellChanges, navigationMarks, currentLinks, fragmentTargets, earlyNavigation } from "./smoke/navigation.mjs";
 import { scroll } from "./smoke/scroll.mjs";
-import { appendPatches, retainedPatchState } from "./smoke/patches.mjs";
+import { appendPatches, patchAddress, retainedPatchState } from "./smoke/patches.mjs";
 import { history, backToLink } from "./smoke/history.mjs";
 import { pageWrites } from "./smoke/page-writes.mjs";
 import { writeFailures } from "./smoke/write-failures.mjs";
+import { layoutCallers } from "./smoke/layout-callers.mjs";
+import { notKept } from "./smoke/not-kept.mjs";
 import { feedRecovery, idleFeedDisconnect } from "./smoke/feeds.mjs";
 import { patchUploads, uploads } from "./smoke/uploads.mjs";
 import { prefetch, navAlso, navAmp, navFar, navNul, navTies } from "./smoke/prefetch.mjs";
@@ -30,6 +32,7 @@ import { dataClients } from "./smoke/data-clients.mjs";
 import { svgNavigation } from "./smoke/svg-nav.mjs";
 import { withoutJs } from "./smoke/without-js.mjs";
 import { runtimeBuilds } from "./smoke/runtime-builds.mjs";
+import { commandFallback } from "./smoke/commands.mjs";
 
 // Areas run in order and share their pages, routes, and listeners.
 await runSmoke(async (browser) => {
@@ -47,6 +50,7 @@ async function sharedCases(browser, { page, errors, swaps, noSwaps, live, feedSo
   await opaqueHandlerScope(browser);
   await screenRead(browser);
   await runtimeBuilds(browser);
+  await commandFallback(browser);
   await styles(browser, errors, swaps, noSwaps);
   await viewHelpers(page, browser);
   const { prices } = await modules(browser, live, page);
@@ -64,12 +68,15 @@ async function sharedCases(browser, { page, errors, swaps, noSwaps, live, feedSo
   const { sectors, styleLinks, noteBorder } = await sectionNavigation(feedSources, page, busyRedirect, openFeeds, holdWatch, abandoned, openStreams, swaps);
   await scroll(swaps, page, errors, browser, noSwaps);
   await appendPatches(browser, swaps, noSwaps);
+  await patchAddress(browser);
   await redirects(browser, bug, page, live, sectors, swaps, styleLinks, noteBorder, noSwaps);
   await history(swaps, browser, noSwaps, errors);
   await backToLink(swaps, browser, noSwaps);
   const { formatLoaded } = await guardedNavigation(page, browser, bug);
   await pageWrites(page, browser);
   await writeFailures(browser);
+  await layoutCallers(browser, signsIn, swaps, noSwaps);
+  await notKept(browser, signsIn);
   await shellChanges(prices, page, formatLoaded, signsIn, swaps, noSwaps);
   await partsInPatches(page, openStreams, browser);
   await streamRecovery(page);

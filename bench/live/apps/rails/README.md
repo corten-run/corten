@@ -13,9 +13,9 @@ native lock was regenerated with Bundler's full index on that Ruby image. Rails'
 Active Storage dependency constrains Marcel to `~> 1.0`, retaining 1.2.1 rather
 than the incompatible latest major. On 2026-11-23 Ruby moved to 4.0.10 and Rack to
 3.2.9, both security releases ([#1376 bench/fullstack runs Rails, Phoenix, Gin and Nuxt on releases with published security fixes, so its production comparison is not each framework's supported configuration](https://github.com/corten-run/corten/issues/1376));
-runs measured before that keep the versions they recorded. Puma moved to 8.2.0
-on 2026-12-09 and Bootsnap to 1.26.2 on 2026-12-04, as recorded in the
-[server refresh notes](../../../fullstack/server-refresh.md).
+runs measured before that keep the versions they recorded. Puma moved to 8.2.1,
+Bootsnap to 1.27.1 and Bundler to 4.1.4 on 2026-12-26, and Ruby to 4.1.0, whose image carries that
+Bundler, on 2026-12-29, as recorded in the [server refresh notes](../../../fullstack/server-refresh.md).
 No new library or broker is required. One Puma process uses
 Action Cable's native asynchronous adapter, in one container. Multiple application
 processes or instances are not supported by this synthetic in-memory store.
@@ -67,8 +67,8 @@ With the native container running, the independent app-local correctness check i
 `node bench/live/apps/rails/test/browser.mjs http://localhost:8080` from the root.
 It exercises all six bounded-profile fault scenarios and strictly checks actual
 DOM/effects against captured raw Action Cable events/snapshots. It is not the
-source-bound shared runner, does not qualify the larger native-feed profile or
-fan-out measurements, and does not claim group readiness. The unit suite includes
+source-bound shared runner, does not qualify the larger native-feed profile,
+and does not claim group readiness. The unit suite includes
 four independent readers, real Turbo template rendering, native HTTP control
 dispatch, expiry, duplicate/gap effects and real bounded queue saturation.
 `node bench/live/apps/rails/test/adversarial.mjs http://localhost:8080` intercepts

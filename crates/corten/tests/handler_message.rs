@@ -20,6 +20,16 @@
 //!    a message that says which (#1399).
 //! 9. `FromJson` names the conflicting serde attributes, or tells how to write a malformed
 //!    conversion attribute.
+//! 10. `tool(get)` where it can name no tool, or twice, or as the route's other tool, and a word
+//!     `tool(..)` does not take, are each refused at the word with a message that says why (#3632).
+//! 11. Every class that is not in a component's stylesheet is refused at its place, and the rest of
+//!     the markup is checked in the same build.
+//! 12. A list the server draws empty, for a script that takes its rows, is told to keep its loop, at
+//!     the ref or at the handler call.
+//! 13. A handler named through `Self` is refused at that word, for a method and for an action.
+//! 14. A handler that takes `RelayRequest` and answers for itself is told what such a handler
+//!     answers, and one that takes it before its last argument, or on a route without a stage, is
+//!     refused.
 //!
 //! Each app is built with `cargo`, offline, from the workspace's lock, in the target directory
 //! `link_clash` builds in, so they share the dependencies' builds.
@@ -327,6 +337,107 @@ fn data_where_no_get_handler_can_answer_it_says_why() {
     }
 }
 
+/// `Self` as a handler's first segment, refused at the word (`^` before it here): the macro writes
+/// the path in an `impl` of its own, where rustc's error named the macro's type.
+#[test]
+fn a_handler_named_through_self_says_to_name_its_type() {
+    for (route, key) in [
+        ("#[route(\"/\", get = ^Self::show)]", "get"),
+        ("#[route(\"/\", get = Shop::show, post(sku) = ^Self::set)]", "post(sku)"),
+    ] {
+        let line = format!("    {route}");
+        let column = line.find('^').expect("the word the error points at") + 1;
+        let above = "use corten::prelude::*;\n\n#[corten::routes]\nmod url {\n    use super::Shop;\n\n";
+        let main = format!(
+            "{above}{}\n    pub struct Home;\n}}\n\npub struct Shop;\n\nimpl Shop {{\n    async fn show(req: Req) -> HtmlResult {{\n        req.redirect(&url::Home)\n    }}\n    async fn set(req: Req) -> HtmlResult {{\n        req.redirect(&url::Home)\n    }}\n}}\n\nfn main() {{\n    let _ = App::new(url::router());\n}}\n",
+            line.replace('^', "")
+        );
+        let said = format!("error: a module of routes has no Self, even inside an impl's function: name the handler's type itself, {key} = Shop::show");
+        let place = format!("--> src/main.rs:{}:{column}", above.lines().count() + 1);
+        let (ok, stderr) = build_main("self-handler-message", &main);
+        assert!(!ok, "{route} compiled");
+        let lines: Vec<String> = stderr.lines().map(|line| line.trim_start().replace('\\', "/")).collect();
+        assert!(lines.windows(2).any(|pair| pair[0] == said && pair[1] == place), "{route}: {said} {place}: {stderr}");
+    }
+}
+
+/// `tool(get)` where it cannot name a tool, each refused with its own reason at the word that is
+/// wrong (`^` before it here), which `compile_fail` doctests cannot tell apart (#3632). Every case is
+/// a module of one app, since the macro reports each module's own error.
+#[test]
+fn a_read_tool_that_cannot_be_one_says_why() {
+    let both = "get = read, post = write";
+    let words = "tool(..) takes one word: get, for the tool of a get beside a write (always idempotent), or idempotent, for a write that a repeated call leaves as one call would; a write's tool is otherwise tool = \"name\"";
+    let cases = [
+        (
+            "post = write, ^tool(get) = \"a\", tool_output(get) = Read".to_owned(),
+            "tool(get) names the tool of the route's get, and this route has no get: a write's tool is tool = \"name\"",
+        ),
+        (
+            "get = read, ^tool(get) = \"a\", tool_output(get) = Read".to_owned(),
+            "this get has no post, put, patch or delete beside it, so its tool is tool = \"name\": tool(get) is for a get beside a write",
+        ),
+        (
+            format!("{both}, tool = \"a\", tool_output = Read, ^tool(get) = \"a\", tool_output(get) = Read"),
+            "tool(get) and tool are both named \"a\": give each tool its own name",
+        ),
+        (
+            format!("{both}, tool(get) = \"a\", ^tool(get) = \"b\", tool_output(get) = Read"),
+            "tool(get) is named twice",
+        ),
+        (format!("{both}, tool(get, ^idempotent) = \"a\", tool_output(get) = Read"), words),
+        (format!("{both}, tool(^post) = \"a\", tool_output = Read"), words),
+        (format!("{both}, tool(get) = ^a, tool_output(get) = Read"), "tool(get)'s name is a string: tool(get) = \"items.get\""),
+        (
+            format!("{both}, ^tool(get) = \"a\", tool_output = Read"),
+            "a get route tool names its output: data = T, or tool_output(get) = T",
+        ),
+        (
+            format!("{both}, tool = \"a\", tool_output = Read, tool_output(get) = ^Read"),
+            "tool_output(get) belongs to a route with tool(get) = \"name\"",
+        ),
+        (
+            format!("{both}, tool = \"a\", tool_output(^post) = Read"),
+            "tool_output(..) takes only get, for the tool that tool(get) names; the route's own is tool_output = ..",
+        ),
+        (
+            "get = read, unstaged, ^tool(get) = \"a\", tool_output(get) = Read".to_owned(),
+            "an unstaged route cannot be a tool: its handler reads no caller and no body, which a tool's call sends",
+        ),
+        (
+            "get = read, post = write, put = write, ^tool = \"a\", tool_output = Read".to_owned(),
+            "a route tool calls one handler, and this route has several writes: split it. Beside several writes only a get is a tool, tool(get) = \"name\"",
+        ),
+    ];
+    let mut main = String::from("fn main() {}\n");
+    let mut expected = Vec::new();
+    for (at, (route, said)) in cases.iter().enumerate() {
+        main.push_str(&format!("#[corten::routes]\nmod case_{at} {{\n"));
+        let line = format!("    #[route(\"/{at}\", {route})]");
+        let column = line.find('^').expect("the word an error points at") + 1;
+        expected.push((route, format!("error: {said}"), format!("--> src/main.rs:{}:{column}", main.lines().count() + 1)));
+        main.push_str(&format!("{}\n    pub struct Case;\n}}\n", line.replace('^', "")));
+    }
+    let (ok, stderr) = build_main_with("tool-get-message", &main, &["agent"]);
+    assert!(!ok, "tools that cannot be compiled");
+    let lines: Vec<String> = stderr.lines().map(|line| line.trim_start().replace('\\', "/")).collect();
+    for (route, said, place) in &expected {
+        assert!(lines.windows(2).any(|pair| pair[0] == *said && pair[1] == *place), "{route}: {said} {place}: {stderr}");
+    }
+
+    // The read's output is held to the `get`'s answer, whatever the write's is.
+    let app = |output: &str| {
+        format!(
+            "use corten::prelude::*;\n\n#[derive(ToJson)]\npub struct Found {{ n: u32 }}\n#[derive(ToJson)]\npub struct Made {{ n: u32 }}\n\nasync fn read() -> JsonResult<Found> {{\n    Ok(Json(Found {{ n: 1 }}))\n}}\nasync fn write() -> JsonResult<Made> {{\n    Ok(Json(Made {{ n: 1 }}))\n}}\n\n#[corten::routes]\nmod url {{\n    #[route(\"/\", get = read, post = write, tool(get) = \"find\", tool_output(get) = {output}, tool = \"make\", tool_output = Made)]\n    pub struct Home;\n}}\n\nfn main() {{\n    let _ = corten::agent::Tools::<()>::new(\"a\", \"1\").from_route::<url::Home>();\n}}\n"
+        )
+    };
+    let (ok, stderr) = build_main_with("tool-get-message", &app("Made"), &["agent"]);
+    assert!(!ok, "a read tool whose output is the write's compiled");
+    assert!(stderr.contains("a route tool whose output is `Made` cannot answer"), "Corten's message: {stderr}");
+    let (ok, stderr) = build_main_with("tool-get-message", &app("Found"), &["agent"]);
+    assert!(ok, "the same route with the read's own output: {stderr}");
+}
+
 #[test]
 fn from_json_says_why_serde_container_attributes_are_refused() {
     let (ok, stderr) = build_main_with(
@@ -440,4 +551,213 @@ fn main() {
         &["json"],
     );
     assert!(ok, "empty macro visibility should not change a serde attribute: {stderr}");
+}
+
+/// Every class a component's stylesheet does not have is refused at its own place, one written as
+/// text too, and the build still checks the rest of the markup: an unknown name and a wrong type.
+#[test]
+fn every_wrong_class_is_reported_with_the_rest_of_the_markup() {
+    write(
+        &Path::new(env!("CARGO_TARGET_TMPDIR")).join("class-message/src/board_page.css"),
+        ".top { gap: 6px }\n.search { gap: 6px }\n",
+    );
+    let app = |[page, side, search, name, level]: [&str; 5]| {
+        format!(
+            r#"use corten::prelude::*;
+
+#[component]
+fn Title<'a>(text: &'a str, level: u32) -> impl Render {{
+    html! {{ <h1 data-level={{level}}>{{text}}</h1> }}
+}}
+
+#[component(css)]
+fn BoardPage<'a>(name: &'a str) -> impl Render {{
+    html! {{
+        <main class={{{page}}}>
+            <header class={{[Top, {side}]}}><Title text={{{name}}} level={{{level}}} /></header>
+            <p class={{{search}}}></p>
+        </main>
+    }}
+}}
+
+fn main() {{
+    let _ = BoardPage {{ name: "x" }}.to_html();
+}}
+"#
+        )
+    };
+    let (ok, stderr) = build_main("class-message", &app(["Page", "Side", "\"search\"", "nmae", "\"two\""]));
+    assert!(!ok, "classes that are not in the stylesheet compiled");
+    for (said, at) in [
+        ("board_page.css has no class Page; its classes are Top, Search", "11:22"),
+        ("board_page.css has no class Side; its classes are Top, Search", "12:34"),
+        ("\"search\" is a class of board_page.css", "13:23"),
+        ("cannot find value `nmae`", "12:54"),
+        ("mismatched types", "12:67"),
+    ] {
+        let mut lines = stderr.lines().skip_while(|line| !line.starts_with("error") || !line.contains(said));
+        assert!(lines.next().is_some(), "missing {said}: {stderr}");
+        assert!(lines.next().is_some_and(|line| line.trim_end().ends_with(at)), "{said} is not at {at}: {stderr}");
+    }
+    let (ok, stderr) = build_main("class-message", &app(["Top", "Search", "Search", "name", "2"]));
+    assert!(ok, "the same markup with the stylesheet's classes: {stderr}");
+}
+
+/// A list the server draws empty, without the loop that says whose rows it holds, is refused at its
+/// `ref={..}`, or at the handler call when that comes after it, never at the whole `html!`, and the
+/// error says what to write; with the loop it builds.
+#[test]
+fn an_empty_list_a_script_fills_is_told_to_keep_its_loop() {
+    let script = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/order_list.js")).unwrap();
+    write(&Path::new(env!("CARGO_TARGET_TMPDIR")).join("rows-message/src/order_list.js"), &script);
+    let app = |head: &str, rows: &str, foot: &str| {
+        format!(
+            r#"use corten::prelude::*;
+
+#[component(view)]
+fn OrderRow(id: u32) -> impl Render {{
+    html! {{ <tr key={{id}}><td>{{id}}</td></tr> }}
+}}
+
+#[component(js)]
+fn OrderList() -> impl Render {{
+    let body = refs();
+    html! {{
+        <table>
+            <thead{head}></thead>
+            <tbody ref={{body}}>{rows}</tbody>
+            <tfoot{foot}></tfoot>
+        </table>
+    }}
+}}
+
+fn main() {{
+    let _ = (OrderList {{}}.to_html(), OrderRow {{ id: 1 }}.to_html());
+}}
+"#
+        )
+    };
+    let (call, row) = (" on:click={js::clear(body)}", "for id in [0; 0] { <OrderRow id={id} /> }");
+    for (head, foot, at) in [(call, "", "main.rs:14:25"), ("", call, "main.rs:15:40")] {
+        let (ok, stderr) = build_main("rows-message", &app(head, "", foot));
+        assert!(!ok, "a list with no rows compiled as an element that holds them");
+        assert!(stderr.contains(at), "the error is not at {at}: {stderr}");
+        assert!(!stderr.contains("main.rs:11:5"), "an error points at the whole markup: {stderr}");
+        assert!(stderr.contains("for id in [0; 0] { <Row id={id} /> }"), "what to write: {stderr}");
+        let (ok, stderr) = build_main("rows-message", &app(head, row, foot));
+        assert!(ok, "the same list with its loop: {stderr}");
+    }
+}
+
+/// A handler that takes `RelayRequest` compiles where its answer is another server's, and where it
+/// answers anything else the error says what to answer, or to take `Request`.
+#[test]
+fn a_handler_that_takes_a_request_to_pass_on_and_answers_for_itself_says_why() {
+    let app = |route: &str, args: &str, answer: &str| {
+        format!(
+            "use corten::{{prelude::*, NoStore, PageOr, Relay, RelayRequest}};\n\n#[corten::routes]\nmod url {{\n    #[route(\"/old\", {route})]\n    pub struct Old;\n}}\n\n#[allow(unused_variables)]\nasync fn old({args}) -> {answer} {{\n    todo!()\n}}\n\n#[allow(dead_code)]\ntype Used = (NoStore<Relay>, PageOr<Relay>);\n\nfn main() {{\n    let _ = App::new(url::router());\n}}\n"
+        )
+    };
+    let takes = "method: corten::http::Method, request: RelayRequest";
+    for answer in ["Relay", "corten::Result<Relay>"] {
+        let (ok, stderr) = build_main("relay-message", &app("any = old", takes, answer));
+        assert!(ok, "{answer}: {stderr}");
+    }
+    for answer in ["String", "HtmlResult", "PageOr<Relay>", "NoStore<Relay>", "Public<Relay>", "corten::Result<Public<Relay>>"] {
+        let (ok, stderr) = build_main("relay-message", &app("any = old", takes, answer));
+        assert!(!ok, "a handler that takes RelayRequest and answers {answer} compiled");
+        assert!(stderr.contains("`Relay` or a `Result` of one where it takes `RelayRequest`"), "{answer}: {stderr}");
+    }
+    for (route, args, message) in [
+        ("any = old", "request: RelayRequest, method: corten::http::Method", "a request cannot fill `RelayRequest`"),
+        ("any = old", "request: Option<RelayRequest>", "cannot serve this route"),
+        ("get = old, unstaged", "request: RelayRequest", "its handler cannot take `RelayRequest`"),
+        ("get = old, without(deadline, error_pages)", "request: RelayRequest", "its handler cannot take `RelayRequest`"),
+        ("get = old, without(error_pages)", "request: RelayRequest", "its handler cannot take `RelayRequest`"),
+        ("post = old, without(same_origin)", "request: RelayRequest", "its handler cannot take `RelayRequest`"),
+    ] {
+        let (ok, stderr) = build_main("relay-message", &app(route, args, "Relay"));
+        assert!(!ok, "{route} ({args}) compiled");
+        assert!(stderr.contains(message), "{route} ({args}): {stderr}");
+    }
+}
+
+/// A route that says `unchecked_origin` where it cannot be is told why, and that the word is for a
+/// server that makes the check itself, with the way out that keeps Corten's.
+#[test]
+fn a_relay_that_leaves_the_check_to_no_server_says_why() {
+    let app = |module: &str, route: &str, args: &str| {
+        format!(
+            "use corten::{{prelude::*, http::{{HeaderMap, Method}}, Relay, RelayRequest}};\n\n#[corten::routes{module}]\nmod url {{\n    #[route(\"/old\", {route})]\n    pub struct Old;\n}}\n\n#[allow(unused_variables, unused_imports, dead_code)]\nasync fn old({args}) -> corten::Result<Relay> {{\n    todo!()\n}}\n\n#[allow(dead_code)]\ntype Used = (HeaderMap, Method);\n\nfn main() {{\n    let _ = App::new(url::router());\n}}\n"
+        )
+    };
+    let word = "any = old, unchecked_origin";
+    let (ok, stderr) = build_main("unchecked-message", &app("", word, "method: Method, request: RelayRequest"));
+    assert!(ok, "{stderr}");
+    let itself = "only where the server behind checks other sites' writes itself";
+    let answers = "are another server's, passed on as they come";
+    for (module, route, args, messages) in [
+        ("", "post = old, unchecked_origin", "request: RelayRequest", ["goes with any = ..", itself]),
+        ("", "any = old, without(unchecked_origin)", "request: RelayRequest", ["is no word of without(..)", itself]),
+        (
+            "",
+            "relay = old",
+            "request: RelayRequest",
+            [
+                "write any = pass_on, where Corten refuses other sites' writes",
+                "the server behind the route must check them itself",
+            ],
+        ),
+        (
+            "(caller = Viewer)",
+            word,
+            "request: RelayRequest",
+            ["learns nothing of who is asking", "or leave unchecked_origin out, and Corten checks"],
+        ),
+        (
+            "",
+            word,
+            "headers: HeaderMap, request: RelayRequest",
+            ["its handler cannot take `HeaderMap`", "leaves unchecked_origin out, and Corten refuses other sites' writes"],
+        ),
+        ("", word, "method: Method", ["this handler does not take one to pass on", "or leave unchecked_origin out"]),
+        (
+            "",
+            "any = old, without(same_origin)",
+            "request: RelayRequest",
+            ["is for the one post = .. of a form on any site", "any = pass_on, unchecked_origin"],
+        ),
+        (
+            "",
+            "any = old, unchecked_origin = true",
+            "request: RelayRequest",
+            ["takes no value", "any = pass_on, unchecked_origin"],
+        ),
+        ("", "any = old, unchecked_origin, unchecked_origin", "request: RelayRequest", ["is named twice", "error"]),
+        (
+            "",
+            "any = old, unchecked_origin, without(compression)",
+            "request: RelayRequest",
+            ["keeps every other stage", "leave without(..) out"],
+        ),
+        ("", "any = old, unchecked_origin, unstaged", "request: RelayRequest", ["keeps every other stage", "leave unstaged out"]),
+        ("", "any = old, unchecked_origin, tool = \"old\"", "request: RelayRequest", [answers, "leave tool out"]),
+        ("", "any = old, unchecked_origin, data = Old", "request: RelayRequest", [answers, "leave data out"]),
+        ("", "any = old, unchecked_origin, rows = Old", "request: RelayRequest", [answers, "leave rows out"]),
+        ("", "any = old, unchecked_origin, patches", "request: RelayRequest", [answers, "leave patches out"]),
+        ("", "any = old, unchecked_origin, gives(Old)", "request: RelayRequest", [answers, "leave gives(..) out"]),
+        ("", "any = old, unchecked_origin, no_store", "request: RelayRequest", [answers, "leave no_store out"]),
+        ("", "any = old, no_store(any), unchecked_origin", "request: RelayRequest", [answers, "leave no_store out"]),
+    ] {
+        let (ok, stderr) = build_main("unchecked-message", &app(module, route, args));
+        assert!(!ok, "{route} ({args}) compiled");
+        // A long note is wrapped where the terminal's width says.
+        let said = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+        for message in messages {
+            assert!(said.contains(message), "{route} ({args}): no {message:?} in {stderr}");
+        }
+    }
+    let of_corten_s = app("", word, "request: RelayRequest").replace("\"/old\"", "\"/corten/old\"");
+    let (ok, stderr) = build_main("unchecked-message", &of_corten_s);
+    assert!(!ok && stderr.contains("is under a path of Corten's own (/corten/..)"), "{stderr}");
 }

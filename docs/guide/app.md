@@ -10,7 +10,7 @@ not remove that requirement.
 | Concern | Default | Override |
 |---|---|---|
 | Address | `HOST` (both loopback addresses, `127.0.0.1` and `[::1]`, so `localhost` answers at once however it resolves), `PORT` (`3000`) | environment; `corten::serve_on(listeners, app)` for listeners of your own (a Unix socket) with the same shutdown, `corten::serve_wrapped(listeners, move \|tcp\| acceptor.accept(tcp), app)` for HTTPS ([below](#your-own-listeners)) |
-| Where connections run | the runtime that called `serve` | `.per_core()` on Linux for many requests waiting on timers or I/O ([one event loop per core](#one-event-loop-per-core)); `.per_core_sockets(true)` or `(false)` to choose how workers accept, which otherwise depends on their number ([a listening socket for each worker](#a-listening-socket-for-each-worker)) |
+| Where connections run | the runtime that called `serve` | `.per_core()` on Linux, for a server with 16 or more CPUs whose handlers never block a thread, or with one CPU ([one event loop per core](#one-event-loop-per-core)); a runtime of your own, for 24 or more CPUs without it ([many CPUs without per_core](#many-cpus-without-per_core)); `.per_core_sockets(true)` or `(false)` to choose how workers accept, which otherwise depends on their number ([a listening socket for each worker](#a-listening-socket-for-each-worker)) |
 | Names it answers to | `localhost`, names under it and IP addresses; any other requested name gets `421`; a missing HTTP/1.1 `Host`, or a repeated or malformed `Host`, gets `400` ([below](#host-names)) | `HOSTS=shop.example,.shop.example` in the environment, or `Policy::host("shop.example")` |
 | The document | none: each page brings its own, the app's layout component with the page in it (`req.page(html! { <Layout ..>..</Layout> })`); `corten new` writes the layout | the layout is the app's code ([views](views.md#the-document)) |
 | Routes | a `#[corten::routes]` module: each route names its handlers, and `router()` is what `App::new` takes; every handler is checked when the crate compiles, there and in `Area::route` and `Api::route` (Corten's `get`, `post`, ...), so no route reaches the app unchecked | |
@@ -29,14 +29,15 @@ not remove that requirement.
 | Health | `/health/live`, `/health/ready` (always ready; a check that has not answered in 800 ms is `unavailable`, [below](#health)) | `.ready(\|\| async { db_ok().await })`, `.ready_within(Duration::from_millis(500))` |
 | Work that lives as long as the app | none | `.task("refresh", refresh)`: started by `serve`, told when shutdown begins ([below](#tasks)); on a schedule, with `corten::time`'s intervals ([below](#on-a-schedule)) |
 | Connections | a request's head (its line and headers) must arrive within 30 seconds of the connection opening or its last answer, or the connection is closed; it may be 32 KiB, with up to 100 headers, or it is answered 431 and the connection closed; a write that waits 60 seconds for room in the send buffer closes its connection; no limit on how many are open | `.header_timeout(d)` (`None` behind a proxy that buffers heads), `.max_request_head(bytes)`, `.send_timeout(d)` (`None` still leaves 60 seconds as the bound on a quiet wait after a client's FIN, [item 8 below](#cortens-own-connection)), `.max_connections(n)`: past it, connections wait to be accepted (each default listener asks for a queue of 1,024, subject to the OS cap), and a WebSocket or tunnel counts until its route closes it; connections are HTTP/1.1, so an app with live streams goes behind a proxy or CDN that serves HTTP/2 or HTTP/3 ([Deploying](deploy.md)) |
+| Open files | on Linux serving raises the process's soft limit to its hard one ([Deploying](deploy.md#open-files)) | the hard limit: `LimitNOFILE=` in a systemd unit, `docker run --ulimit nofile=` |
 | Deadline | a handler that has not started its answer in 30 seconds is answered 503 (`Failure::TimedOut`), or, under `serve`, the client's 408 when it was waiting for the body (`Failure::Failed`) | `.deadline(d)` (`None` for none); `Area::deadline`, `Api::deadline` for slower routes at a prefix |
-| Request bodies | `Json`, `Form`, `String` and `Bytes` read at most 2 MiB, and an `Upload` keeps as much unless its handler sets `upload.limit(bytes)`; over it, a 413 | `.body_limit(bytes)`; `Area::body_limit`, `Api::body_limit` (the innermost prefix that sets one decides); a proxy in front sizes its own body limit from it (nginx's `client_max_body_size`, [Deploying](deploy.md)) |
+| Request bodies | `Json`, `Form`, `String` and `Bytes` read at most 2 MiB, a `RelayRequest` passes on as much, and an `Upload` keeps as much unless its handler sets `upload.limit(bytes)`; over it, a 413 | `.body_limit(bytes)`; `Area::body_limit`, `Api::body_limit` (the innermost prefix that sets one decides); a proxy in front sizes its own body limit from it (nginx's `client_max_body_size`, [Deploying](deploy.md)) |
 | Shutdown | Ctrl-C and `SIGTERM` (on Windows Ctrl-C, Ctrl-Break, the console closing and system shutdown), or the app's `corten::shutdown()`, tell the tasks, end live streams, close the listeners, let requests in progress finish and answers be written for the longer of the grace and the request's deadline (its area's or API's where that sets one; a connection still open then is closed), and wait for the tasks and for work handlers finish (`Signal::finish`) (5 seconds) | `.shutdown_grace(d)`; the platform's wait before it kills the process (`docker stop`: 10 seconds; Kubernetes: 30) above the longer of the grace and the deadline of every route whose requests should finish |
 | Logs | errors, warnings and other `tracing` events at `INFO` and above to stdout, one line each, as `tracing-subscriber`'s `fmt()` writes them without targets (`2026-11-06T21:20:29.018154Z  WARN corten: ...`), in its colors when stdout is a terminal and `NO_COLOR` is unset; control characters other than a tab are escaped in every field, so request text cannot start a line of its own or send the terminal a command; spans are not printed (feature `log`, a subscriber of Corten's own with no dependency) | set your own `tracing` subscriber first (`tracing_subscriber::fmt().init()` for spans, filters such as `RUST_LOG` or JSON lines); `serve` then leaves it alone |
 | Access logs | off, also in the app `corten new` writes | `.access_log(true)`: one `INFO` event per response, target `corten::access`, after every stage and app layer, and one per route an agent calls through a route tool, target `corten::access::tool`, at a measured cost ([below](#access-logs)) |
 | Compression | pages per request (zstd, then gzip up to 16 KiB and brotli past it, [Choice 82](../design.md#choice-request-gzip-first)), static files once at the highest levels, JSON held as bytes (`json::Raw`) once when it is sent again, live streams per event with the compression context kept, so a redraw costs what changed, and a `Media::stream` download per chunk the same way (zstd, else gzip, never brotli, which Playwright's WebKit on Windows holds back; feature `compress`; the Dockerfile `corten new` writes links zstd to the build image's libzstd, `ZSTD_SYS_USE_PKG_CONFIG=1`, rather than compiling its C sources, which cut a clean release build's time by about a third, so the server needs `libzstd.so.1` in the image it runs in; a build elsewhere compiles zstd unless that variable is set where pkg-config finds libzstd); a `Relay`'s answer goes on as the upstream sent it | feature `compress-rust` in place of `compress`: the same in Rust alone, for a build with no C compiler, without zstd, so a client that offers it gets gzip or Brotli for a page, as above, and gzip for a stream, at a measured cost in bytes and CPU ([Response compression](deploy.md#response-compression)) |
 | Installable app | off | `.pwa(Pwa::new(manifest))`: manifest, generated service worker, offline page; `.network_only("/auth/")` for paths whose answers the worker never caches or replaces with the offline page (sign-in, checkout, an OAuth callback), where a GET navigation still reaches the server once: the worker answers it with the request navigation preload already sent, or leaves it to a browser without navigation preload ([design Choice 56](../design.md#choice-network-only-preload)) |
-| A route outside all of the above | none: every route gets every default here | `unstaged` on one route's `#[route(..)]`: no same-origin check, middleware, security headers, cache rule, deadline or error page, for an answer the same for everyone who can reach it; the host check and, under `Policy::hsts`, `Strict-Transport-Security` stay ([below](#a-route-outside-the-stages)); `without(deadline, error_pages, compression, allowed_origins)`, any of the four, for a read that goes without some ([below](#a-route-without-some-stages)) |
+| A route outside all of the above | none: every route gets every default here | `unstaged` on one route's `#[route(..)]`: no same-origin check, middleware, security headers, cache rule, deadline or error page, for an answer the same for everyone who can reach it; the host check and, under `Policy::hsts`, `Strict-Transport-Security` stay ([below](#a-route-outside-the-stages)); `without(deadline, error_pages, compression, allowed_origins)`, any of the four, for a route that goes without some ([below](#a-route-without-some-stages)); `without(same_origin)` for one post that a form on any site may send ([below](#a-form-post-from-a-site-not-known-in-advance)); `unchecked_origin` for a relay to a server that checks other sites' writes itself ([below](#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)) |
 | Languages | none | `.messages::<Msg>()`: `req.t()` and `req.lang()` follow `Accept-Language`, or the locale a page's URL names (a `Locale<Msg>` route field the handler gives `req.set_locale`, [Views](views.md#a-locale-in-the-url)); each page says its locale in `Content-Language` |
 | Visitors' time zones | not known: dates are UTC unless a zone is given | `.client_zone()`: the runtime keeps the browser's zone in a `corten-zone` cookie, `Option<ClientZone>` reads its name and, with the `zones` feature, `req.zone()` gives it with its rules; `.zoned_dates()` (`zones` feature) also writes dates in it ([Views](views.md)) |
 | Dev mode | when `CORTEN_DEV` is set (`corten dev` sets it): errors shown on the page, open pages reload after a rebuild, and the browser's console names a form control drawn with a value its own attributes refuse (a stored `250` under `step="100"`), which stops its form being sent, and a live region drawn inside another (`errors.form_message()` inside the kit's destructive `Alert`), which a screen reader may announce twice, and a handler given a form field its form does not have as the handler takes it (`js::fill(f.weight)` where the form draws `weight` as a select, or no `weight`), with what the form has, which the runtime would refuse when the handler runs ([Scripts](scripts.md#form-fields)), and it warns of a closed `<dialog>` or popover that a rule inside `@media` or `@container` gives a `display` (a filters rail drawn in place from a breakpoint, or an open look written without `[open]`), which the components' stylesheet keeps hidden, with the rule for each, from `/corten/dev.js` and the modules it imports, `/corten/on.js` (the `data-on` parser) and `/corten/field.js` (the field lookup), which only a dev server serves | `.dev(bool)` |
@@ -58,7 +59,9 @@ answered `501 Not Implemented` unless the app registers a [CONNECT handler](#con
 A `CONNECT` with a path or absolute URL gets `400 Bad Request` before a route handler runs.
 All CONNECT refusals close the connection. A clock of
 the server's own checks the header timeout a few times a
-second, so a connection closes within a tenth of the timeout of it (at most a second either way). It applies to `serve`, `serve_on` and `serve_wrapped` alike (where a TLS handshake's time counts toward it), on
+second, so a connection closes within a tenth of the timeout of it (at most a second either way),
+and up to 50 ms after that if part of a head, or a next request, has arrived and the client keeps
+its side open. It applies to `serve`, `serve_on` and `serve_wrapped` alike (where a TLS handshake's time counts toward it), on
 every listener. `App::send_timeout` (60 seconds unless set, nginx's `send_timeout`) bounds what
 comes after: a write that finds the connection's send buffer full may wait that long for room,
 or the connection closes, so a client that sends requests and stops reading cannot hold its
@@ -74,14 +77,10 @@ sends what it holds to a client reading slower than the server writes, and its w
 each report of room too. How far apart the reports come depends on how the client takes bytes
 from its socket: one that takes them in bursts (a TLS client that reads whole records,
 `curl --limit-rate`) leaves longer gaps than one taking the same rate evenly, over TLS and plain
-HTTP alike. Measured with 16 KiB buffers and a 2-second `send_timeout`, 5 tries each: a
-tokio-rustls client taking 2 KiB every 125 ms was cut after 5 to 8.5 seconds, while the same rate
-taken evenly from the socket was kept past 30 seconds over TLS and plain HTTP; a plain reader
-taking 16 KiB once a second, and `curl --limit-rate 16K` over either, were cut. Keep the timeout
-well above the gaps your slowest readers leave: with the 60-second default, a reader taking 2 KiB
-every 4 seconds (512 bytes a second) evenly from its socket was kept past 300 seconds over plain
-HTTP, and a tokio-rustls client at that rate, reading whole records, was cut after 123 (one try
-each).
+HTTP alike. Keep the timeout well above the gaps your slowest readers leave: with the 60-second
+default, a reader taking 2 KiB every 4 seconds (512 bytes a second) evenly from its socket was kept
+past 300 seconds over plain HTTP, and a tokio-rustls client at that rate, reading whole records, was
+cut after 123 (one try each, [measured](../performance.md#slow-readers)).
 While the connection's task has spent tokio's cooperative budget (a route reading a flood of
 input), a report of room does not start the wait over. A TLS connection's last record, written
 as it closes, is held to it too. The same clock checks it; with both timeouts `None` (behind a
@@ -126,72 +125,51 @@ such as TLS buffers and allocator overhead. The buffer can keep room grown for a
 body while waiting for the rest of the next head. A connection that has waited for a request
 for 6 to 7 seconds after short requests (sooner or later when the server's clock thread runs
 late) holds no read buffer and no buffer of answers: it frees them to the allocator, and its next
-request makes them again, three allocations and about 500 to 1,000 instructions more for that
-request. The allocator's live bytes fall by about 3.6 KB for each such connection, and connections
-that come later reuse that memory, but the server's resident memory did not fall in readings taken
-10 and 25 seconds after the last answer; why is not established, so do not count on resident
+request makes them again, for about 500 to 1,000 instructions more. Connections that come later
+reuse that memory, but the server's resident memory
+[did not fall when measured](../performance.md#waiting-connections), so do not count on resident
 memory falling. Requests that follow each other sooner keep both buffers, and a server with
 neither a header timeout nor a send timeout never frees them
 ([design Choice 78](../design.md#choice-own-http1)). The next header timeout runs after the
 preceding answer flushes. The buffer can already be retained while that answer is waiting
 for room to send, so the header timeout alone does not bound the full retention time.
 
-In the earlier hyper measurement, 4,000 connections each holding a head just under 32 KiB took
-card-market from 3.4 to 225 MiB (measured, about 57 KiB a connection), and it was still at
-211 MiB after they closed. That is glibc's allocator (Debian's, the Dockerfile's base) keeping
-memory the app freed, and each further flood grows what it keeps. Eight floods of 4,000 30 KiB
-heads in a row (a separate run, at `e751d127`, `--cpus 1 --memory 1g`, one run per allocator,
-`docker stats` on Docker Desktop) reached at least 448 MiB during the last (sampled during
-the 12-second hold) and left 419 MiB 35 seconds after it. The same floods with jemalloc
-preloaded reached 239 to 275 MiB during each but left 31 to 81 MiB after each, with no climb
-from flood to flood, which is how it was told from a leak (no allocation count was taken);
-mimalloc left 146 MiB. glibc's `MALLOC_MMAP_THRESHOLD_=16384`
-left 167 MiB, still rising about 18 MiB a flood
-([#852 Memory a flood of unfinished request heads takes is not given back when the connections close, and each flood grows it further (217 to 464 MiB over eight)](https://github.com/corten-run/corten/issues/852)).
-The same floods driven by `bench/fullstack/flood-memory.mjs` (three runs each, the cgroup's
-`memory.current` 35 seconds after the last flood) left 406 to 455 MiB on glibc's allocator, and its
-tunables did not stop it: two arenas or one left 382 to 452 MiB, and a 16 KiB mmap threshold 177 to
-184 MiB, still climbing 20 MiB a flood. jemalloc as it comes left 118 to 139 MiB, since it returns
-memory only while the app allocates (more than the earlier run's 45 MiB 35 seconds after the last
-flood, taken by `docker stats` on a build of `e751d127`, for a cause not found);
-with its background thread
-(`MALLOC_CONF=background_thread:true`) the same app idle went back to 7 to 11 MiB
-([#1011 Design Choice 23's jemalloc default rests on one flood run each and CPU rounds on a shared desktop; brotli and glibc's own tunables were never measured](https://github.com/corten-run/corten/issues/1011)).
-With the background thread, repeated hyper head floods reached 187 to 197 MiB for 4,000
-connections, about 48 KiB each (sampled a second before each flood's hold ended). That
-compares allocator behavior on the old path; it is not a sizing figure for Corten's own connection.
+A flood of connections that never finish their heads can cost memory after it ends: glibc's
+allocator (Debian's, the Dockerfile's base) keeps memory the app freed, and each further flood grows
+what it keeps. jemalloc with its background thread gives it back.
 An app that faces clients directly sets `max_connections` from its container's memory with
 room to spare and measures peak memory under its own traffic, not just the first peak.
 Use the read-buffer budget above. An app with WebSockets or tunnels counts the ones it
 keeps open within the same cap, each holding what its route keeps for it (a WebSocket
-library's read and write buffers, which these floods did not measure), so it sizes the cap
-from that too, with room left
-for the platform's health probes: they wait behind a full cap like any other connection, and a
-platform restarts an app whose liveness probe keeps timing out. Past the cap,
-connections wait in each listener's queue. `corten::listeners` asks for 1,024 per socket for each
-CPU below 32 and 1,024 from 32 (below), subject to the OS cap. By how Linux queues connections (reasoned), a client chooses how much to send before
-the app accepts it, up to the queued socket's receive buffer. The
+library's read and write buffers), so it sizes the cap from that too. A feed's live stream that
+resumes from an old cursor holds its own copy of the patches it missed, up to 8 MiB, until its
+client reads them or `send_timeout` ends it: count that for each stream of a feed whose replay log
+can fill, and cap how many of them one user opens on an instance with `corten::feed::Limiter`, whose
+permit `Feed::live_with` holds for the stream. Leave room for the platform's health probes: they
+wait behind a full cap like any other connection, and a platform restarts an app whose liveness
+probe keeps timing out. Past the cap, connections wait in each listener's queue. `corten::listeners`
+asks for 1,024 per socket for each CPU below 32 and 1,024 from 32 (below), subject to the OS cap. By
+how Linux queues connections (reasoned), a client chooses how much to send before the app accepts
+it, up to the queued socket's receive buffer. The
 [measured queue cost](../design.md#choice-listen-backlog) used clients sending 1 KiB each, not a
-bound on what the kernel can hold. The Dockerfile `corten new` writes preloads jemalloc in the image's last
-stage with that background thread and a 512 KiB thread cache, which keeps brotli's buffers between
-responses for a page up to about 200 KB ([design Choice 23](../design.md#choice-jemalloc-image));
-with it, on a quiet Linux host, the floods above left 9.3 to 10.3 MiB where glibc's allocator left
-329 to 354 (card-market's image of `bcf4aa073`, three runs each, as are the figures that follow).
-The cache holds what its threads used and an idle app does not give it back: on eight CPUs
-card-market held 38 to 40 MiB at rest after brotli pages of 9.8 KB to 496 KB, and 40 to 54 after
-bursts of 2,000 slow readers of those pages uncompressed, where it held 14 and 16 with a 64 KiB
-cache (and 34 to 35 and 399 to 426 on glibc's allocator). So count 3 to 5 MiB a CPU for it in the
-container's memory when responses run to hundreds of KB. jemalloc's own rule, up to 20 buffers of
-each size a thread, allows 57 MiB a thread at the most; no run here came near that and none was
-built to reach it.
+bound on what the kernel can hold. The Dockerfile `corten new` writes preloads jemalloc in the
+image's last stage with its background thread and a 512 KiB thread cache, which keeps brotli's
+buffers between responses for a page up to about 200 KB
+([design Choice 23](../design.md#choice-jemalloc-image)); on a quiet Linux host, eight floods of
+4,000 unfinished heads left card-market holding 9.3 to 10.3 MiB with it and 329 to 354 with glibc's
+allocator ([measured](../performance.md#memory-after-a-flood-of-heads)). The cache holds what its
+threads used and an idle app does not give it back, so count 3 to 5 MiB a CPU for it in the
+container's memory when responses run to hundreds of KB. jemalloc's own rule allows 57 MiB a thread
+at the most; no run came near that and none was built to reach it.
 
 When Corten compresses a whole response body of at most 16 KiB (its size before encoding) with
 Brotli for the request at hand (a dynamic answer, or a held value or file whose stored encodings
 are not ready yet; bodies under the 1 KiB compression minimum are sent as they are), it keeps
 scratch on the thread that did the work regardless of the allocator. Budget about 177 KiB per thread
-that serves those bodies, not per open connection (180,727 requested bytes at `a59d0b1656`,
-not resident memory). A new encoder starts every response; the thread releases its scratch
-when it exits. Larger bodies still use the allocator as before.
+that serves those bodies, not per open connection (requested bytes, not resident memory;
+[design Choice 23](../design.md#choice-jemalloc-image) has the count). A new encoder starts every
+response; the thread releases its scratch when it exits. Larger bodies still use the allocator as
+before.
 
 An image of the app's own adds the same three lines, before any `USER` line; removing them runs the app on glibc's allocator:
 
@@ -232,7 +210,7 @@ and the answer is the client's 408 (`Failure::Failed`, as a stalled upload's `?`
 client that stops sending a form is not told the server was slow. With the defaults the deadline
 (30 seconds) comes before an upload's idle time (`Upload::idle`, a minute), so it is the deadline
 that answers a stalled upload, with that 408. A deadline that passes while a body over an
-`Upload`'s or a `pieces_up_to` limit, or over the limit of `Json`, `Form`, `String` or `Bytes` (`App::body_limit`, 2 MiB unless set),
+`Upload`'s or a `pieces_up_to` limit, or over the limit of `Json`, `Form`, `String`, `Bytes` or a `RelayRequest` whose length was said (`App::body_limit`, 2 MiB unless set),
 is read past is the 413 that read gives. Only a request
 `corten::serve` reads from its connection is marked as waiting for its body; through
 `app.router()` served another way that deadline is the 503 (the 413 still holds). A connection
@@ -257,7 +235,9 @@ head tags and `<main>`'s children. Every page carries a key hashed from the
 caller its handler read (if any), the deploy and the [layout](views.md#the-document) that
 rendered it. When a navigation or a form answer arrives with a different key
 (sign-in, sign-out, a new release, a page in another layout), the runtime loads the whole
-document.
+document. A caller only a [layout read](views.md#the-document) found is not in the key; the page
+names them beside it. Where the layout has a `<corten-live>` or an `on:connect` of the app's own, the
+page after a write that changed a cookie loads in full, and so does one that names others.
 
 The deploy includes the runtime, assets, configured head and the application build,
 read once when the process builds its first `App`. On Linux, Corten reads the GNU build ID
@@ -286,8 +266,8 @@ workload on the earlier tree with both serving paths.
 
 `App::own_http1` was removed. Drop calls that passed `true`. If you passed `false` to wait
 for each previous answer to flush, use `App::strict_pipelining(true)`. Replace raw hyper
-upgrades with `Upgrade::websocket` or `Upgrade::switch`, and use `App::connect` with
-`corten::upgrade::tunnel` for tunnels. The public body, Tower and relay interfaces are unchanged.
+upgrades with `Upgrade::websocket` or `Upgrade::switch`, and use `App::connect` and its
+handler's `Connect` for tunnels. The public body, Tower and relay interfaces are unchanged.
 Corten does not write response trailers or announce them with `Trailer`. It writes the
 standard status reason phrase instead of an app's custom one. If a response needs to carry
 that metadata or text, put it in a response header or in the body. Request trailers are
@@ -371,8 +351,6 @@ The body's end does not count. Small chunks that have arrived together are given
 up to 64 bytes with their framing, and such a piece is all a run gives behind the piece taken
 first. The piece handed over with the request, a chunk too large to share 64 bytes, and every
 chunk of a body from its first chunk extension or zero before a size on are given one at a time.
-Under a flood of one-byte chunks, a new client then waited no longer than on hyper's connection
-in v0.3.2 when measured, where without the bound it waited about twice as long.
 
 The body is read from the connection only as the handler asks for it, a read at a time. What its
 client has sent beyond that waits unread (in the socket, or in a transport that reads ahead, such
@@ -389,12 +367,6 @@ to a number of bytes, given them in fewer pieces than on hyper's, can have it cl
 hyper's keeps it. The last socket read or decoder step can go past this reuse threshold (item 5
 below). If the connection is not kept, it stops parsing the body; any read while the
 answer waits is a separate drain (item 8 below).
-
-The [request-cost kit](../../bench/request-cost/README.md#the-cases) includes native cases to
-help evaluate the connection. Its `post-own` row is a request with a body, and `get-handed-own`
-the requests without one behind such a request, each read on Corten's connection. The
-`unstaged-any-long-split-own` row counts a 4 KiB host name sent in four pieces;
-`unstaged-any-long-own` sends the same request whole.
 
 The differential gate sends the same streams to Corten and to the hyper test oracle, and
 compares the answers byte for byte apart from `Date` and documented differences. It does
@@ -486,20 +458,25 @@ limits and [host checks](#host-names) apply. The details are:
    other transports keep the bounds above, and a client that vanished without a reset, or one
    behind a relay that takes the reset itself ([Deploying](deploy.md#cortens-own-connection)),
    is still held to them. A started [live feed subscription](live-data.md#rows-feeds)
-   returned as a `FeedResponse` is cut once EOF is known, its producer is waiting, and the
-   server has flushed its output.
-   It need not wait for the next event or keep-alive. A client that still wants events must
-   leave its sending side open. Other responses, including live fragments, ordinary relayed
-   event streams and a feed's finite resync reply, keep the ordinary half-close rule.
+   returned as a `FeedResponse` and a [`corten::live_watch`](live-data.md#resuming) stream are
+   cut once EOF is known, the producer is waiting, and the server has flushed its output. An
+   open stream of the app's own that ends only when its client leaves follows the same rule once
+   the app marks it: a `corten::live` stream with `LiveResponse::ends_with_client`, and any
+   other body, such as a relayed one, with
+   [`Body::ends_with_client`](https://docs.rs/corten-run/latest/corten/http/struct.Body.html#method.ends_with_client).
+   It need not wait for the next event or keep-alive. A client that still
+   wants events must leave its sending side open. Other responses, including unmarked
+   `corten::live` streams, ordinary relayed event streams and a feed's finite resync reply, keep
+   the ordinary half-close rule. The mark does not change an answer with a declared
+   length, compressed or not.
    Keep a handler deadline and bound any stream that must end when EOF is not visible.
 
    If an upload its handler gave up on does not end in Corten's reuse check (item 5), no
    more of it is parsed. While the answer waits, Corten can read and discard up to 24 KiB
-   of additional input to see the client's end. The test with a short head and a large body
-   sent at once reads 55,808 bytes in all; that total depends on what the preceding reads
-   brought in. On reaching the discard limit Corten stops reading and, once what it has written
-   is flushed, starts the same bound, with no FIN seen, since a FIN behind that input could not
-   be seen otherwise (a write that cannot flush is governed by `send_timeout` instead). So a
+   of additional input to see the client's end. On reaching the discard limit Corten stops
+   reading and, once what it has written is flushed, starts the same bound, with no FIN seen,
+   since a FIN behind that input could not be seen otherwise (a write that cannot flush is
+   governed by `send_timeout` instead). So a
    client still sending such an upload, whose answer then writes nothing for longer than the
    bound, gets the `503` (or a cut answer) rather than the
    handler's answer, even though it is still there. That `503` is a best effort: the
@@ -545,34 +522,8 @@ limits and [host checks](#host-names) apply. The details are:
     other reason is 431, including one for which the remaining limit is 17 bytes or fewer
     (the longest registered method is `UPDATEREDIRECTREF`).
 
-In the original socket comparison at `568aa8d1a` (release build, jemalloc, one connection),
-the shortest request the kit sends went from 10,587 to 9,335 instructions, a staged API `GET`
-from 18,354 to 17,096, and a 12 KB page from 33,220 to 32,186, each with three fewer allocations.
-With browser headers, instructions were within a third of a percent either way; a request with
-a body was still served by hyper in both modes. A head with a 4,096-byte `Host` cost 24,313
-instructions against hyper's 22,503: Corten's first read is 2,560 bytes, so it needs a second
-read. A waiting connection held 7,424 bytes against hyper's 8,471.
-
-An early build that read bodies (`a5496b2f8`) counted 20,821 instructions and 17 allocations
-for a two-byte `POST`, against hyper's 22,839 and 19. The same body sent as one chunk went from
-26,427 to 22,973 instructions, and a body of 2,000 one-byte chunks from 5,361,141 to 2,897,164.
-A waiting connection held 7,423 bytes against hyper's 8,471, after a request with a body as
-well as one without. [Choice 78](../design.md#choice-own-http1) gives the readings for the
-default decision. The first placement runs predate the revised handoff and the reading of bodies
-here. Later plans measured cycles for a small fixed-length body, a body in small chunks and
-bodyless requests, and separately for the 16-answer flush limit. None measures latency.
-
-Corten's own connection takes common browser header names by their bytes, without changing
-which names it accepts or how an app reads them. In the historical comparison, both builds
-used Corten's connection. [`bench/request-cost`](../../bench/request-cost/README.md) measured
-`dfc2ea497` against `a68bf1b5c`: `get-browser-own` went from 23,497 to 22,172 instructions per
-request (5.64% fewer) and 16 to 13 allocations; the compressed `page-browser-own` went from
-211,055 to 209,734 instructions (0.63% fewer) and 23 to 20 allocations. The former hyper serving
-path did not use this code. The two earlier idle-memory misses stand as published in the
-[archived header-name comparison](https://github.com/corten-run/corten/blob/58d5a53290183c0ae31d467e77f671fc899f8b36/docs/design.md#L14329-L14470);
-the later allocator live-byte medians were unchanged.
-The [maintainer's ruling on 2026-11-29](https://github.com/corten-run/corten/pull/2233#issuecomment-7253336178)
-decides the counted lane for the header-name change without reclassifying either reading.
+What this connection costs a request, and what a waiting one holds, is measured in
+[Performance](../performance.md#cortens-own-connection).
 
 ## Access logs
 
@@ -603,11 +554,13 @@ response is ready, including the error page's waits, not the time to transmit th
 logging never consumes a stream or waits for it to close. A connection rejected before it
 reaches the router, such as a head too large for the HTTP parser, has no access event.
 An informational status that the HTTP/1 server replaces with an empty `500` is logged as that
-`500`, with zero bytes. That includes a final `100`, `102`, or `103`, and a final `101` to an
-ordinary HTTP/1.0 request. For a `101` to a switch request or a would-be `CONNECT` tunnel,
-the connection writes the same
-access event once it knows the wire status, with zero body bytes. A `101` sent as such is
-logged as `101`.
+`500`, with zero bytes: a final `100`, `102`, or `103`. For a `101` and for a would-be `CONNECT`
+tunnel, the connection writes the same access event once it knows the wire status, with zero body
+bytes: a committed switch is logged as `101`, and any other `101` with the status sent in its
+place (`500`, or the `400` or `501` of [a refused switch](#websockets-and-relays)). Where a tower
+service around the router replaces such an answer or changes its status, another server sends it,
+or its connection fails before writing it, the event has the router's own status, as it has for
+every other answer.
 A response future dropped before its response is ready (a connection that ended, a timeout of
 the app's own around the router) writes no line, and none is made up for it; once a response is
 ready its line is written, and a later disconnect or a stream that fails does not change it.
@@ -641,13 +594,11 @@ targets, including on the line's fields (`corten::access[{status}]=info`). Filte
 skips the line's clock reads and copies, but keeps the switch's wrapper; leaving the switch off
 removes it.
 
-What a line costs, measured in instructions per request (release build, Corten's subscriber
-writing to a sink, [design Choice 61](../design.md#choice-access-logs)): a parameter route goes
-from about 17,700 to 27,300 (+54%), and an unknown URL's `404` from about 19,100 to 27,300
-(+43%). About 1,400 of that is preparing the event; the rest is formatting the line. With the
-switch off a request costs what it did before the switch existed, within a dozen instructions.
-Writing the line to stdout is not counted: its system call, and any wait when stdout is slow,
-come on top.
+A line took a parameter route from 13,098 instructions a request to 22,295.5 when last measured, on
+2026-11-29 with Rust 1.100.0, Corten's subscriber writing to a sink
+([design Choice 61](../design.md#choice-access-logs)). Writing the line to stdout comes on top: its
+system call, and any wait when stdout is slow. With the switch off a request cost what it did before
+the switch existed, within a dozen instructions.
 
 ## Host names
 
@@ -765,6 +716,144 @@ list; what it does not find there as written (a subdomain's own part, another ho
 name when the app answers to any) is also checked, and is taken only when every byte of it
 passes; a name with a byte that does not is refused.
 
+### A site for each customer's name
+
+The app reads the name a request asks for twice: a middleware refuses a name that is no customer's,
+which `any_host` leaves to the app, and an extractor gives a handler the customer whose name it is.
+Both read it with one function, by the rule above: the target's own host first, then `Host`:
+
+```rust
+use std::{collections::HashMap, net::IpAddr, sync::Arc, time::Duration};
+use corten::{
+    answer::Anonymous,
+    extract::FromRequestParts,
+    http::{header::HOST, request::Parts, uri::Authority, HeaderMap, IntoResponse, Request, Response, StatusCode, Uri},
+    prelude::*,
+    security::Policy,
+    Error,
+};
+
+#[derive(Clone)]
+struct Customer { title: String }
+
+/// Each customer by the name of their site, in lowercase. A real app fills it from its store.
+#[derive(Clone)]
+struct Sites(Arc<HashMap<String, Customer>>);
+
+/// The name a request asks for, in lowercase, without a port or a last dot; `None` when it names
+/// none. A `Host` this cannot read is an empty name, which no customer has, and not `None`.
+fn asked(uri: &Uri, headers: &HeaderMap) -> Option<String> {
+    let at = match uri.authority() {
+        Some(target) => Some(target.clone()),
+        None => headers.get(HOST)?.to_str().ok().and_then(|host| host.parse::<Authority>().ok()),
+    };
+    let name = at.map_or_else(String::new, |at| at.host().to_ascii_lowercase());
+    Some(name.strip_suffix('.').unwrap_or(&name).to_owned())
+}
+
+/// Refuses a name that is no customer's. Like Corten's own check, it lets through `localhost` and
+/// the names under it, an IP address (a health check's) and a request that names no host.
+struct KnownNames(Sites);
+
+impl Middleware for KnownNames {
+    async fn call(&self, req: Request, next: impl Next) -> Response {
+        let known = asked(req.uri(), req.headers()).is_none_or(|name| {
+            let local = name == "localhost" || name.ends_with(".localhost");
+            local || name.trim_matches(['[', ']']).parse::<IpAddr>().is_ok() || self.0.0.contains_key(&name)
+        });
+        if !known {
+            return Error::status(StatusCode::MISDIRECTED_REQUEST).into_response();
+        }
+        next.run(req).await
+    }
+}
+
+/// The customer whose name the request asks for; a 404 where it is no customer's.
+struct Site(Customer);
+
+impl FromRequestParts<Sites> for Site {
+    type Rejection = Error;
+
+    async fn from_request_parts(parts: &mut Parts, sites: &Sites) -> Result<Self, Error> {
+        let name = asked(&parts.uri, &parts.headers).ok_or_else(Error::not_found)?;
+        sites.0.get(&name).cloned().map(Site).ok_or_else(Error::not_found)
+    }
+}
+
+// It reads which site is asked for and nothing of who asks, so a `Public` handler may take it.
+impl Anonymous for Site {}
+
+#[corten::routes(state = Sites)]
+mod url {
+    #[route("/", get = home)]
+    pub struct Home;
+}
+
+async fn home(Site(customer): Site) -> Public<String> {
+    Public::new(Duration::from_secs(60), format!("{} status", customer.title))
+}
+
+fn app(sites: Sites) -> App<impl Middleware> {
+    App::new(url::router(sites.clone())).policy(Policy::new().any_host()).middleware(KnownNames(sites))
+}
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+#     let sites = ["status.acme.example", "status.globex.example"].map(|name| {
+#         (name.to_string(), Customer { title: name.split('.').nth(1).unwrap().to_string() })
+#     });
+#     let app = app(Sites(Arc::new(HashMap::from(sites)))).test();
+#     let get = |path: &str, name: &str| {
+#         let ask = app.get(&corten::Local::parse(path).unwrap());
+#         if name.is_empty() { ask } else { ask.header(HOST, name) }
+#     };
+#     for (name, text) in [
+#         ("status.acme.example", "acme status"),
+#         ("status.globex.example", "globex status"),
+#         ("Status.Globex.Example.:8443", "globex status"),
+#     ] {
+#         let page = get("/", name).await;
+#         assert_eq!((page.status(), page.text()), (StatusCode::OK, text), "{name}");
+#         assert!(page.headers()["cache-control"].to_str().unwrap().starts_with("public"), "{name}");
+#     }
+#     // No customer's name, at any address, one Corten's check takes and this cannot read included.
+#     for name in ["evil.example", "status.acme.example.evil.example", "status.acme.example,evil.example", "acme%2eexample"] {
+#         for path in ["/", "/nope", "/health/live"] {
+#             assert_eq!(get(path, name).await.status(), StatusCode::MISDIRECTED_REQUEST, "{path} at {name}");
+#         }
+#     }
+#     for name in ["", "localhost:3000", "acme.localhost:3000", "10.0.0.7:3000", "[::1]:3000"] {
+#         assert_eq!(get("/health/live", name).await.status(), StatusCode::OK, "{name}");
+#         assert_eq!(get("/", name).await.status(), StatusCode::NOT_FOUND, "{name}");
+#     }
+# }
+```
+
+1. The check is a middleware and not left to the handlers, so a route added later has it too. What
+   goes through no middleware is answered at every name: a route that says `unstaged`
+   ([below](#a-route-outside-the-stages)), so use that word only for an answer any site may read,
+   an API's answer to a preflight, the `403` for a write another site sent, and what a layer around
+   the app (`App::layer`) answers itself. In an app that serves [tunnels](#connect-tunnels) the
+   check has to let `CONNECT` through, whose target is where the tunnel goes and not a name of the
+   app's.
+2. The name says which customer's page is asked for, never who asks: any client can send any name.
+   What is private to a customer takes a `Caller` too, found to belong to that customer.
+   `Policy::allow_origin` holds for the whole app, so an origin it lists may write to every
+   customer's site. Where customers' sites share a parent domain, name session cookies `__Host-..`,
+   or one site can set another's.
+3. The name is the one that reaches the app. Behind a proxy that puts one name of its own in
+   `Host`, every customer's request asks for that one, so have the proxy pass on the name it was
+   asked for ([deploy](deploy.md#what-the-proxy-must-do)). Corten does not read
+   `X-Forwarded-Host`, which any client can write: read it only in an app that no client reaches
+   but through a proxy that replaces it.
+4. A shared cache in front must have in its key the same name the app reads (what it is sent as
+   `Host`, or the header of item 3), or it gives one customer's page to another's visitors. nginx's
+   default key does not: it has the upstream's name. Where nginx sends `Host $http_host`, a location
+   that caches pages takes `proxy_cache_key $scheme://$http_host$request_uri`; `$host` there can be
+   another name than the one sent, in a request whose target names a host too.
+5. An error page's request has no `Host`, so an error page that takes `Site` fails, and the visitor
+   gets plain text. Give it the customer from the middleware, with `signal.provide`
+   ([Error pages](#error-pages)); it is `None` where the name was refused, or the write was.
+
 ## The client's address
 
 A handler that needs the visitor's IP address (to pass it to an API whose limits are per client,
@@ -794,17 +883,18 @@ wrote there. List only the addresses requests reach the app from through the pro
 can reach the app directly from a listed address can name any address it likes.
 
 `ClientIp` tells who is asking, so a `Public` handler cannot take it, and an answer that read it is
-private like one that read a `Caller`. Where the address cannot be known (a Unix socket and no
+private like one that read a `Caller`. Unlike a `Caller` it is not in the page's key: a write that
+passes the address on answers with its own page, and the runtime draws it although the page the
+form is on never read the address. An element of the layout that draws from the address (a link
+only the office network sees) is marked `page`, so that each page sends its own
+([The document](views.md#the-document)). A handler that only passes the request on to another server
+reads the address from its [`RelayRequest`](#relays) instead, which leaves that server's
+`Cache-Control` as it is. Where the address cannot be known (a Unix socket and no
 proxy, a listener of the app's own whose address is not a socket address, a test's request
 without `.peer(..)`), `ClientIp` is a 500 that says why and `Option<ClientIp>` is `None`. A test
 gives the request an address with `.peer(ip)` ([Testing an app](#testing-an-app)). The peer is at hand while
 the request's own future runs, so a layer of the app's own that hands the request to another task
 (`tower`'s `Buffer`) leaves it unknown past that layer.
-
-Giving each request its connection's peer costs 44 instructions per request whether a handler
-reads it or not (callgrind, release build, keep-alive requests to `serve_on` over TCP, the
-difference between 1,200 and 200 requests over 1,000: 54,507 before, 54,551 after). It is not a
-request extension: one more of those cost 497.
 
 ## Tasks
 
@@ -1103,7 +1193,50 @@ With a database, set the pool's wait for a connection well under the app's deadl
 (`App::deadline`): sqlx's `acquire_timeout` and Corten's deadline are both 30 seconds by default,
 so with the database down every page that reads it waits the whole deadline and the visitor learns
 nothing sooner. `PgPoolOptions::new().acquire_timeout(Duration::from_secs(5))` fails those pages
-in 5 seconds. The readiness check needs no timeout of its own.
+in 5 seconds. The readiness check needs no timeout of its own:
+
+```rust,ignore
+let pool = db.clone();
+app.ready(move || {
+    let pool = pool.clone();
+    async move { sqlx::query("SELECT 1").execute(&pool).await.is_ok() }
+})
+```
+
+<a id="sqlx-pool-sweep"></a>
+**On SQLx 0.8, turn off the pool's two limits.** A task of the pool wakes every 10 minutes by
+default to close connections past `idle_timeout` or `max_lifetime`. In SQLx 0.8 a connection given
+back at that moment can make it read a wrapped count and loop without end, which holds one of the
+server's threads at 100% CPU until a restart. With both limits off the task never starts. This
+checks the same limits as a connection is taken:
+
+```rust,ignore
+use sqlx::{Connection, postgres::PgPoolOptions};
+
+let db = PgPoolOptions::new()
+    .acquire_timeout(Duration::from_secs(5))
+    .idle_timeout(None)
+    .max_lifetime(None)
+    .test_before_acquire(false) // the ping below, after the limits
+    .before_acquire(|conn, was| Box::pin(async move {
+        if was.idle_for > Duration::from_secs(600) || was.age > Duration::from_secs(1800) {
+            return Ok(false); // closed, and a new one opened in its place
+        }
+        conn.ping().await.map(|()| true)
+    }))
+    .connect(&url)
+    .await?;
+```
+
+An idle connection past a limit stays open until a request takes it, so the pool can hold
+`max_connections` open through a quiet night. The two calls about `before_acquire` can go where
+nothing needs the limits, as with a SQLite file: SQLx then pings each connection as it is taken and
+replaces one that fails. Keep them for a database server. SQLx advises retiring connections, since
+a session's memory there can grow, and behind a proxy that drops a quiet connection without a
+word, the ping waits out `acquire_timeout`.
+
+SQLx 0.9.1 fixes the loop and needs Rust 1.94; an app on `corten-cluster` shares its SQLx 0.8
+([Choice 51](../design.md#choice-msrv)).
 
 ## Data
 
@@ -1221,7 +1354,9 @@ What it sends is what the app's own pages send, typed the same way:
    value its type's (`5` for a `u32`, `Condition::Mint`, text for a `String` or an `Entry`). A
    value the type cannot hold goes through the name made untyped: a word the form refuses
    (`.field(f.condition.untyped(), "mint")`), the blank an empty number input sends. A form with
-   nothing filled is `.post(&route)` alone. A `GET` has no fields; its query is the route's, and a
+   nothing filled is `.post(&route)` alone. A list is one `.field` for each item
+   (`.field(f.pick, 0).field(f.pick, 2)`), and the value of a `#[fields(map)]` key is text
+   (`.field(f.counts.at(&sku), "3")`). A `GET` has no fields; its query is the route's, and a
    GET form's checkbox (`?mine=on`, where a link writes `true`) is a `Local`.
 3. A request asks for HTML as a browser's page load does. `.mode(Mode::Action)` asks as the
    runtime's `data-patch` submit does, `Mode::Navigation` as its link, `Mode::Data` as a client
@@ -1242,17 +1377,32 @@ What it sends is what the app's own pages send, typed the same way:
 The answer is read to its end: `status()`, `headers()`, `text()`, `bytes()`. No server sent it, so
 its headers are the app's alone: it has no `Content-Length`, which the server writes from the body
 (only a `HEAD`'s has one, from the router, or an answer whose handler set it), and its length is
-`bytes().len()`. A live stream has no
-end, so a test of one sends its request through `app().router()` and reads the stream as it comes
-(with `tower = { version = "0.5", features = ["util"] }` for `ServiceExt` and `http-body-util` as
-dev-dependencies: the one test that needs them).
-Neither starts the app's tasks, so a test of a task runs its function itself with `Signal::task()`.
+`bytes().len()`. A live stream has no end, so a test reads one an event at a time, with the same
+client that sends the change it waits for:
+
+```rust,ignore
+let mut live = app.get(&url::RoomLive { id: 1 }).stream().await;
+app.post(&url::Room { id: 1 }).field(Say::FIELDS.text, "Hello").await;
+let event = live.next().await.expect("an event");
+assert_eq!(event.id(), Some("1")); // the fragment's cursor
+assert!(event.text().contains("Hello"));
+```
+
+`next()` waits five seconds for an event, or what `.timeout(duration)` says, and gives `None` when
+the stream ended. One that times out, breaks or is not an event stream fails the test and says why.
+The wait follows Tokio's clock, so under `#[tokio::test(start_paused = true)]` it takes no time.
+An event's `name()` is its type, and with the `json` feature `json()` reads data that is JSON.
+Dropping `live` closes the stream, as leaving the page does. To connect again as a browser does, send the last id:
+`.header(HeaderName::from_static("last-event-id"), "1")`.
+
+The test client starts none of the app's tasks, so a test of a task runs its function itself with
+`Signal::task()`.
 Test handlers through the app so their extractors get the same context as in production.
-`Signal`, `Req`, `Nonce`, body extractors, `ClientIp` (including `Option<ClientIp>`),
-`Option<ClientZone>`, and a requested `Upgrade` answer 500 and log what is missing if the request
+`Signal`, `Req`, `Nonce`, body extractors, `RelayRequest`, `ClientIp` (including
+`Option<ClientIp>`), `Option<ClientZone>`, and a requested `Upgrade` answer 500 and log what is missing if the request
 skips the stages that supply their context. The 2 MiB body limit is an app default, not a
 fallback for a request with no staged signal. `Nonce` also rejects under `App::api`, where
-there is no CSP nonce slot. [Middleware that edits a request](#middleware) should preserve its
+there is no CSP nonce slot. [Middleware that edits a request](#your-own-middleware) should preserve its
 extensions; rebuilding it without them can lose this context.
 `corten check` runs `cargo test`, so it runs every test that is not `#[ignore]`d. A test is a
 debug build, so a page it asks for that renders a component its area does not get, or one the
@@ -1261,7 +1411,7 @@ page `corten new` writes shows (so a status assert that prints the body names th
 prints it to stderr too: a test that asks for each screen (a step behind a query string included) checks them
 all. A component no test draws is not missed for that: before the tests, `corten check` fails,
 naming the file and line, for a component with a stylesheet, script or view that no array names
-(`pub const COMPONENTS: &[Component] = &[..]`, `.components(&[..])` or a `vec![..]` passed to
+(`pub const COMPONENTS: &[corten::Component] = &[..]`, `.components(&[..])` or a `vec![..]` passed to
 it), by its name or a `use .. as` one, in its own crate or in a workspace member that depends on
 it, directly or through another, so an app may list a shared crate's component, whether the check
 runs at the root or in one member's directory. It reads each target's root and the files its
@@ -1417,19 +1567,18 @@ each CPU at any count. A burst that fits can wait in the queue rather than about
 TCP retry. The newcomers that would have retried are let in at once, and when they come over TLS
 their handshakes fill the server's CPUs. The handshakes take turns
 ([Your own listeners](#your-own-listeners)), so the requests of clients already connected are
-answered between them: in the measured bursts of 2,048 and 4,096 on 4 CPUs, the established
-clients' p99 in the burst's first second was about 2 ms on the default runtime and 11 to 15 ms
-on `per_core`, where it was 367 to 521 ms before connections took turns. Linux caps the
+answered between them: in bursts of 2,048 and 4,096 on 4 CPUs, their p99 in the burst's first second
+was about 2 ms on the default runtime and 11 to 15 ms on `per_core`
+([design Choice 92](../design.md#choice-handshake-turns)). Linux caps the
 requested depth at
 `net.core.somaxconn` (4,096 by default since 5.4) without an error, so past 4 CPUs a queue
 deeper than 4,096 needs a raised setting. macOS caps it at `kern.ipc.somaxconn`, 128
-by default, so it needs a raised setting to use the larger queue. In one earlier loopback run,
-Windows 11 held 200 and refused the next connection when asked for 511; Windows with a requested
-depth of 1,024 was not tested. A listener of the app's own sets its own backlog.
-The maintainer accepted that earlier 4-CPU TLS trade, and the 32-worker plain-HTTP trade measured
-in [Choice 34](../design.md#choice-listen-backlog): at 16,384 newcomers the shared queue ends the
-drops and retries, and established clients' p99 in the burst's first second rises from about 0.6
-to about 3 ms.
+by default, so it needs a raised setting to use the larger queue. Windows 11
+held 200 and refused the next connection in one run that asked for 511; a requested depth of 1,024
+was not tested there. A listener of the app's own sets its own backlog.
+With 32 workers and plain HTTP, the shared queue ends the drops and retries of a burst of 16,384
+newcomers, and established clients' p99 in the burst's first second rises from about 0.6 to about
+3 ms ([design Choice 34](../design.md#choice-listen-backlog)).
 
 Each connection accepted from a tokio `TcpListener` (one of `listeners`', or one the app passes to
 `serve_on` or `serve_wrapped`) has Nagle's algorithm off (`TCP_NODELAY`), as Go's `net/http` and
@@ -1478,10 +1627,9 @@ that costs a burst's newcomers depends on the runtime. With `per_core()` every w
 own listener and its own steps waiting, so the steps get their share of each worker and the
 newcomers get the fairer share under load. On the default runtime a step waits on the worker
 Tokio queued it on, and the workers with no step queued give the steps nothing, so newcomers
-there wait longer. Measured
-with a burst of 1,024 on 4 busy CPUs: on the default runtime the slowest newcomer finished
-about 1.34 times later than without turns (1.34, 1.44 and 1.34 times in three readings), and
-with `per_core()` when it did before (0.97 to 1.01 times). On Linux, an app that expects
+there wait longer: in a burst of 1,024 on 4 busy CPUs the slowest newcomer finished about 1.34 times
+later than without turns, and with `per_core()` when it did before
+([design Choice 92](../design.md#choice-handshake-turns)). On Linux, an app that expects
 bursts of new TLS connections while it is busy should serve with `per_core()`
 ([One event loop per core](#one-event-loop-per-core)). That has costs of its own: a handler
 that blocks stops its worker's other connections and accepts, a busy worker's connections are
@@ -1489,14 +1637,12 @@ not moved to an idle one, `block_in_place` panics, and a pool opened in `main` k
 that runtime. Off Linux the option does nothing, so the default runtime's cost is the one an
 app has there.
 
-That is the trade, and its other sides were measured on the same busy server. The requests of
-clients already connected had about half the p99 during the burst that they had without turns
-(0.42 to 0.55 times). With `per_core()` that p99 is 1.6 to 1.8 times what it would be if the
-newcomers were given no time back, which is what their finishing on time costs. On the rate
-of the server's other requests two readings disagree: one had the default runtime's lower by
-up to 8% (0.935 times, between 0.920 and 0.999), the other read no change on either runtime
-(1.01 and 1.00 times). On an idle server a burst took 2% to 8% more of the server's CPU time,
-and one new connection at a time cost what it did.
+In return, the requests of clients already connected had about half the p99 during the burst that
+they had without turns. That has its price too: with `per_core()` that p99 is 1.6 to 1.8 times what
+it would be if the newcomers were given no time back, and on the default runtime the server's other
+requests were served at a rate between no change and 8% lower, which two readings did not settle. On
+an idle server a burst took 2% to 8% more of the server's CPU time, and one new connection at a time
+cost what it did.
 
 When the step learns something the request needs, use `serve_wrapped_with`: it returns
 `(io, value)` and each request receives `ConnectionInfo<T>`. The value is cloned for each
@@ -1513,11 +1659,9 @@ puts a proxy or CDN in front even though it could end TLS itself (why Corten doe
 HTTP/2 itself: [design Limit 14](../design.md#limit-http1)).
 This requirement has an operational cost: a second server and ten proxy-specific concerns
 in the deployment guide (the other three rows concern optional caching, health and HTTPS).
-The [HTTP/2 prototype](../../bench/http2/README.md) allowed eight live tabs but missed a send
-timeout and, by inspection, never returned its h2 watch to idle. Its partial-header probe kept
-a response open, when HTTP/1.1's watch is busy too; an idle h2 connection was not tested.
-A stream-counting idle watch and a body-stall detector that closes the connection remain
-untried. There is no supported `http2` feature yet.
+HTTP/2 in `serve` is not planned, and there is no `http2` feature: a
+[prototype](../../bench/http2/README.md) kept eight live tabs open but did not hold the send
+timeout or, by inspection, the idle one, and the proxy already gives browsers HTTP/2.
 An app whose own default port is not 3000 (another service has it on that machine) passes its
 port, and `PORT` still overrides it: `corten::serve_on(corten::listeners(8320).await?, app)`,
 rather than setting `PORT` from the program, which is `unsafe` once threads may be running.
@@ -1527,6 +1671,8 @@ rather than setting `PORT` from the program, which is `unsafe` once threads may 
 Use `Server::default().serve_on(listeners, service, stop)` to serve an infallible tower
 `Service<Request, Response = Response>` on Corten's HTTP/1 connection without an `App`.
 Pass `corten::shutdown_signal()` for Ctrl-C or `SIGTERM`, or give it a supervisor's stop future.
+What follows, down to [An app or its router on a `Server`](#an-app-or-its-router-on-a-server),
+is about a tower service; a `Server` given an `App` or its router serves them as `serve` does.
 The server checks HTTP framing, request-target and authority syntax, including the
 [Host compatibility exceptions](#host-compatibility). For an absolute-form target its URI
 authority wins; the original `Host` value still reaches the service unchanged. An authority-form
@@ -1555,7 +1701,8 @@ and closes without dispatching. Shutdown grace covers calls and writes already i
 further wait for service capacity. A saturated concurrency or rate limit can therefore turn queued
 admission into `503`s at idle expiry or shutdown.
 
-A transport refusal after parsing a complete head, or an admission `503`, stops the idle clock.
+A transport refusal after parsing a complete head, or an admission `503`, stops the idle clock,
+and so does any orderly close once it begins to shut the write side.
 On an admission `503`, the server also drops the service clone before flushing or draining.
 Blocked writes remain subject to `send_timeout`; the usual closing drain still applies to
 unread input.
@@ -1572,23 +1719,147 @@ an opted-in Linux worker is blocked. `serve_on`, `serve_wrapped` and `serve_wrap
 close their copies of supplied listeners, and none of these APIs resizes a supplied listener's
 backlog. The wrapped variants run a handshake under the same
 head timeout and cap; `serve_wrapped_with` gives each request its typed `ConnectionInfo<T>`.
-On Linux `Server::per_core()` uses the same workers as `App::per_core()`. Calls and writes in
-progress get `shutdown_grace` to finish before the server drops their futures and sockets.
+On Linux `Server::per_core()` uses the same workers as `App::per_core()`. A tower service's calls
+and writes in progress get `shutdown_grace` to finish before the server drops their futures and
+sockets; those of an app or its router get their request's deadline where that is longer (below).
 Passing a custom `stop` future stops this server without starting process-wide drain.
-Give separately spawned work its own cancellation: `Server`
-neither signals it nor waits for it. Passing `app.router()` uses the router but ignores the
-App's connection settings, tasks and drain. Standalone `Server` refuses CONNECT and ignores
-Upgrade offers, including HTTP/1.0 and `h2c` offers. If the service answers `101`, the server
-sends an empty `500` and closes instead. Protocol handoff is available only when serving an `App`.
+Give work spawned apart from the call, other than a switch's callback (below), its own
+cancellation: for a tower service `Server` neither signals it nor waits for it. On Linux
+`Server` raises the process's soft limit on
+[open files](deploy.md#open-files) as it starts, as `serve` does.
+For a tower service `Server` refuses CONNECT, before the service is asked. It switches protocols
+as `serve` does, for a Corten router inside the service: a route that takes
+[`Upgrade`](#websockets-and-relays) holds the request to the app's origins, and its callback
+hears this server's stop. The server returns without the callback, whose socket counts against
+this server's `max_connections` until the callback drops it. A service with no Corten router
+switches nothing: an offer, `h2c` too, is an ordinary request, and a `101` the service writes
+itself is an empty `500` and a close. For a listener on which no route may switch, take the
+request's `Upgrade` header off in a layer of the app's: `Upgrade` then refuses the request with a
+`400`.
+
+#### An app or its router on a `Server`
+
+A `Server` also takes an `App`, or the `Router` taken out of one, and serves either on the
+connection `serve` uses (`corten::Serve` is what it takes; an app cannot implement it).
+
+Given the app, it is `serve_on` with a stop of your own: the app's tasks, the work its handlers
+finish, each request's deadline at the drain, protocol switches and tunnels. At that stop its
+live streams (`corten::live`, `corten::live_watch`) and its feeds' open streams (`Feed::live`)
+end as they do when the process drains, so the server returns without waiting out their
+deadline. `app.server()` is
+the server `serve` gives the app, its connection settings and grace:
+
+```rust,ignore
+app.server().serve_on(corten::listeners(3000).await?, app, stop).await
+```
+
+A setting the app does not name may be set on that server. One the app names and the server
+has otherwise (`App::max_connections(100)` given to `Server::default()`) stops the server as it
+starts, with the setting's name, since one of the two would be dropped without a word. A tower
+layer goes on the app (`app.layer(x)`), not around its router.
+
+Given `app.router()`, the server runs none of the app's tasks, and says so once as it starts
+when the app has any: tasks belong to whoever serves the `App`. The line is logged where the
+program has set a `tracing` subscriber and written to standard error where it has set none,
+since this server sets up no log of its own. It lets a request in progress have its route's
+deadline past the server's own grace, ends its live streams and its feeds' open streams at its
+stop, and commits a route's
+protocol switch, whose callback hears this server's stop. It offers no tunnel: a `CONNECT`
+is refused as a tower service's is, before a layer of the app's or `App::connect`'s handler sees it. The
+connection settings are the server's.
+
+A router is `Clone`, and each server it is given to keeps to its own: the work a handler
+finishes (`Signal::finish`) is told of the stop of the server that accepted its request, and
+that server waits for it, within its grace. Another server of the same router goes on untold,
+and the router can be served again after a stop. A kept page being made again apart from its
+request is that server's too: the run ends at its stop.
+
+Four things are outside that, because a request is known by the connection's task that polls
+its handler:
+
+1. Anything done on another task than the connection's: by a tower layer of the app's that
+   spawns the call, or by the handler's own `tokio::spawn`.
+   Under a router's server, what is finished there is not told of a stop or waited for.
+   Under any server, an app's too, a live stream or a feed's open stream made there does
+   not end at the server's stop: it ends when the process drains or its client leaves, and
+   until then holds the server to the request's deadline.
+2. `Signal::finish` called from the stream of a response's body (after the handler has
+   returned), under a router's server: that work is not told of the stop or waited for. Under
+   an app's server it is told, as it is counted with the app.
+3. `Signal::finish` called inside other finish work or inside an `Ahead` read, under a
+   router's server: both run on a task other than the connection's, so that work is not told
+   or waited for either.
+4. `Signal::finish` called by a handler while its kept page is being made again, under a
+   router's server: that work is told of the stop, through the run's signal, but the server
+   does not wait for it, so the process ending can cut it off. It was not waited for before
+   this either.
+
+This is the way to a second listener of another kind, since a server takes listeners of one
+type: the public port is given the app and a Unix socket beside it the router, so the tasks
+run once. The second server then says its line about tasks at every start, though nothing is
+missing; a program that has set a `tracing` subscriber can filter it there, as it is then a
+`WARN` event of `corten::app` and not a line on standard error.
+
+```rust,ignore
+let public = app();
+let public = public.server().serve_on(corten::listeners(3000).await?, public, corten::shutdown_signal());
+let socket = tokio::net::UnixListener::bind("/run/app.sock")?;
+let local = corten::Server::default().serve_on(vec![socket], app().router(), corten::shutdown_signal());
+tokio::try_join!(public, local)?;
+```
+
+As a tower service the router's error is `corten::RouterError`, which has no value, so that a
+`Server` can tell a router from any other service. A server or a tower utility that asks for
+`Error = Infallible` takes `app.router().map_err(std::convert::Infallible::from)`
+(`tower::ServiceExt`), and `.oneshot(request).await.unwrap()` reads as before. A router inside
+another service is that service: `Server` does not take it with the router's error, and with the
+error mapped it is a tower service like any other, whose routes still switch protocols. A tower
+layer of the
+app's own that asks the service inside it for `Error = Infallible` is given the router the same
+way: `app.layer(ServiceBuilder::new().layer(Own).map_err(Infallible::from))`.
+
+What changed for `app.router()` on a `Server`, all of it to what `serve` does (before this, a
+`Server` served it as a tower service, and `app.router().map_err(Infallible::from)` still
+does):
+
+1. A request in progress at the stop has its route's deadline, and a live stream or a feed's
+   open stream ends at the stop, where all had the server's grace.
+2. The work its handlers finish is told of the stop and waited for.
+3. A request with a missing or malformed `Host` reaches a tower layer of the app's
+   (`App::layer`), where the connection refused it before the service was called. The app's
+   middleware does not see it. It gets the app's `400` with its headers, where it got an empty
+   one.
+
+A route that takes `Upgrade` switches on a `Server` either way, where both answered `400`, so
+`map_err` does not bring that `400` back. The socket counts against the server's
+`max_connections`, of which a `Server` has none unless it is set.
 
 ## One event loop per core
 
-On Linux, try `corten::serve(App::new(url::router()).per_core()).await` when many connections
-wait concurrently on timers or asynchronous I/O. Each available CPU gets a single-threaded
-Tokio runtime with its own timers and I/O driver. Budget about four runtime file descriptors
-per worker, plus one per worker per listening address for TCP. If a worker runtime or thread
-cannot start, Corten logs a warning and serves on the calling runtime. With fewer than 32
-workers they accept from the same TCP listening sockets: even one HTTPS listener can use all of
+On Linux, `corten::serve(App::new(url::router()).per_core()).await` gives each available CPU a
+single-threaded Tokio runtime with its own timers and I/O driver, called a worker below. Without
+it, `serve` uses the runtime you called it on. Off Linux the setting does nothing.
+
+Try it on a server with 16 or more CPUs whose handlers never block a thread, when it answers many
+short requests, opens many connections that each send few, or has many requests waiting on timers
+or I/O at once. One runtime shared by that many CPUs spends more CPU on each request, and on 24 it
+left some CPUs idle. In a loopback test of small answers over 512 open connections, `per_core()`
+served 9 to 15% more requests a second than the default on 2 to 8 CPUs, 30% more on 16 and 75%
+more on 24. Handlers that each waited 10 ms gained nothing up to 16 CPUs, 15% on 24 and 65% on 32.
+With a new connection every ten requests it served 12 to 63% more, but on 4 and 8 CPUs its p99 was
+almost twice the default's. On 2 to 8 CPUs keep the default unless your own measurement says
+otherwise: the gain is small, and one handler that blocks stops a larger share of the server
+([design Choice 79](../design.md#choice-per-core) has the runs).
+
+On one CPU, try it too. The default has a single worker there, so a handler that blocks stops the
+other requests either way. `per_core()` served 3 to 12% more small answers a second, and with 512
+requests waiting at once its p99 was 6 to 11 ms against the default's 67 to 71 ms. With 256 or fewer
+the two were alike. Keep the default if a dependency calls `tokio::task::block_in_place`, which
+panics on a `per_core()` worker.
+
+Budget about four runtime file descriptors per worker, plus one per worker per listening address
+for TCP. If a worker runtime or thread cannot start, Corten logs a warning and serves on the
+calling runtime. With fewer than 32 workers they accept from the same TCP listening sockets: even one HTTPS listener can use all of
 them. With 32 or more, each accepts from a socket of its own on each address
 ([below](#a-listening-socket-for-each-worker)). With a Unix
 socket, a custom listener or a TCP descriptor that cannot be duplicated or registered, workers
@@ -1599,8 +1870,7 @@ consecutive accepts without waiting (64 from a socket of its own), giving connec
 on the worker a chance to run.
 Waiting for the listener or for a connection permit starts a fresh batch. A handshake waiting
 for the client does not pause accepts. The OS schedules the threads; the option
-does not pin them to CPUs. Off Linux the setting does nothing. Without it, `serve` uses the
-runtime you called it on.
+does not pin them to CPUs.
 
 It is still one app. The workers share its handlers, state, stages, cached answers, connection
 limit, timeouts and shutdown. Each worker has its own copy of the route table: each route's
@@ -1678,32 +1948,19 @@ already past its deadline when it is first polled ends at that poll or at the wo
 within one 0.05 ms step on an idle worker, and on a busy one as late as any other wait there.
 
 The price is the wakes for waits no I/O was going to end, and it falls on an app that waits.
-On four workers each answering after a 10 ms wait, at 2,000 connections, a closed-loop client got
-14.6% more answers a second than with Tokio's timer, its mean response 0.87 and its p99 0.84 of
-Tokio's, for 6.4% more CPU time a request; the workers had CPU to spare there. Where the workers
-were saturated, a later screen of the worker's queue as it is now read, against Tokio's timer:
-at 4,000 connections no change in answers a second, p99 or CPU a request; at 8,000, 0.96 of
-Tokio's answers a second at a p99 1.12 of Tokio's, each interval spanning no change, since a
-round's p99 there was either about 39 ms or about 53 ms and the higher came in 6 rounds of 10
-against 3 with Tokio's timer, and 10% more CPU a request (1.10 of Tokio's, 1.01 to 1.20), a
-rise the interval shows; at 16,000, 3.7% more answers a second, each slower: a mean response
-4.3% longer (1.043, 1.015 to 1.073; 93.5 ms against 89.7 ms), a p90 1.8% higher (1.018, 1.004 to
-1.033) and a p99 1.4% higher (1.014, 1.006 to 1.023), with no change shown in CPU a request.
-Against the worker's queue as it was before, every wait in one heap, that mean fell (0.966, 0.951
-to 0.981). So at 8,000 it costs more CPU than Tokio's timer and is not shown to match its
-answers a second or its tail, and at 16,000 its answers are a little slower. A wait due on a
+Where the workers have CPU to spare it pays: on four of them, each answering after a 10 ms wait at
+2,000 connections, a client that waits for each answer got 14.6% more answers a second than with
+Tokio's timer, for 6.4% more CPU time a request. Where they are saturated it does not: at 4,000
+connections no change showed, at 8,000 it cost 10% more CPU a request and is not shown to match
+Tokio's answers a second or its tail, and at 16,000 it gave 3.7% more answers a second, each a
+little slower (a mean response 4.3% longer; [design Choice 88](../design.md#choice-worker-timer) has
+the readings). A wait due on a
 saturated worker ends at the worker's next look, up to a millisecond on while waits keep being
 made there, and its task then runs after those queued ahead of it. If a saturated worker's tail
 or CPU matters more to an app than the gain where workers have CPU to spare, wait with
-`tokio::time` there. Routes that do not wait (the arena's baseline,
-limited-conn and json profiles) moved 1% or less, within the measurement's spread (measured on
-Linux, ten rounds). Counted in the server's own
-cycles on two workers at 64 connections, the same wait's cycles a request were within the +2%
-margin of Tokio's timer's, with more user time and less kernel time (a placement reading;
-[design Choice 88](../design.md#choice-worker-timer)). An idle worker does not wake. A worker
-that has never waited has no queue, timer or task of its own: its hooks find nothing to look at.
-On two workers that never waited, serving a short answer, the hooks' cost was within the same
-+2% margin (+0.18% cycles a request, a placement reading).
+`tokio::time` there. Routes that do not wait moved 1% or less, within the
+measurement's spread. An idle worker does not wake, and a worker that has never waited has no queue,
+timer or task of its own: its hooks find nothing to look at.
 
 More costs come with a worker's waits. A worker that has waited keeps one `timerfd` and one task
 for as long as it runs. A wait dropped, polled or reset on another thread than its worker's takes
@@ -1724,6 +1981,28 @@ tests run), a stream of ticks (`IntervalStream` in `tokio-stream` takes Tokio's 
 the rest of Tokio's time module (its `Sleep` where a library names that type, `error::Elapsed`,
 `DelayQueue` in `tokio-util`).
 
+### Many CPUs without per_core
+
+If you have 24 or more CPUs and cannot use `per_core()`, because a handler blocks its thread or a
+dependency calls `block_in_place`, build the shared runtime yourself and have it look for new I/O
+more often. This `main` replaces the one with `#[tokio::main]`:
+
+```rust,ignore
+fn main() -> std::io::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().event_interval(7).build()?;
+    runtime.block_on(corten::serve(App::new(url::router())))
+}
+```
+
+A busy Tokio worker looks for new I/O once every 61 tasks it runs. With a few hundred open
+connections over many CPUs that is late: other workers sleep while requests wait. In the loopback
+test of small answers over 512 connections, `event_interval(7)` served 41% more requests a second
+on 24 CPUs and 28% more on 32. Below 24 CPUs keep Tokio's own interval unless your measurement says
+otherwise, because the shorter one can make answers later: on 16 it served 9% more with a p99 16%
+longer, and on 8 with 4,096 connections it served no more and the p99 tripled. Handlers that wait on
+timers gained nothing on 24. Measure it with your own traffic
+([design Choice 79](../design.md#choice-per-core) has the runs).
+
 ### A listening socket for each worker
 
 When every worker waits on one listening socket, each new connection wakes them all and they
@@ -1735,16 +2014,13 @@ each connection's addresses. Budget two descriptors per worker per listening add
 `App::per_core_sockets(true)` does this at any number of workers, and
 `App::per_core_sockets(false)` keeps the one socket at any number.
 
-On HttpArena's `limited-conn` load (4,096 clients, a new connection every ten requests, on a
-64-CPU machine), sockets of their own served 5-9% more requests than one socket with 32
-workers, at a shorter p99 latency (5.5-6.3 ms against 6.8-7.0), and three to five times as many
-with 48 or 56, where workers on one socket spent 89-117 µs of CPU a request. Below 32 one socket
-did better: with 8 or 16 workers, sockets of their own served 4-7% fewer requests. One socket's
-lower p99 there at 4,096 connections left out the clients its full queue turned away, so it does
-not count until it is measured again
-([design Choice 79](../design.md#choice-per-core)). A worker takes up to 64 connections in a
-row from a socket of its own, since one waiting there waits for that worker alone. Sockets of
-their own cost:
+With 4,096 clients and a new connection every ten requests on a 64-CPU machine, sockets of their own
+served 5-9% more requests than one socket with 32 workers and three to five times as many with 48 or
+56. Below 32 one socket did better: with 8 or 16 workers, sockets of their own served 4-7% fewer
+([design Choice 79](../design.md#choice-per-core),
+[the latency](../performance.md#a-listening-socket-for-each-worker)). A worker takes up to 64
+connections in a row from a socket of its own, since one waiting there waits for that worker alone.
+Sockets of their own cost:
 
 1. The share is uneven. Connections go by hash, not to a worker that is free, so a connection
    can wait for a busy worker while another is idle.
@@ -1779,19 +2055,19 @@ port below 1024 without `CAP_NET_BIND_SERVICE`, Corten logs a warning, puts your
 
 `App` is one middleware around the routes: the same-origin check, the request signal, the
 deadline, the app's middleware, error pages, security headers and compression run in one future
-per request, in a fixed order (`corten::middleware`). It is one future of Corten's own; axum's `from_fn`,
-which Corten used before, boxed the rest of the stack again for every request (about 700 instructions). Each script Corten serves imports Corten's modules by URL, linked
-once at startup, so pages carry no import map and the CSP's `script-src` is `'self'` with no
-hash. The one inline script Corten writes is the `default` Trusted Types policy, on the pages of
-an app whose policy lets scripts load from another host, and the policy then names its hash. A nonce is made only when something asks for one
-(`req.nonce()` in the layout, or a handler that takes `Nonce`). A layout's own inline module
-script under that nonce imports the runtime by its URL, `corten::runtime_path()`, since no import
-map names `corten`; asking for it gives a page that says `<Corten handlers />` the whole runtime, so
-such a page's script imports `corten::handlers_path()`. JavaScript a handler or a relay answers is not linked either, and imports the
-runtime the same way; Corten's other modules (`corten/keys`, `corten/read`) have no public URL
-for it, so code that needs them is a served script. A session lookup runs only for a
-handler that takes a `Caller`, so static files, the runtime, the health checks and public pages
-never touch the session store.
+per request, in a fixed order (`corten::middleware`). Each script Corten serves imports Corten's
+modules by URL, linked once at startup, so pages carry no import map and the CSP's `script-src` is
+`'self'` with no hash. The one inline script Corten writes is the `default` Trusted Types policy, on
+the pages of an app whose policy lets scripts load from another host, and the policy then names its
+hash. A nonce is made only when something asks for one (`req.nonce()` in the layout, or a handler
+that takes `Nonce`). A layout's own inline module script under that nonce imports the runtime by its
+URL, `corten::runtime_path()`, since no import map names `corten`; asking for it gives a page that
+says `<Corten handlers />` the whole runtime, so such a page's script imports
+`corten::handlers_path()`. JavaScript a handler or a relay answers is not linked either, and imports
+the runtime the same way; Corten's other modules (`corten/keys`, `corten/read`) have no public URL
+for it, so code that needs them is a served script. A session lookup runs only for a handler that
+takes a `Caller`, so static files, the runtime, the health checks and public pages never touch the
+session store.
 
 A JSON API handler returning `Json<T>`, or a text one returning `String` or `&'static str`, and
 taking only `Params` or no arguments needs no extra configuration. For a native HTTP/1.1 `GET`
@@ -1842,122 +2118,7 @@ An app with a `Public` route counts
 its writes against the answers it keeps, which only the stages do, so none of its writes is
 planned.
 
-Measured with callgrind (instructions per request, release build, in-process `oneshot`; `bare
-axum` is the same handler with no layers). "Three layers" and "one middleware" are one run each;
-the last two columns are the median of 5 runs before and 4 after (range in parentheses), since
-the same build moves by up to 2,000 instructions between runs:
-
-| Request | Three layers | One middleware | Before caching | With caching | bare axum |
-|---|---|---|---|---|---|
-| small JSON handler under `App` (`Accept: application/json`) | 36,324 | 27,584 | 27,551 (27,381-28,007) | 28,255 (27,418-28,531) | 15,039 |
-| the same handler under `.api("/api", ..)` | | 27,242 | 27,322 (27,136-27,371) | 27,578 (26,731-28,093) | |
-| a small page, full document | 41,280 | 31,742 | 31,757 (31,728-31,814) | 30,912 (29,767-31,773) | |
-| unknown URL, JSON 404 | 26,930 | 19,892 | 19,892 (19,876-19,943) | 20,218 (19,899-20,714) | |
-| unknown URL, HTML 404 page | 37,130 | 29,325 | 29,325 (29,033-29,900) | 28,376 (27,182-29,333) | |
-
-Caching added one header lookup and insert to every response (`Cache-Control`) and two to read
-the request's credentials: a few hundred instructions on JSON. Pages got cheaper, because a
-page no longer makes a nonce (16 random bytes, base64, and the CSP string around it). An answer
-that brings no header but its `Content-Type` has since been given `Cache-Control` with its
-scope's other lines in one pass, without the lookup (the last table of this section).
-
-When the route's answer type, `Caller` and `Middleware` replaced the app's context and guards,
-the same requests were measured before and after (callgrind, release build, in-process
-`oneshot`, the difference between 1,200 and 200 requests over 1,000, median of three runs;
-range in parentheses):
-
-| Request | Before | After |
-|---|---|---|
-| a small page, full document, with a cookie | 24,021 (24,020-24,327) | 23,525 (23,514-23,555) |
-| the same page without a cookie | 23,116 (23,075-23,116) | 22,614 (22,608-22,615) |
-| JSON under `App::api` | 19,579 (19,579-19,758) | 19,307 (19,306-19,307) |
-| unknown URL, HTML 404 page | 21,849 (21,832-21,987) | 21,125 (21,122-21,157) |
-| a path that does not parse under `App::api` (JSON 400) | 27,657 (27,590-27,760) | 27,421 (27,322-27,857) |
-| a handler that panics (error page) | 91,926 (91,891-92,015) | 87,631 (87,619-87,658) |
-| a page whose handler reads who is asking (before: `App::context`) | 28,104 (27,938-28,237) | 26,315 (26,179-26,331) |
-| a page that does not, on an app that can tell | 28,190 (27,843-28,312) | 23,538 (23,516-23,865) |
-| a cross-site form post from a browser | 14,159 (14,159-14,165) | 21,339 (21,293-21,456) |
-
-Two changes made with it account for most of the gain on every request: the security headers
-reserve room only for what they add, so an error page's header map is no longer reallocated,
-and the route is called without an `async` layer around it, which moved the request once more.
-A lookup now runs only for a handler that takes a `Caller`. A cross-site post costs more
-because a browser now gets the app's error page (`Failure::CrossSite`) instead of a bare 403.
-
-When every route came to go through the same checks (`App::new` taking `Routes`, `Area::route`
-and `Api::route` taking `Methods`), the same requests were measured again the same way:
-
-| Request | Before | After |
-|---|---|---|
-| a small page, full document, with a cookie | 23,530 (23,454-23,882) | 22,954 (22,821-23,186) |
-| the same page without a cookie | 22,738 (22,609-22,763) | 21,949 (21,946-21,995) |
-| JSON under `App::api` | 19,306 (19,306-19,306) | 19,205 (19,202-19,205) |
-| JSON from a routes module (`JsonResult`) | 20,027 (19,964-20,057) | 19,298 (19,287-19,350) |
-| unknown URL, HTML 404 page | 21,099 (21,083-21,294) | 21,014 (21,000-21,016) |
-| a path that does not parse under `App::api` (JSON 400) | 27,776 (27,742-27,784) | 28,268 (27,965-28,320) |
-| a handler that panics (error page) | 87,566 (87,487-87,594) | 86,619 (86,615-86,753) |
-| a page whose handler reads who is asking | 26,177 (26,163-26,200) | 26,288 (25,890-26,323) |
-| a page that does not, on an app that can tell | 23,525 (23,466-23,885) | 22,902 (22,817-22,970) |
-| a cross-site form post from a browser | 21,430 (21,313-21,450) | 20,883 (20,803-20,890) |
-
-The checks happen when the app compiles, so nothing was added to the request path for them. The
-JSON 400 costs about 500 more because the API's `get` is now Corten's (before, it was axum's),
-which marks a JSON route's failed response with an extension, as a routes module's handler always
-did, so the app answers it as JSON wherever the route is mounted. Profiled in an app with only
-that route (26,781 before and 27,509 after, medians of three runs), almost all of the difference
-is that insert: the extension map's allocation, growth and free, about 550 a request. Only a
-failed response from a JSON route pays it. The other differences, a few hundred either way,
-were not profiled; the cross-site post among them never reaches a route.
-
-When Corten's own router on matchit replaced axum's `Router` and `MethodRouter`
-([design Choice 25](../design.md#choice-axum-router), step 2), the same kinds of request were
-measured against axum's router (callgrind, release build, jemalloc, in-process `oneshot`, the
-difference between 1,200 and 200 requests over 1,000, median of five runs; card-market over one
-keep-alive connection, 1,300 less 300 requests, median of three):
-
-| Request | axum's router | Corten's |
-|---|---|---|
-| card-market's item page | 82,792 (82,790-83,098) | 79,731 (79,618-79,752) |
-| card-market's item JSON | 63,008 (62,662-63,203) | 59,754 (59,618-59,862) |
-| JSON under `App::api` | 15,726 (15,725-15,726) | 13,112 |
-| the same answer from a page route | 21,222 (21,215-21,229) | 18,277 |
-| the same with one middleware that only passes it on | 21,466 (21,465-21,472) | 18,562 |
-| unknown URL under `App::api` (JSON 404) | 14,094 (14,093-14,094) | 12,171 |
-| unknown URL, HTML 404 page | 19,980 (19,979-19,980) | 18,091 |
-| an `unstaged` route | 8,479 (8,478-8,479) | 6,932 |
-
-In process the runs of Corten's router did not differ. On the API request most of the difference
-is fewer copies of the request and fewer allocations (`memcpy`, `malloc` and `free`, about 1,100
-fewer), and the rest is axum's route lookup by id and its futures around the stages. With glibc's
-allocator every request in process costs 1,791 to 4,135 less. An unstaged route's checks have
-since moved from its handler to the router, which runs them around it, costing 71 to 86 more ([below](#a-route-outside-the-stages)).
-
-A text or bytes answer (`String`, `&'static str`, `Bytes`, a `Media`, a static file) used to
-make its header map with its `Content-Type`, with room for six headers, and the security headers
-grew it on every request. It now starts with room for twelve, as JSON's map already did (a
-page's starts with more): what the default policy leaves such an answer with, HSTS and a
-compressed body included (a header beyond those grows the map once, as before). The answer's media type is also read once
-where it was read twice. Counted with `crates/corten/tests/router_cost.rs` (callgrind, release
-build, in-process `oneshot`, the difference between 1,200 and 200 requests over 1,000, the
-median of three runs each, which differed by at most 2; before at `9201e6dd0` with the test as it is at the
-after commit, `89e1d0f16`):
-
-| Request | Before, glibc | After, glibc | Before, jemalloc | After, jemalloc |
-|---|---|---|---|---|
-| text from a route with a parameter | 13,045 | 12,600 | 11,475 | 10,675 |
-| text answering a `POST` | 13,734 | 13,122 | 11,851 | 11,057 |
-| unknown URL, HTML 404 page | 17,687 | 17,680 | 15,328 | 15,321 |
-| text from an [`unstaged`](#a-route-outside-the-stages) route (`ROUTER_TARGET=unstaged`) | 5,225 | 5,571 | 4,418 | 4,525 |
-
-The last row was the cost: an unstaged text answer got the same room and held three headers
-(its `Content-Type`, `nosniff` and `sandbox`), as an unstaged JSON answer already did, and the
-larger block was one glibc's thread cache does not hold. Direct unstaged text and byte answers
-now use a smaller header map when the request fit in the small map. If the request map needed
-more room, the answer keeps the usual capacity for the connection to reuse. The headers sent
-on the wire and the reservation for staged answers do not change.
-
-The last stage used to give every answer each security header and its `Cache-Control` by a
-lookup and an insert. Each scope (the app, an area, an API) now keeps the lines those give an
+Each scope (the app, an area, an API) keeps the security headers and the `Cache-Control` it gives an
 answer that brings none of them, made once when the router is built. The scope stores them in
 order, including repeated fields. An answer with no header, its `Content-Type` alone, or its
 `Content-Type` and then one `Vary` line (a screen's data, a data client's Problem Details from
@@ -1988,8 +2149,8 @@ An app without the default
 `Cache-Control` (`Policy::without_default_cache_control`) has no lines compiled for its scopes, so
 all its staged answers keep the ordinary path. A page's own document takes
 the same deferral when served directly: the page
-`Req::page` makes, with nothing added to it (a cookie or a notice adds a header), to a plain `GET` for the document that names no
-`If-None-Match`, outside `corten dev`. Its security lines are what the
+`Req::page` makes, with nothing added to it but cookies (a notice adds a header of its own), to a plain `GET` for the document that names no
+`If-None-Match`, outside `corten dev`. A page that sets a cookie is still `private`. Its security lines are what the
 stages give it, sent in the same place, before `Cache-Control`. A `HEAD`, a conditional
 `GET` and its `304`, the runtime's navigations and actions, a request for data, a public page,
 a redirect and the error page keep the ordinary path for the document. Any other answer of a
@@ -1998,42 +2159,8 @@ for example, or its HTML where the policy gives a document no line of its own) t
 scope's lines as one block the same way, to a `GET` that names no `If-None-Match`,
 under the same gate; an answer whose request took a nonce keeps the
 ordinary path, so its nonce is new each time.
-The original one-pass change was counted with
-`crates/corten/tests/router_cost.rs` the same way (the median of three runs each, which
-differed by at most 9; before at `c9666dc96` with the test as it is at the after commit,
-`fad2caf29`):
-
-| Request | Before, glibc | After, glibc | Before, jemalloc | After, jemalloc |
-|---|---|---|---|---|
-| text from a route with a parameter | 12,207 | 11,716 | 10,694 | 10,244 |
-| text from a route under an API (`ROUTER_TARGET=api`) | 9,518 | 9,155 | 8,207 | 7,895 |
-| text answering a `POST` (`ROUTER_TARGET=write`) | 12,682 | 12,235 | 11,075 | 10,625 |
-| unknown URL, HTML 404 page (`ROUTER_TARGET=missing`) | 17,078 | 17,105 | 15,322 | 15,343 |
-| text from an [`unstaged`](#a-route-outside-the-stages) route (`ROUTER_TARGET=unstaged`) | 5,330 | 5,332 | 4,523 | 4,523 |
-
-The 404 page is the cost: an answer that is not given its lines this way pays the test that
-tells it apart, 21 to 27 instructions here. The first three rows are also what shows that the
-pass is taken. What is sent is the same either way, so no test of answers fails when it is not:
-a change to the last stage counts these rows again.
-
-An answer given its scope's lines this way brought its `Content-Type` and a `Vary` at most, and
-neither `Vary` nor any of the scope's lines is part of an `ETag` or leaves an answer without
-one, so its
-[`ETag`](#the-pages-the-app-keeps) is made without looking through its lines: the hash takes
-its body and its type, as it did. Any other answer's lines are searched as before, and the tag
-is the same bytes either way. Counted over a socket with
-[`bench/request-cost`](../../bench/request-cost/README.md) (instructions a request, the median
-of three counts, `e87ad02da` before and `10bfc8a21` after):
-
-| Request | Before | After |
-|---|---|---|
-| a short text from a page route, a browser's request headers (`text-browser`): tagged, lines given in one pass | 25,840 | 25,275 |
-| the same without them (`text`): not tagged | 17,193 | 17,194 |
-| a short text from a route under an API (`get`): not tagged | 18,352 | 18,353 |
-| a 12 KB page compressed for a browser (`page-browser`): tagged, lines searched | 211,828 | 211,836 |
-
-The cost is one or two instructions on an answer that is not tagged, for the last stage to carry
-whether the pass was taken to where the tag is made, and eight on a tagged page.
+What a request costs through the stages, and what each change to them saved, is counted in
+[Performance](../performance.md#the-request-path).
 
 For the server's native HTTP/1.1 connection, a staged API's `GET` or `HEAD` can use a plan made
 at startup. The handler takes only `Params` (or no arguments) and returns `String`, `&'static
@@ -2067,7 +2194,9 @@ before it (a route that says `unstaged` goes through none;
    A coding with no weight still has weight 1. Corten does not recode a response with a
    `Content-Digest` or `Repr-Digest` header, or one that names either field in `Trailer`:
    the digest would not describe the new bytes.
-2. A write another site sent is refused (`Failure::CrossSite`). A browser's gets the error page,
+2. A write another site sent is refused (`Failure::CrossSite`), unless its route
+   [leaves that to the server behind it](#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)
+   or takes [a form post from any site](#a-form-post-from-a-site-not-known-in-advance). A browser's gets the error page,
    with the request's `Signal` made for it as in stage 3; its layout reads are not started.
 3. The request gets its `Signal`, its nonce and the app.
 4. The deadline and the panic catch start (`Failure::TimedOut`, `Failure::Panicked`).
@@ -2121,15 +2250,23 @@ A step of the app's own is a `Middleware`, given once to `App::middleware`; seve
 run in order:
 
 ```rust
-use std::time::Duration;
-use corten::{http::{HeaderValue, IntoResponse, Request, Response}, prelude::*};
+use std::{sync::Arc, time::Duration};
+use corten::{http::{HeaderValue, IntoResponse, Request, Response}, prelude::*, security::Nonce, Signal};
 
+/// Gives each request an id, for its answer's `X-Request-Id` and for the page.
 struct RequestId;
+
+#[derive(Clone)]
+struct Id(Arc<str>);
 
 impl Middleware for RequestId {
     async fn call(&self, req: Request, next: impl Next) -> Response {
+        let id = Nonce::generate().0; // 128 random bits as text
+        if let Some(signal) = req.extensions().get::<Signal>() {
+            signal.provide(Id(id.clone())); // for `req.provided::<Id>()`
+        }
         let mut res = next.run(req).await;
-        res.headers_mut().insert("x-request-id", HeaderValue::from_static("r-1"));
+        res.headers_mut().insert("x-request-id", HeaderValue::from_str(&id).expect("ASCII"));
         res
     }
 }
@@ -2145,15 +2282,51 @@ impl Middleware for RateLimit {
     }
 }
 
-let app = App::new(Routes::new()).middleware((RequestId, RateLimit));
-# let _ = app.router();
+async fn error_page(failure: Failure, req: Req) -> HtmlResult {
+    let (title, text) = failure.default_text();
+    let id = req.provided::<Id>();
+    req.page(html! {
+        <Layout req={&req} title={title}>
+            <p>{text}</p>
+            if let Some(Id(id)) = &id { <p>"Request "{id}</p> }
+        </Layout>
+    })
+}
+
+fn app() -> App<impl Middleware> {
+    App::new(Routes::new()).middleware((RequestId, RateLimit)).error_page(error_page, ())
+}
+# #[component]
+# fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
+#     html! { <html lang={req.lang()}><head><title>{title}</title><Corten /></head><body><main>{children}</main></body></html> }
+# }
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+#     let app = app().test();
+#     let mut seen = Vec::new();
+#     for status in [404, 429] {
+#         let ask = app.get(&corten::Local::parse("/nope").unwrap());
+#         let flood = corten::http::HeaderName::from_static("x-flood");
+#         let answer = if status == 429 { ask.header(flood, "1").await } else { ask.await };
+#         let id = answer.headers()["x-request-id"].to_str().unwrap().to_string();
+#         assert_eq!(answer.status(), status);
+#         assert!(answer.text().contains(&format!("<p>Request {id}</p>")), "{}", answer.text());
+#         assert!(!seen.contains(&id));
+#         seen.push(id);
+#     }
+# }
 ```
+
+An `App` with middleware is another type than `App`, so a function that returns one says
+`App<impl Middleware>`, as `app` does. A page that reads a provided value is that visitor's, so it is
+sent `private, no-cache` ([views](views.md#the-document)).
 
 Whatever a middleware answers (the 429 above) leaves through stages 7 and 8 like a handler's
 answer, so it gets the error page (with the headers it set, `Retry-After` included), the security
 headers and `Cache-Control`. One that turns a request away answers with a `Refused`
-(`too_many`, `forbidden`, `unauthorized`, `unavailable`), which is answered in the request's
-mode as a `Caller`'s refusal is: the error page for a browser, JSON for an API or a data client.
+(`too_many`, `forbidden`, `not_found`, `unauthorized`, `unavailable`), which is answered in the
+request's mode as a `Caller`'s refusal is: the error page for a browser, JSON for an API or a data
+client.
 A middleware can
 read a `Caller` the same way a handler does (`Caller::<Viewer>::from_request_parts`), and the
 handler then reuses that lookup. `ClientIp::of(&mut req)` returns `Ok(Some(ip))` for a known
@@ -2162,8 +2335,7 @@ returns `Err(error)` instead; a rate limiter should return `error.into_response(
 gets a 500 rather than passing uncounted. Use it in `App::middleware`, not an outer `App::layer`
 that runs before the request has those settings. The tuple is resolved when the crate compiles, so nothing is
 boxed: a middleware that only passes the request on costs about 230 instructions (its `async fn`
-moves the request into its future), where axum's `from_fn` boxes the rest of the stack again
-for every request (about 700).
+moves the request into its future).
 
 When forwarding the same request, edit its headers with `req.headers_mut()` or its body with
 `req.body_mut()`, then pass it to `next.run(req)`. If an extractor needs the parts, split
@@ -2205,8 +2377,11 @@ let app = App::new(Routes::new())
 Like an area's deadline and policy, its middleware covers every request at its prefix or under
 it: its routes, its nested areas' and APIs' (the outer area's middleware runs first), an app
 route declared at a path under it, and an unknown URL there. Given again, a middleware runs after what was given before. Each one a request meets costs
-one boxed future on top of what it does (about 900 instructions for one that only passes the
-request on). In an app where no area or API has any, a request goes through the app's middleware
+one boxed future on top of what it does. In an app with no middleware of its own, the first one
+a route's request meets, the outermost area's or API's first, needs no box, save on a route that
+says `without(same_origin)` and for a request that looks its area up by its path (below). Several
+given together, `.middleware((A, B))`, count as one. In an app where no area or API has any, a request
+goes through the app's middleware
 alone, with no boxed step. card-market limits writes this way. A request finds its area's or API's
 middleware, with its deadline, body limit and policy, on the route it matched, resolved once when
 the app starts. Only an unknown URL and a route that can match a path under another prefix (an
@@ -2352,9 +2527,10 @@ that sets a cookie is `private, no-cache` (`private, no-store` when it says `no-
 caching it says, and it and a `NoStore` one (a `NoStore<Relay>`'s upstream headers included) lose
 any `*-cache-control` header and the other caching headers a CDN reads first that
 [Caching](#caching) lists (`Surrogate-Control`, `Edge-Control`, ...), so no shared cache hands one
-visitor's cookie or one-time answer to another. One that sets a cookie carries that with it, as a
-staged answer does: another app of Corten's whose staged middleware relays it inline and takes
-the cookie off still sends it as that visitor's ([Caching](#caching)).
+visitor's cookie or one-time answer to another; a `304`, a `206` or the answer to a `HEAD` that does
+not say `private` or `no-store` itself goes out without the cookie
+([why](#the-pages-the-app-keeps)). One that sets a cookie carries that with it, as a staged answer
+does: another app of Corten's whose staged middleware relays it inline and takes the cookie off still sends it as that visitor's ([Caching](#caching)).
 In an app whose policy says `Policy::hsts`, every answer from an unstaged route's path carries
 `Strict-Transport-Security` as a staged answer does: its handler's, the host check's `421` and
 `400`, the router's `404`, `405` and `501`, and a panic's `500` (the API's JSON under its prefix
@@ -2376,48 +2552,15 @@ so does `serve`'s handling of connections: the head's size and time, connection 
 shutdown, which lets an unstaged route's request run for the longer of the shutdown grace and the
 app's longest deadline, since it records none of its own.
 
-What it saves, measured with callgrind on a release build answering the same JSON in process
-(three runs each with jemalloc and glibc, every run the same): 7,030 instructions a request
-unstaged (7,076 in an API's module) with jemalloc, where a plain axum router takes 7,059 and a
-service of no framework that only answers the JSON 3,190, and 7,834 unstaged with glibc's
-allocator (7,882 in an API's module; axum: 8,073; no framework: 3,568). Through the stages
-beside it the same answer takes 17,723 (18,985 with glibc). What the route keeps (the host check, the headers above, the panic
-catch and an API's JSON) the router runs around its handler in place of the stages, so its 404
-and 405 meet it as its handler's answer does; when that was measured it cost 71 instructions
-more than the same checks written into the handler (86 in an API's module; 67 and 82 with
-glibc), and wall times did not tell them apart.
-The host check, with what
-carries it to the handler, adds 494 to what the route cost without it, about 400 of that the
-check's read of `Host` and its match against the app's names. Refusing what HTTP does not allow
-([Host names](#host-names)) added to a request whose first header line is not `Host`: 17 to 19
-with `Host` second, and 49 to 54 with it last of a browser's eight lines, about where
-Playwright's WebKit on Linux writes it (its Chromium and Firefox write it first, and so does
-nginx as the deploy guide sets it up). A request with `Host` first is no longer searched for it
-and costs 90 to 126 fewer than before in an app that names its hosts. An app that answers to any
-host now reads `Host` too, every byte of it, to refuse one that is no host: 111 to 113 more with
-it first, of which 34 to 36 find the line and the rest read `localhost:8080`, and 311 to 312 with
-it last of eight
-(counted over a socket at `5c7b006dc`, each build in turn, each figure the
-difference of the two builds' medians of three runs, with main built a
-second time counting within 2 of main but for one request, 6 away, so the 49 is not told from
-55; [design Choice 28](../design.md#choice-fixed-stages)). Since its name is read sixteen bytes at a
-look, an unstaged request to it costs 84.5 more than before the refusals with `Host` first
-(0.75%), 226.9 with it second and 285.6 with it last of eight, most of that for a later line the
-two searches for it, and a `GET` through the stages 84.1 (0.51%) with it first and 283.4 with
-it last of eight; an app that names its hosts pays 2 to 9 fewer than with the first reader
-(`b52f57475` against `fca4ccd58` and main, measured the same way).
-[`bench/request-cost`](../../bench/request-cost/README.md) counted an earlier tree of the change,
-`ea3983d0b` against `3d84f7de4`, as 17 to 28 fewer a request in an app that answers to any
-host and 1 to 9 fewer in one that names its hosts; its hosted job's table counts the change's
-last head against its merge base, with names of 6, 40 and 4,096 bytes as well, and a name under
-`localhost` in one that names its hosts. Corten's own router ([design Choice 25](../design.md#choice-axum-router), step 2) took
-1,547 of these from an unstaged request (1,476 since its checks moved to the router) and about 2,900 from one
-through the stages, against axum's router in the same app.
+The same JSON takes 7,030 instructions a request from an unstaged route and 17,723 through the
+stages beside it (in process, with jemalloc). [Performance](../performance.md#an-unstaged-route)
+says how that was counted and what the host check adds.
 
 ### A route without some stages
 
-Between every stage and none, a read can name the stages it goes without, where it is declared,
-with `without(..)` in its `#[route(..)]`. Four stages have a word, each because a route that names
+Between every stage and none, a route can name the stages it goes without, where it is declared,
+with `without(..)` in its `#[route(..)]`. The words are the route's, so they hold for each of its
+handlers, reads and writes. Four stages have a word, each because a route that names
 it alone measured fewer cycles a request than the same route keeping it
 ([Router layers](../router-layers.md#the-order-it-is-built-in), step 5):
 
@@ -2429,9 +2572,14 @@ it alone measured fewer cycles a request than the same route keeping it
    In an API the offer is not read; outside one it is still read to decide whether to tag a
    page's answer, as for a route that keeps the stage (below).
 4. `allowed_origins`: in an API's module only. The API's allowed origins are not read for this
-   route: it sends no `Access-Control-Allow-Origin` and answers no preflight (the `OPTIONS` gets
-   the route's 405), so only a page of the app's own origin, or a client that is not a browser,
-   reads it. Such a route can take the API's planned read
+   route: Corten sends no `Access-Control-Allow-Origin` for it and answers no preflight, so only a
+   page of the app's own origin, or a client that is not a browser, reads it. A preflight's
+   `OPTIONS` gets the route's 405, or on a route with an `any` or `options` handler runs that
+   handler, whose answer Corten adds no `Access-Control-Allow-Origin` to either. A write from one
+   of those origins is refused `403`, as any other site's is. The WebSocket such a route answers
+   opens for the app's own pages, for a client that is not a browser and for the sites
+   `Policy::allow_origin` names, not for the API's. Such a
+   route can take the API's planned read or planned write
    ([design Choice 28](../design.md#choice-fixed-stages)), which an API that names an origin
    otherwise gives none of its routes.
 
@@ -2443,7 +2591,7 @@ mod api {
     #[route("/api")]
     pub struct ApiRoot;
 
-    #[route("/api/figure", get = figure, without(allowed_origins, compression))]
+    #[route("/api/figure", get = figure, post = set_figure, without(allowed_origins, compression))]
     pub struct Figure;
 }
 
@@ -2457,6 +2605,11 @@ async fn figure() -> JsonResult<u32> {
     Ok(Json(42))
 }
 
+/// Reads a body, so its route keeps the deadline that ends the read.
+async fn set_figure(Json(figure): Json<u32>) -> JsonResult<u32> {
+    Ok(Json(figure))
+}
+
 async fn version() -> &'static str {
     "1.4.2"
 }
@@ -2468,18 +2621,24 @@ let app = App::new(url::router()).api(|api| api::api(api.allow_origin("https://p
 Every other stage is kept: the middleware, the security headers and the cache rule have no word,
 since going without them measured no saving, and nothing removes what an `unstaged` route keeps
 either (the host check, `nosniff` and `sandbox`, a panic's `500`, an API's JSON for a failure and,
-under `Policy::hsts`, `Strict-Transport-Security`). The rules, each checked when the crate
+under `Policy::hsts`, `Strict-Transport-Security`). Each of these routes keeps the same-origin
+check on a write too: its word, `same_origin`, is not for speed but for a post that has to come
+from another site, with rules of its own
+([below](#a-form-post-from-a-site-not-known-in-advance)). The rules, each checked when the crate
 compiles unless it says otherwise:
 
-1. Only a read names words: `get` (which `HEAD` takes too), with no other method, action or
-   `unstaged` on the route, and a handler that reads no body. `without()` with no word, a word
-   twice and a word that is not one of the four are errors too.
+1. `unstaged` beside `without(..)`, `without()` with no word, a word twice and a word that is not
+   one of these are errors.
 2. A handler of a route without `deadline` takes only readers of the request line and head:
    `Params`, `State`, `Method`, `Uri`, `Version`, `HeaderMap`, `Caller` and `ConnectionInfo`
-   (`corten::stage::WithoutDeadline`). One without `error_pages` takes none that a page or an
-   app's error page needs: not `Req`, `Caller`, the whole `Request`, `Upgrade`, `LiveSince` or
-   `feed::Since` (`corten::stage::WithoutErrorPages`). An extractor of the app's own takes either only if the
-   app implements that trait for it.
+   (`corten::stage::WithoutDeadline`). It reads no body (`Json<T>`, `Form<T>`, `Upload<T>`,
+   `String`, `Bytes`, `Body`): a body is read under the route's deadline and body limit, so a
+   route whose handler takes one keeps `deadline`, and may name the other words. One without
+   `error_pages` takes none that a page or an app's error page needs: not `Req`, `Caller`, the
+   whole `Request`, `Upgrade`, `LiveSince` or `feed::Since`
+   (`corten::stage::WithoutErrorPages`). An extractor of the app's own takes either only if the
+   app implements that trait for it, and on a route without `deadline` only if it reads the
+   request's head alone.
 3. A route without `deadline` or `error_pages` does not answer a page, a live stream, a feed, a
    `Relay` or a protocol switch (`Answer::KEEPS_STAGES`): text, JSON, a status or a file.
 4. Outside an API, `without(deadline)` comes with `error_pages`: the app's error page answers a
@@ -2502,13 +2661,277 @@ work: the same security and cache lines, and the host check's refusal and a pani
 for any route of the scope. Without `error_pages` the app's page is what goes, and only that: a
 failure goes out as it was made (an `Error`'s status in plain text, and a JSON route's problem
 JSON as with the page), a failure Corten makes with no body (a `501` for a method no route has, a
-bare status) says its status in plain text, and a cross-site write is refused in plain text where
+bare status) says its status in plain text, a body the handler cannot read, or one past its limit
+or its deadline, is refused in plain text, and a cross-site write is refused in plain text where
 the page would have drawn its refusal. A request for data gets what it gets with the page: every
 failure, the `501` among them, as problem JSON, and a cross-site write's refusal in plain text. A
 request is for data when the first media type of its `Accept` is `application/json` (its
 parameters aside, in any case) and the runtime's `corten` header does not name a mode: `corten:
 nav`, `action` or `page` comes first and makes it a request for a page. Without `compression` a page still gets the `ETag` a browser
 that offers a coding revalidates with, and its `304` names no coding in `Vary`.
+
+### A form post from a site not known in advance
+
+Some sign-in providers send the visitor back with a form: OpenID Connect's
+`response_mode=form_post` and SAML's POST binding have the browser post the answer from the
+provider's page to a route of the app's. That is a write another site sent, which every route
+refuses. Where the app knows the provider's origin, `Policy::allow_origin("https://id.example")`
+lets it through; it does so on every write of the app, with the visitor's cookies. Where it does
+not (each customer brings its own SAML server, or the provider's page sends no referrer, so its
+form says `Origin: null` as any sandboxed frame does), one route says `without(same_origin)`, and
+any site may post to it.
+
+So anyone can have any visitor's browser post anything there, and three checks are the app's own.
+Leave out one and the route is a hole:
+
+1. The provider wrote the answer: its signature, issuer, audience and expiry, by the protocol's
+   library.
+2. It answers a sign-in this app began, and does so once. The app makes a `state` and a `nonce`
+   for each sign-in and keeps the `nonce` under the `state`. The provider sends the `state` back
+   beside its answer and writes the `nonce` into what it signs.
+3. This visitor's browser began it. A cookie given out at the start says so.
+
+The post makes the first two. Its handler never learns whose browser sent it, and no
+`SameSite=Lax` cookie comes with another site's post anyway. So it compares the `nonce` kept under
+the `state`, puts the answer in that sign-in's place under a new key and redirects to a `get` with
+that key. The browser asks for that one with its cookies, and it makes the third check and signs in:
+
+```rust
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use corten::{
+    http::{HeaderMap, StatusCode, Uri},
+    prelude::*,
+    security::cookie::{self, SetCookie},
+    Error,
+};
+
+#[corten::routes(state = Shared)]
+mod url {
+    #[route("/account", get = account)]
+    pub struct Account;
+
+    /// A link starts it, not a form: a form's redirect to a site the policy does not name is blocked.
+    #[route("/sign-in", get = sign_in)]
+    pub struct SignIn;
+
+    #[route("/sign-in/return", post = returned, without(same_origin))]
+    pub struct Return;
+
+    #[route("/sign-in/finish", get = finish)]
+    pub struct Finish {
+        pub key: String,
+    }
+}
+
+/// Sign-ins under way: by `state` until the provider answers, then by the key `returned` makes. In
+/// the database where the app runs more than once.
+#[derive(Clone, Default)]
+struct Shared(Arc<Mutex<HashMap<String, Started>>>);
+
+struct Started {
+    /// The cookie of the browser that began it, which the provider never sees.
+    browser: String,
+    /// What the provider has to write into its answer.
+    nonce: String,
+    until: Instant,
+    /// Whom the answer names, once it has come.
+    user: Option<User>,
+}
+
+struct User {
+    id: u64,
+}
+
+impl Shared {
+    /// Anyone can begin a sign-in, so there is a limit to how many are kept.
+    const MOST: usize = 10_000;
+
+    fn keep(&self, key: &str, started: Started) -> corten::Result<()> {
+        let mut kept = self.0.lock().expect("no holder panics");
+        if kept.len() >= Self::MOST {
+            kept.retain(|_, started| started.until > Instant::now());
+        }
+        if kept.len() >= Self::MOST {
+            return Err(Error::status(StatusCode::SERVICE_UNAVAILABLE));
+        }
+        kept.insert(key.to_owned(), started);
+        Ok(())
+    }
+
+    /// The `nonce` of a sign-in this app began and nobody has answered, or a refusal.
+    fn nonce(&self, state: &str) -> corten::Result<String> {
+        let kept = self.0.lock().expect("no holder panics");
+        let waiting = kept.get(state).filter(|at| at.user.is_none() && at.until > Instant::now());
+        Ok(waiting.ok_or_else(|| Error::status(StatusCode::FORBIDDEN))?.nonce.clone())
+    }
+
+    /// Puts whom the answer names in the sign-in's place, under `key`. One lock for both, so one
+    /// answer gets there and it needs no room of its own (one transaction in a database).
+    fn answer(&self, state: &str, key: &str, user: User) -> corten::Result<()> {
+        let mut kept = self.0.lock().expect("no holder panics");
+        let started = Self::take(&mut kept, state, false)?;
+        kept.insert(key.to_owned(), Started { user: Some(user), ..started });
+        Ok(())
+    }
+
+    fn answered(&self, key: &str) -> corten::Result<Started> {
+        Self::take(&mut self.0.lock().expect("no holder panics"), key, true)
+    }
+
+    /// Takes it out, so each step is made once. A step that is not the next one takes nothing.
+    fn take(kept: &mut HashMap<String, Started>, key: &str, answered: bool) -> corten::Result<Started> {
+        let next = kept.get(key).is_some_and(|at| at.user.is_some() == answered && at.until > Instant::now());
+        next.then(|| kept.remove(key)).flatten().ok_or_else(|| Error::status(StatusCode::FORBIDDEN))
+    }
+}
+
+#[derive(Fields)]
+struct Answer {
+    state: String,
+    id_token: String,
+}
+
+async fn sign_in(req: Req, State(shared): State<Shared>) -> HtmlResult {
+    // Each is 128 bits from the operating system's random source, as text a cookie and a URL carry.
+    let (state, nonce, browser) = (random_token(), random_token(), random_token());
+    // Beside them, the client's id, its `redirect_uri` and `scope=openid`.
+    let provider = Uri::try_from(format!(
+        "https://id.example/authorize?response_type=id_token&response_mode=form_post&state={state}&nonce={nonce}"
+    ))
+    .map_err(Error::new)?;
+    let cookie = SetCookie::new("__Host-sign-in", &browser).max_age(600);
+    let until = Instant::now() + Duration::from_secs(600);
+    shared.keep(&state, Started { browser, nonce, until, user: None })?;
+    Ok(req.redirect(&provider)?.with_cookie(cookie))
+}
+
+/// Any site can send this. It signs no one in.
+async fn returned(req: Req, State(shared): State<Shared>, Form(answer): Form<Answer>) -> HtmlResult {
+    let Some(user) = verify(&answer.id_token, &shared.nonce(&answer.state)?) else {
+        return Err(Error::status(StatusCode::FORBIDDEN));
+    };
+    // A new key, which only the browser that sent this post is given. Whoever began the sign-in
+    // knows its `state`, and could ask for the answer under it before that browser does.
+    let key = random_token();
+    shared.answer(&answer.state, &key, user)?;
+    req.redirect(&url::Finish { key })
+}
+
+async fn finish(
+    req: Req,
+    Params(url::Finish { key }): Params<url::Finish>,
+    State(shared): State<Shared>,
+    headers: HeaderMap,
+) -> HtmlResult {
+    let started = shared.answered(&key)?;
+    // The browser that sent the post, by its key, is the one that began the sign-in, by its cookie;
+    // one with another cookie, or none, has used the answer up.
+    let began = cookie::get(&headers, "__Host-sign-in") == Some(started.browser.as_str());
+    let Some(user) = started.user.filter(|_| began) else {
+        return Err(Error::status(StatusCode::FORBIDDEN));
+    };
+    let session = start_session(user.id);
+    Ok(req
+        .redirect(&url::Account)?
+        .with_cookie(SetCookie::new("__Host-session", &session))
+        .with_cookie(SetCookie::remove("__Host-sign-in")))
+}
+
+/// The provider's library: the signature by the provider's keys, the issuer, the audience, the
+/// expiry, and that the token's `nonce` is the one given here. A stand-in that refuses every
+/// answer, so a copy refuses until the real check replaces it.
+fn verify(_id_token: &str, _nonce: &str) -> Option<User> {
+    None
+}
+# fn random_token() -> String { "a-token".to_owned() }
+# fn start_session(_user: u64) -> String { "a-session".to_owned() }
+# async fn account(_: Req) -> &'static str { "yours" }
+
+let app = App::new(url::router(Shared::default()));
+# let _ = app.router();
+# // An answer needs no room of its own: one sign-in more is kept here than `keep` lets in.
+# let begun = || Started {
+#     browser: String::new(), nonce: String::new(), until: Instant::now() + Duration::from_secs(600), user: None,
+# };
+# let full = Shared::default();
+# full.0.lock().unwrap().extend((0..=Shared::MOST).map(|n| (n.to_string(), begun())));
+# assert!(full.keep("more", begun()).is_err());
+# full.answer("0", "key", User { id: 7 }).unwrap();
+# assert!(full.answer("0", "again", User { id: 7 }).is_err() && full.nonce("key").is_err());
+# assert!(full.answered("key").is_ok_and(|at| at.user.unwrap().id == 7) && full.answered("key").is_err());
+```
+
+What is tried against such a route, and what refuses it:
+
+1. **A stolen token**, posted by its thief under the `state` of a sign-in of their own: the token
+   has another `nonce`. Posted under its own `state`, if the thief has that too, it is refused
+   when the sign-in has been answered. Otherwise the answer waits for a cookie the thief does not
+   have, and the visitor signs in again.
+2. **The same post again**: the first one's answer took the place of what was under its `state`.
+3. **A sign-in the visitor did not begin.** Someone has the visitor's browser post an answer
+   that names themselves, to have the visitor work in their account: the browser's cookie is not
+   the one kept with that answer.
+4. **A link to the provider that carries the thief's `state` and `nonce`**: the visitor's own
+   provider signs an answer that names the visitor, for a sign-in the thief began. Only the
+   visitor's browser is given the key, and only the thief's has the cookie, so neither finishes.
+5. **A second tab** is no attack: beginning again replaces the cookie, so the sign-in begun last
+   finishes, and the one in the earlier tab is refused and has to begin again. Any site can do that
+   to a visitor by sending their browser to `/sign-in`, a nuisance that signs no one in.
+
+Beginning sign-ins until the limit is reached keeps others from signing in for ten minutes, so
+`/sign-in` belongs under the app's rate limit.
+
+The `__Host-` in the cookies' names has the browser refuse one that another host set for the whole
+domain, which a page on a sibling subdomain could otherwise put in place of the visitor's. Keep
+`__Host-sign-in` `SameSite=Lax`, as `SetCookie` makes it: a `strict()` cookie is not sent on the
+redirect that follows another site's post, so `finish` would refuse everyone. For the same reason a
+session cookie that is `strict()` is not sent on the way to `/account`: the visitor is signed in, but
+that first page is drawn as for someone who is not, until they follow a link on it.
+
+What the word needs and does, each checked when the crate compiles unless it says otherwise:
+
+1. The route's only handler is `post = ..`, in a module without `caller = ..` and with no
+   `tool`. A read never meets the check, and no form sends another method. It is not in an API's
+   module: an API says which sites may write to it with `Api::allow_origin`, or
+   `Api::allow_any_origin` for every one. Where an API's prefix is `/`, every path is the API's and
+   there is nowhere to declare such a route: give the API a prefix such as `/api`.
+2. The handler takes nothing that can tell who is asking: not `Caller` or `Option<Caller>`,
+   `HeaderMap`, the whole `Request`, `RelayRequest`, `ConnectionInfo`, `ClientIp`, `ClientZone`, `Upgrade`,
+   `LiveSince` or `feed::Since`. It takes the route's `Params`, `State`, `Signal`, `Req` and a body.
+   An extractor of the app's own is refused unless the app implements
+   `corten::stage::WithoutSameOrigin` for it, which says it never reads who is asking, from the
+   request, the connection or what a middleware provided.
+3. At run time, a post to the route loses its `Cookie` and `Authorization` headers before any
+   middleware runs, whichever site sent it, the app's own too. So a middleware, what it provides
+   (`req.provided`), the notice, a signed cookie, a layout's reads and the error page all find a
+   visitor who is not signed in. A middleware that turns away whoever is not signed in turns
+   every post to this route away.
+4. The host check, the deadline, the body limit, the middleware and the security headers are as on
+   any route. The word goes beside the others, and when the app starts its route is held where
+   theirs are (rule 6 of [the section above](#a-route-without-some-stages)). So a path that begins
+   with a parameter, `/{tenant}/saml/acs`, does not start in any app, since it could answer under
+   Corten's own `/corten/`: write `/sso/{tenant}/acs`.
+
+What Corten cannot take away, so the app must not act on it for such a route: a header a proxy in
+front adds to say who is asking (an identity-aware proxy's), the client's address or certificate
+where a middleware reads them, what an `App::layer` found, since it runs before the cookies are
+taken off, and being reachable only from an office network the visitor's browser is on. A session
+middleware that gives every request without a session a new one would replace the visitor's own on
+this route: have it skip this path. And the answer can still set a cookie, so a `returned` that
+signed the visitor in itself would compile, and would be the hole of check 3.
+
+The `nonce` is compared in `returned`, by `verify`, with the one `sign_in` kept, as OpenID Connect
+has the app do for a token that comes through the browser (Core 1.0, 3.2.2.11). In SAML the request's
+id does its work, which the answer names in `InResponseTo`, and `RelayState` that of the `state`. An
+answer no visitor asked for (SAML's sign-in started at the provider) has nothing kept to compare:
+have `returned` redirect to `sign_in`, which begins one that has. Where the app has more than one
+provider, keep beside the `nonce` which one was asked, and check the answer by that one's keys and
+issuer alone: any of them can sign an answer that names another one's user.
 
 ## Static files
 
@@ -2654,6 +3077,9 @@ async fn home(req: Req) -> Public<HtmlResult> {
 }
 ```
 
+The app itself may give that page until it is 11 minutes old, its 60 seconds and the 600 more, while
+the handler makes it again ([Past its lifetime](#past-its-lifetime)).
+
 Its handler may only take inputs that cannot tell who is asking (`Params`, `Form`,
 `State`, `Req`, `Signal`, `Json`, ..., marked `Anonymous`), so a `Caller`, a `HeaderMap` or a
 cookie in a public handler does not compile. Only a successful answer or a redirect is shared;
@@ -2687,7 +3113,8 @@ Public::new(Duration::from_secs(60), page)
 ```
 
 Both stale directives stay on an answer sent privately, for any private cache that implements
-them (Chromium and Firefox implement `stale-while-revalidate`, not `stale-if-error`).
+them (Chromium and Firefox implement `stale-while-revalidate`, not `stale-if-error`). The app
+follows both for [the answers it keeps](#past-its-lifetime), so they work with no CDN in front.
 
 `App` still checks what it can see before it lets a shared cache keep the answer (on every route
 but an unstaged one):
@@ -2698,6 +3125,9 @@ but an unstaged one):
 | a request with a `Cookie` or `Authorization`, or one whose handler or middleware read a caller, or whose page read a value provided for the request ([`req.provided`](views.md#the-document)) | `private, no-cache` |
 | a client navigation, a form answer or a data client's JSON from a page route | `private`, same lifetime: only the document is shared |
 | a response that sets a cookie, HTML with the request's nonce, a page that draws a form's new submit key (`SubmitKey::field`), or a `Public` answer (or an answer type of the app's own) whose handler drew one, however it rendered it | `private, no-cache`, logged under `corten dev` |
+
+By the second row, a page asked for with a cookie of the app's is `private`, so give a cookie that few
+pages read the path those pages are at ([a cart's count](views.md#the-document)).
 
 An answer Corten knows is personal goes out without the caching headers a CDN or proxy reads
 before `Cache-Control` that a middleware wrote, whatever its own `Cache-Control` says (none, a
@@ -2714,13 +3144,15 @@ changed in place, its cookie taken off included) sends it the same way, though t
 request read no caller. For consistency, Corten also keeps the in-process mark on an already
 unshareable failure when its request was marked personal, and on an early HTML refusal when
 rendering the error page marked it personal (for example, by reading a `Caller`, the visitor's
-date zone, or `ConnectionInfo`). This changes neither HTTP cache headers nor sharing. An
-answer that middleware makes in place of a relayed answer, or one that nothing
-made personal, keeps what it writes. An answer relayed over HTTP carries only its
-headers. A `no-store` on it goes out
+date zone, or `ConnectionInfo`). This changes neither HTTP cache headers nor sharing. When the
+relayed answer is a failure and the relaying app's error page takes its place (or the PWA's offline
+page does), that page is sent the same way too, whatever it says of caching itself. An answer that
+middleware makes in place of a relayed answer, or one that nothing made personal, keeps what it
+writes. An answer relayed over HTTP carries only its headers. A `no-store` on it goes out
 `private, no-store`: some CDNs ignore a bare `no-store`, and none keeps a `private` answer. A
 `NoStore` answer, a `Public` one the third row sends as the browser's alone, a refused write's
-error page, the error page for a failure Corten made rather than a handler, and a refusal or the router's own
+error page, the error page for a failure Corten made rather than a handler, the one in place of any failure that names
+`private` or `no-store` ([Error pages](#error-pages)), and a refusal or the router's own
 failure in any other form it goes out in (all below) lose those headers too,
 whatever a middleware made of their `Cache-Control` (a `NoStore` one still goes out
 `private, no-store`, below, and so does a `Public` one sent as the browser's alone whose header
@@ -2804,14 +3236,22 @@ wraps a page in `Public` takes `corten::Result<HtmlResponse<ForAll>>`. A `Set-Co
 written by hand is still caught when the answer is sent (the row above).
 
 A `Cache-Control` written by hand (by a middleware, or on an `HtmlResponse`) is kept as written,
-except that the last row applies to it, and a caller read makes it private. An extractor of the app's own is not `Anonymous` until the app says
+except that the last row applies to it, and a caller read makes it private. One that says `private`
+or `no-store` on a failure also holds for [the error page in its place](#error-pages). An extractor of the app's own is not `Anonymous` until the app says
 so, so a public answer cannot read a credential through one by accident. An `App::api` route has one form only, so its public responses
 stay public for clients without credentials. A cache in front of the app must key on `Vary`
 (`corten`, `accept`, `accept-encoding`, `cookie` on an answer to a request without one, and
-`accept-language` with `App::messages`, unless the handler took the page's locale from its URL, and on any other answer whose handler, error page or middleware read messages in the language the header asks for (`req.t()`) before the answer left the app: a page, built before or after the read, a screen's JSON, an `App::api` answer, a redirect, the error page of a refused cross-site write). Messages read while a streamed body is written come after its headers: negotiate before answering, or keep that answer out of shared caches. A middleware may change the request's `Accept-Language` only before any extractor that reads the request runs: a `Req` keeps the header as it was when extracted, with `App::messages` the locale first chosen holds for the whole request, and a kept page is keyed on the header the handler sees, so once any `Req` has been extracted, leave the header alone. An answer that depends on another header the middleware read needs that header in `Vary` from the middleware, or a private policy. The [deploy guide](deploy.md#caching) names the setting for nginx, Cloudflare and CloudFront.
+`accept-language` with `App::messages`, unless the handler took the page's locale from its URL, and on any other answer whose handler, error page or middleware read messages in the language the header asks for (`req.t()`) before the answer left the app: a page, built before or after the read, a screen's JSON, an `App::api` answer, a redirect, the error page of a refused cross-site write). Messages read while a streamed body is written come after its headers: negotiate before answering, or keep that answer out of shared caches. A middleware may change the request's `Accept-Language` only before any extractor that reads the request runs: a `Req` keeps the header as it was when extracted, with `App::messages` the locale first chosen holds for the whole request, and a kept page is keyed on the header the handler sees, so once any `Req` has been extracted, leave the header alone. An answer that depends on another header the middleware read needs that header in `Vary` from the middleware, or a private policy. A `Public` text or JSON answer whose handler reads `req.mode` does not name the headers that choose it, as a page does: have a middleware add `Vary: corten, accept`. The [deploy guide](deploy.md#caching) names the setting for nginx, Cloudflare and CloudFront.
 A `Public` page in an app with several locales is one copy per `Accept-Language` string in a cache that keys on it, and one language for everyone in one that ignores `Vary`: put its locale in its URL ([Views](views.md#a-locale-in-the-url)), so the cache keys on the URL alone.
-`NoStore<..>` keeps an answer out of every cache, the browser's back/forward cache included:
-`async fn statement(req: Req) -> NoStore<HtmlResult>`. It goes out `private, no-store` (`private`
+`NoStore<..>` keeps an answer out of every cache:
+`async fn statement(req: Req) -> NoStore<HtmlResult>`. Back asks the server again for a page that
+holds one the runtime drew (a followed link's page, a patch, a part): the runtime takes such a page
+off the document as the visitor leaves it, so what they typed there is gone; they come back to the
+place they had scrolled to. For a page the browser loaded in full itself, the browser's
+back/forward cache decides: Firefox asks again, and Chromium may show the page as it was left until a cookie of the site
+changes, `HttpOnly` or not. So have a sign-out change one: after a sign-out that changes no cookie in
+this browser (a session ended on the server alone), such a page may be shown again. It goes out
+`private, no-store` (`private`
 for a CDN that ignores a bare `no-store`) with none of the CDN caching headers above, whatever a
 staged middleware made of its `Cache-Control`. Corten skips parsing an unchanged `private, no-store`
 line and checks other policies for a `no-transform` directive to preserve. `NoStore` may be all that
@@ -2827,7 +3267,8 @@ and so is a request its extractors refuse before the handler runs (a path that d
 `Caller` that is not signed in). A route whose page is ordinary and whose write's answer
 carries the secret (a new key shown once) names the methods instead,
 `#[route("/account/key", get = page, post = rotate, no_store(post))]`: only `rotate`'s answers
-and refusals are `private, no-store`, and the page keeps its usual caching (and the back/forward cache).
+and refusals are `private, no-store`, and the page keeps its usual caching (and the back/forward
+cache, until it shows one of those answers).
 Use `no_store` in a routes module and `NoStore<..>` for a handler added by hand (`Api::route`,
 `Area::route`). Some failures never reach either: a handler that panics, one past its deadline,
 and, for `NoStore<..>`, a request refused before the handler runs. Each sends the app's error page,
@@ -2879,18 +3320,19 @@ never shared either, so a failure of the handler's own is an `Error` of its own 
 itself (`FormRejection::new`) is its own, passed on or answered, and one that wraps a rejection
 (`Error::new(error)`) makes it its own, except an `Error` that holds a refusal (`Refused`), which `Error::new` keeps as the refusal it
 is (inside an error of another type, `io::Error::other(error)`, it is the handler's). A handler's own failure is its answer, a plain-text one too: the error
-page a browser gets in its place keeps what a middleware wrote, as for its own 404. An unstaged route's `NoStore`
+page a browser gets in its place keeps what a middleware wrote, as for its own 404, unless that names `private` or
+`no-store` ([Error pages](#error-pages)). An unstaged route's `NoStore`
 answer goes out `private, no-store` with none of them either
 ([a route outside the stages](#a-route-outside-the-stages)); its other answers, refusals
 included, go out as its handler made them, since no stage runs the cache rule there. A handler
 cannot mark an answer public any other way: a response it builds by hand is not an answer a route
 can name, and if anything read a caller the answer is private whatever its header says.
 
-A `Cache-Control` written by hand counts for what it plainly says: a `no-store` on any of its
-lines, and a `private` only when the header is one line of plain text with no quoted value (with
-more lines, a quoted value or a byte that is not text, a cache could read it another way) and no
-`no-store` (`no-store=1` too) sits beside `must-understand` (a browser that knows the status
-could still keep the answer). A directive with a value (`private="set-cookie"`, which lets a
+<a id="cache-control-by-hand"></a>A `Cache-Control` written by hand counts for what it plainly says:
+a `no-store` on any of its lines, and a `private` only when the header is one line of plain text
+with no quoted value (with more lines, a quoted value or a byte that is not text, a cache could read
+it another way) and no `no-store` (`no-store=1` too) sits beside `must-understand` (a browser that
+knows the status could still keep the answer). A directive with a value (`private="set-cookie"`, which lets a
 shared cache keep the rest, or `no-store=1`) or inside a quoted value does not count, nor does a
 `no-store` beside `must-understand` (with or without a value: a cache that knows the status may
 ignore the `no-store`), which is left as written unless the answer is personal. A `no-store`
@@ -2949,12 +3391,41 @@ mistake, the runtime loads the URL as a whole page instead of swapping it in.
 The app is the first shared cache of its own `Public` pages, and of its `Public` JSON,
 text and files of 1,024 bytes or more (below). The whole document a `Public` page's handler made for a `GET` that shows nothing about who asks is kept, and given to the next
 such request in the handler's place until the answer's shared lifetime ends: `s-maxage` where
-the answer has `.shared(..)`, else `max_age`. So a `Public` page's handler does not run for
+the answer has `.shared(..)`, else `max_age`, and past that within
+[its stale directives](#past-its-lifetime). So a `Public` page's handler does not run for
 every request, and what it read may be that old when a visitor sees it, as it already may be
 behind a CDN. Count views in a middleware rather than in the handler, and give a page whose data
-must show at once a short lifetime, or leave it private. An answer given again carries `Age`,
+must show at once a short lifetime with no stale directive, or leave it private. An answer given again carries `Age`,
 counted from when the request it was made for reached the handler, so a browser and a CDN count
 the lifetime from when the page was made.
+
+<a id="past-its-lifetime"></a>Past that lifetime the app gives a kept answer for as long as the
+answer's stale directives say, counted from the lifetime's end
+([RFC 5861](https://www.rfc-editor.org/rfc/rfc5861.html)), and its `Age` keeps counting from when
+it was made. With `.shared(..)` it never does, since `s-maxage` forbids that to a shared cache.
+
+- Within `.stale_while_revalidate(..)` a request is given the kept answer at once, and the handler
+  makes it again in the background, once at a time for each copy. That run has the request as your
+  middleware left it, on a `Signal` of its own, and your middleware does not run for it, so a
+  task-local your middleware sets is not there for the handler. It ends at the route's deadline,
+  at the window's end, at shutdown or when the copy leaves the store,
+  whichever is first. When it fails, the kept answer stays, and the next run for that copy starts a
+  second later at the earliest.
+- After that, within `.stale_if_error(..)`, a request waits for the handler, and is given the kept
+  answer if that answers `500`, `502`, `503` or `504`, panics, passes its deadline, or makes a body
+  that cannot be read to be kept. For a panic or a passed deadline it goes out `private, no-store`,
+  with none of the caching headers a CDN reads first, whatever a middleware writes on it. A failure
+  in your own middleware is sent as the failure it is. A handler's failure is also sent as it is
+  once another request has made the
+  page again and ended the old answer; if the new page was kept, the next request is given it. Where
+  a middleware polls the rest of the request in a `FuturesUnordered`, a passed deadline is answered
+  `503` even within the window, since the deadline cannot reach the handler through it.
+
+Anything else the handler answers takes the old answer's place, or ends it when it may not be
+kept: a redirect, a `404`, a page that reads who asks. A failure that read who asks, or drew a
+form's submit key, is sent as it is. A write to the path ends both windows as it ends a fresh
+answer, also for a run already begun. A `HEAD` can be given an answer within
+`.stale_while_revalidate(..)`, and has nothing made again.
 
 A kept page stands where the handler does, after [your own middleware](#your-own-middleware). Every
 stage runs for every request: a middleware that refuses, counts or stamps a header still does, and
@@ -2965,6 +3436,11 @@ coding's bytes are made once and stay with the page. On the catalog benchmark's 
 `Public` for a minute, a kept page took 14.5% fewer CPU cycles a request where nothing is compressed
 and 46.3% fewer where each answer is, at the medians of 12 paired rounds
 ([design Choice 70](../design.md#choice-kept-pages) has the rounds and what they did not resolve).
+
+What a middleware does to the answer after the handler is for that request alone: a `private` it
+writes there does not keep the page out of the store, so an answer that is one visitor's must not
+be `Public`. A task-local your middleware sets is not part of what a page is kept for, so what a
+`Public` handler reads from one is given to everyone.
 
 A `HEAD` that uses the route's `GET` handler can use the same kept answer, under the same
 request rules, for pages, JSON, text and files. Its handler does not run on a hit. It sends
@@ -3040,7 +3516,9 @@ not `/items`. Where the request's language chooses the page's (`App::messages`, 
 with `req.t()` without it, before or after the page was built) it is also kept for the `Accept-Language` it was asked with, as the
 header was sent, so `fr` and `fr-FR` are two copies of one page, and a copy given for it names
 `accept-language` in `Vary` as it leaves the app, whatever `Vary` a middleware put on it; a page whose locale is in its
-URL ([Views](views.md#a-locale-in-the-url)) is one. A URL has at most eight copies, and a new
+URL ([Views](views.md#a-locale-in-the-url)) is one. A locale a middleware chose (`req.set_locale`
+before the handler ran) has a copy of its own too, so an app whose middleware sets one on every
+request keeps a page once for each locale. A URL has at most eight copies, and a new
 one takes the place of one not read since it was kept or since room was last made (the oldest
 of those, else the oldest of all), so a way of asking seen once does not push out one seen
 often.
@@ -3072,7 +3550,7 @@ client leaves) drops its own path alone.
 A write is counted when it is answered, so what it saves must be there for a reader by then, or
 be saved under `signal.finish`. One that lands later (a task the handler started and did not
 wait for, a database whose readers lag its writer) can leave the page as it was until its
-lifetime ends.
+lifetime and [its stale directives](#past-its-lifetime) end.
 
 If a write at `/items/7/edit` updates the list but returns a patch rather than a redirect to
 the list, build the app with `App::with_kept_invalidation`, which hands its closure the handle
@@ -3100,7 +3578,8 @@ for a write: two paths can share a count, and a change before the app has made i
 count can affect other paths. Purging a CDN in front does not purge the app, which can still
 give it the kept page with its `Age`.
 A request's own `Cache-Control: no-cache` (a hard reload) gets the kept page too: how long a
-page stands is the app's to say. Give a page whose changes must show at once a short lifetime.
+page stands is the app's to say. Give a page whose changes must show at once a short lifetime and
+no stale directive.
 
 `App::kept_answers(bytes)` sets how much is kept: 32 MiB unless set, and `0` keeps none. What is
 counted is each page's key (its URL once, its `Host`, and its `Accept-Language` where the page
@@ -3134,7 +3613,8 @@ some ends. An app's tests keep pages as a deploy does (`App::test`, `App::router
 To test that `KeptAnswers::changed` drops a copy, leave caching on and check that the copy was
 kept before the change. A test not about caching can use `.kept_answers(0)` when it changes the
 underlying data without a write or an explicit invalidation. Each process keeps its own: two
-instances behind a load balancer can show versions of a page up to a lifetime apart, as two
+instances behind a load balancer can show versions of a page up to a lifetime apart (and
+[its stale directives](#past-its-lifetime) past that), as two
 edges of a CDN do. A write drops the page only in the instance that answered it, and a restart
 starts empty.
 
@@ -3147,9 +3627,9 @@ app compresses it. What it saves is the handler with what it
 reads, the writing of the JSON, the hash and the compression, and once kept it is given to a
 request that accepts no coding as well. That request saves no hash if it asks for no tag.
 Where its handler makes nothing, an untagged hit measured more than the handler: in a build
-with `compress`, 1.3% more
-cycles for a file of 8,000 bytes and 3.0% more for one of 1,024 at the mean of five builds of the
-same code on two CPUs, and up to 7.8% more in one of the ten. A smaller body is its handler's for every request: the hash a kept body saves grows
+with `compress`, 1.3% more cycles for a file of 8,000 bytes and 3.0% more for one of 1,024 at the
+mean of five builds of the same code on two CPUs, and up to 7.8% more in one of the ten.
+A smaller body is its handler's for every request: the hash a kept body saves grows
 with its size, and the instructions asking for it costs do not
 ([design Choice 70](../design.md#choice-kept-pages)). A route whose bodies are all under the size
 stops asking the store after 64 answers in a row of which none was kept (one left out for another
@@ -3158,14 +3638,14 @@ bodies kept make it leave as well), but for about one request in 256, so it
 costs a load and a draw more than it did before bodies were kept and is found out if its bodies grow; a route
 where fewer than about one request in twelve is for a body large enough leaves the store out more
 often than not. While it does, a body it kept earlier is made again for each request, and the kept
-one may be given after a newer one, within its lifetime. Such a route has one answer at its URL, where a page route has the
+one may be given after a newer one, for as long as it is kept. Such a route has one answer at its URL, where a page route has the
 document, its swap and its data, so a data client's request (`Accept: application/json` first) is
 kept too, as a copy apart from a request that does not ask for JSON first: a handler that takes
 `Req` can read which of the two asked. What an API adds for the site that asks
 (`Access-Control-Allow-Origin`) is written for each request and is no part of what is kept, so no
 site is sent another's. A write drops it as it drops a page: `PUT /api/items/7` drops what is
 kept for `GET /api/items/7`, and not the list at `/api/items`, which shows the change when its
-lifetime ends.
+lifetime and [its stale directives](#past-its-lifetime) end.
 
 A file (`Media`), a sitemap and `robots.txt` (`seo::File`) are kept as text is: from 1,024
 bytes, whatever the type, so a CSV, an SVG, a sitemap, a PNG or a PDF of that size is kept, with the headers
@@ -3204,14 +3684,50 @@ WebKit asked without a tag, which is taken to mean it keeps no HTTP cache there,
 [design Choice 91](../design.md#choice-no-page-snapshot)). Chromium
 keeps one copy per URL, so after the runtime fetched a page's swap a reload names the swap's tag and
 is sent the document whole, and the other way round. A `304` is the answer as the client has it,
-whoever is asking, since the tag is the hash of the answer this request would be sent; it still
+whoever is asking, since the tag is made from the answer this request would be sent; it still
 carries the answer's headers and cookies. The runtime's headers count because a cache keeps a
 stored header the `304` leaves out: a copy that came with a notice must not stand in for an
-answer without one. The
-tag costs about 1.3 instructions a byte of a page or file of many KiB and 3 of one under 1 KiB, and a
-`304` saves the compression and the body. A `GET` that does not explicitly accept a non-identity
-coding and sends no `If-None-Match` (a benchmark, `curl`) gets no generated tag, kept or not: it
-would pay for a hash it does not use. A proxy in front of the app must pass the browser's `Accept-Encoding` on
+answer without one.
+
+Whether a shared cache may hold the answer counts too, since a cache also adds every header a
+`304` brings to the copy its tag names. So the same `Public` page has one tag as everyone's and
+another as one visitor's (the request has a cookie or an `Authorization`, or the answer sets a
+cookie). A cache that asks for a signed-in visitor with the tag of everyone's copy gets the whole
+page, `private`, which it does not keep; the visitor's own browser gets a `304` for its copy, with a
+renewed session cookie if the app sets one. The first `Public` page after signing in or out is sent
+whole. An answer that is private for everyone has one tag, whoever asks. A `private` counts here as
+[in a `Cache-Control` written by hand](#cache-control-by-hand): one on a header line of its own, or
+after a quoted value, does not.
+
+An answer without a tag of Corten's cannot be told apart that way: one with an `ETag` of the app's
+own, a static file, a relayed or `unstaged` answer, an API's. A `304`, a `206` and the answer to a
+`HEAD` are what a cache joins to a copy it holds, so where such an answer sets a cookie:
+
+- If it says, apart from that cookie, that a shared cache may hold it, it goes out without the
+  cookie. The cookie goes with the visitor's other answers, a whole one at the same URL included.
+- A `304` or a `200` that loses its cookie so has the `Cache-Control` everyone's has, unless Corten
+  keeps it private for another reason: it is a `Public` answer to a request with credentials, a
+  caller was read for it, or it is a `HEAD`'s `200` that gets no tag after all (`no-store` beside
+  `must-understand`). Any other status goes out `private`, an app's own `206` with its bytes included.
+- If it says `private` or `no-store` itself, in one line, it keeps the cookie. So does one that says
+  nothing where the default is `private, no-cache`: not on an `unstaged` route or under
+  `without_default_cache_control`.
+
+An app that makes its own tag gives an answer for one visitor another tag than everyone's, since
+Corten does not change it. Its own `304` has to repeat the `Cache-Control`, `Vary`, `ETag`, `Expires`
+and `Content-Location` its `200` would have had
+([RFC 9110 section 15.4.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5)). Corten takes
+one that leaves out a `public` for an answer that says nothing, so it goes out `private` with its
+cookie, and a cache adds that `304`, its cookie included, to the copy it holds under the tag.
+
+A layer around the app (`App::layer`) runs after the tag and this rule, so neither covers a cookie
+or a `Cache-Control` it adds to an answer everyone shares.
+
+The tag costs about 1.3 instructions a byte of a page or file of many KiB and 3 of one under 1 KiB,
+and a `304` saves the compression and the body. A `GET` that does not explicitly accept a
+non-identity coding and sends no `If-None-Match` (a benchmark, `curl`) gets no generated tag, kept
+or not: it would pay for a hash it does not use. A proxy in front of the app must pass the browser's
+`Accept-Encoding` on
 ([deploying](deploy.md#response-compression)). With `compress`, only explicitly named codings
 Corten can send count; without it, any
 non-identity coding or `*` with a positive weight counts. In both builds, an otherwise taggable
@@ -3326,15 +3842,10 @@ order mark, included), so a corrupt file is an error the app handles, not a brok
 the `Raw` and clone it for each request: with feature `compress`, one sent again is compressed
 once, at brotli 9 and gzip 9, on one background thread that takes them in turn, and later reads
 get those forms instead of compressing it per request (a client that ranks zstd higher still
-gets zstd). Measured on a 79 KB document of two catalogue items, in a Linux container on a
-desktop with other builds running (five runs, the coders alternating within each; the median of
-the runs' medians, then the lowest and highest):
-compressing it on every read takes 162 µs (116 to 197) with zstd 1 for 6,577 bytes, and 634 µs
-(444 to 746) with brotli 1 for 7,284, where brotli 2 took 1,754 µs (1,516 to 2,153) for 6,939;
-compressing it once at brotli 9 takes 17 ms (14 to 22), and each read then sends 5,655 bytes.
-Counted by callgrind, a read is 0.73 million instructions with zstd 1 and 3.14 million with
-brotli 1 (12.7 million at brotli 2), and the one compression 15.0 million. A `Raw` made for one
-request is compressed as any answer is.
+gets zstd). For a 79 KB document, compressing it on every read took about 162 µs with zstd 1 or
+about 634 µs with brotli 1, and compressing it once at brotli 9 about 17 ms
+([measured](../performance.md#json-held-as-bytes) on a desktop with other builds running). A `Raw`
+made for one request is compressed as any answer is.
 
 An endpoint built from a value rather than a function, the MCP endpoint (`agent::Tools`), is
 added to its API with `Api::route`: `.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route()))`.
@@ -3375,7 +3886,7 @@ let app = app.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route::<Agen
 ```
 
 A tool can also be a route the app already has, so the action is written once:
-`Tools::from_route::<url::Alert>()` adds a route that says `tool = "name"`, and a call is a request
+`Tools::from_route::<url::Alert>()` adds each tool the route names, and a call is a request
 to that route, which finds its own caller from the credentials the client sent with the MCP request
 ([Route-derived MCP tools](requests-and-forms.md#route-derived-mcp-tools)).
 
@@ -3405,8 +3916,8 @@ client without a token is refused at `initialize` and learns where to get one be
 starts. A caller sent to sign in (`Refused::sign_in`, a page's refusal, which an `Identify` that
 reads a token has no reason to give) is a 401 with the endpoint's own challenge, since an agent
 has no page to sign in on; `forbidden` is
-a 403, `too_many` a 429 with `Retry-After`, and `unavailable` a 503 whose error is logged and
-not sent, each with the refusal's message. An endpoint in an area (`Area::route`, behind the
+a 403, `not_found` a 404, `too_many` a 429 with `Retry-After`, and `unavailable` a 503 whose error
+is logged and not sent, each with the refusal's message. An endpoint in an area (`Area::route`, behind the
 area's middleware) has its metadata served the same way, outside the area. A call whose token
 lacks a scope answers `Err(ToolError::InsufficientScope("inventory:read inventory:write".into()))`:
 a 403 with `error="insufficient_scope"` and those scopes, so the client asks for them. The origin
@@ -3625,23 +4136,20 @@ own. A setting the inner API gives replaces the outer one; `deadline(None)` remo
 deadline, but nothing turns an inherited `errors` off: an inner API under an outer API with
 `errors` writes its failures that way, not as Problem Details. Partner sites are the exception: an inner API allows only the origins it names itself
 (`allow_origin`), so nesting a feature under a partner-enabled `/api` grants those partners
-nothing, and a site both serve is named in both. No parameter or
-catch-all route outside the inner API answers a path under its prefix: the outer catch-all
-(`/api/{*rest}`) no longer answers `/api/forecast-calibration/old`, the inner API's 404 does, so
-nothing under the prefix is relayed once the feature owns it. The same holds for every API and a
-page's catch-all (`/{*rest}`): a path under the API's prefix is the API's 404, as JSON. A path is matched as the client sent it: `/api/forecast-calibratio%6E` is not under
-the prefix, and an outer catch-all that relays it decoded reaches the old route, so a relay forwards
-the path as it came. A route the outer API writes under the inner prefix (`/api/forecast-calibration/raw` in
-`api`) does not start, and the message names the API it belongs in; a route of the app's own
-written under an API's prefix is answered with that API's settings and middleware, so it goes in
-the API. The same prefix
-given twice does not start either.
+nothing, and a site both serve is named in both; `allow_any_origin` is not inherited either. No
+parameter or catch-all route outside the inner API answers a path under its prefix: the outer
+catch-all (`/api/{*rest}`) no longer answers `/api/forecast-calibration/old`, the inner API's 404
+does, so nothing under the prefix is relayed once the feature owns it. The same holds for every API
+and a page's catch-all (`/{*rest}`): a path under the API's prefix is the API's 404, as JSON. A path
+is matched as the client sent it: `/api/forecast-calibratio%6E` is not under the prefix, and an
+outer catch-all that relays it decoded reaches the old route, so a relay forwards the path as it
+came. A route the outer API writes under the inner prefix (`/api/forecast-calibration/raw` in `api`)
+does not start, and the message names the API it belongs in; a route of the app's own written under
+an API's prefix is answered with that API's settings and middleware, so it goes in the API. The same
+prefix given twice does not start either.
 
 A module costs nothing per request: its `api` function adds the same routes a hand-written
-`Api::route` would. Measured with callgrind (instructions per request, release build, in-process
-`oneshot`, the difference between 1,200 and 200 requests over 1,000, median of three runs;
-range in parentheses), the item page's `/api/items/{id}` under an app with nothing else is
-21,913 (21,816-22,228) added by hand and 21,836 (21,808-21,862) from its module.
+`Api::route` would ([counted](../performance.md#a-routes-module)).
 
 Under the prefix:
 
@@ -3655,13 +4163,25 @@ Under the prefix:
    (`Error::new("no item 7").with_status(StatusCode::NOT_FOUND)`); a 5xx message stays in the
    log except under `corten dev`. A failure answered with a JSON body of the handler's own
    passes through, and validation errors are `Errors` as the error, which adds
-   `"fields": {"email": "..."}`.
+   `"fields": {"email": "..."}`. A JSON body that parses but does not fit its input type is a 422
+   with `fields` too: the path of the first field that does not fit (`lines[7].qty`) and what is
+   wrong with it. Only the first is named, since reading stops there. To name the first fault of each
+   field (without the path inside it), give the fields a type of the app's own that keeps the error,
+   `struct Given<T>(Result<T, String>)`, and add each to `Errors` in the handler. Its `Deserialize`,
+   written by hand, reads the whole value first, as an `Option<serde_json::Value>` (`None` for a field
+   left out), then `T` from that: a `T` read straight from the body that fails partway leaves the rest
+   unreadable. Its `FromJsonSchema` answers `T`'s. The 400 for a path or query parameter that does not
+   fit has `fields` too: the first one, by the name the URL uses, and what was expected
+   (`"fields": {"limit": "invalid value, expected u32"}`), in words that leave out the value sent
+   (what a type of the app's own expects is said in its words). A body that does not parse (400) has no
+   `fields`, nor does a set whose `FromQuery` refuses, an answer a middleware writes over the refusal,
+   or an API that answers with its own `Api::errors` shape.
 2. There is no document and no nonce, and responses are `private, no-cache` unless the handler
    returns `Public<..>`. The CSP is `default-src 'none'; frame-ancestors 'none'`. API answers
    omit `X-Frame-Options` unless the CSP is report-only and omit `Referrer-Policy` unless
    the scope set a stricter policy or the answer brings its own ([security headers](#a-policy-for-part-of-the-app)).
    A handler that needs to know who is calling takes a `Caller` ([below](#who-is-asking)); a
-   refused one is a JSON 401 or 403.
+   refused one is a JSON 401, 403 or 404.
 3. The deadline, the request signal, compression and the same-origin check on writes are the
    same as for pages; `Api::deadline` gives these routes a deadline of their own.
 4. `Api::errors(|status, message| ..)` writes those failures in another shape, for an API that
@@ -3671,9 +4191,14 @@ Under the prefix:
    methods no route has (501), deadline and refusals all answer as its clients parse them. A `421` for a host the app does
    not answer, or the `400` for a request HTTP does not allow ([Host names](#host-names)), is not the API's (no route ran), and a URL outside the prefix is the pages' 404.
 5. `Api::allow_origin` lets one site's pages call these routes from the browser: Corten answers
-   its CORS preflight, adds `Access-Control-Allow-Origin` and lets its writes through. The
+   its CORS preflight, adds `Access-Control-Allow-Origin` and lets its writes through. Its script
+   can also read the `Location`, `Retry-After`, `WWW-Authenticate` and `Content-Disposition` an
+   answer has (`Access-Control-Expose-Headers` names those that are there); a handler that answers
+   with another header the script needs names it in that header itself. The
    pages keep refusing that site's writes. The site authenticates with a token: a write from it
    that carries the user's cookies is refused, and no `Access-Control-Allow-Credentials` is sent.
+   Make it a bearer token, not HTTP Basic: a browser can send a Basic sign-in it remembers by
+   itself, and that is not a cookie, so the refusal does not cover it.
    It takes one origin, as `Policy::allow_origin` (a site whose pages may write with the user's
    cookies) does: a scheme, a host (a name, an IPv4 address or a bracketed IPv6 one) and a
    port. Both keep it as a browser writes it in `Origin` (RFC 6454) and compare a request's
@@ -3690,6 +4215,19 @@ Under the prefix:
    `Origin` could equal (no scheme, a path, a query, a user, a wildcard, a comma-separated list,
    `null`, or a scheme no page sends from: `file`, `data`, `blob`, `javascript`, `about`,
    `ws`, `wss`, `ftp`) panics at startup and names the setter.
+
+   `Api::allow_any_origin()` lets every site's pages call the API, for a public one whose callers
+   cannot be listed: a widget others put on their sites, a token API called from any front end, a
+   receiver of other sites' browser reports. The
+   rule is the same: a write that carries cookies is refused unless it is the app's own page's, and
+   no `Access-Control-Allow-Credentials` is sent, so a script on another site reads only what
+   anyone could. An answer says `Access-Control-Allow-Origin: *`, the same whoever asked, so a
+   shared cache keeps one copy with no `Vary: Origin`. A sandboxed frame and a page opened from a
+   file (`Origin: null`) are let in as well. It is this API's alone, not an API's nested in it, and
+   a route of it that says `without(allowed_origins)` is the app's own pages' again. What a cookie
+   does not carry is not covered: an API that knows a caller by HTTP `Basic` credentials the
+   browser remembers, by a client certificate or by the network it is reached on is not one to
+   open to every site.
 6. `Json` in the prelude is `corten::Json` (feature `json`). It reads a request body into a
    `FromJson` (item 8) with the value and the rejections axum's `Json` gave (recorded from axum
    0.8.9 and held by a test): a body with a JSON content type (`application/json`,
@@ -3718,8 +4256,8 @@ Under the prefix:
    `JsonKey` (`BTreeMap<theirs::Key, u32>`). An app's own key type is a `JsonKey` when it is an
    externally tagged enum of unit variants that derives `ToJson`, or by `impl
    corten::json::JsonKey`, whose `write_key` writes the one JSON string serde writes for it, quotes
-   included (an agent tool's output that holds a hand-written `ToJson` or `JsonKey` is parsed before
-   it is sent). `serde_json::Value` is a `ToJson`, as above, and its answer (or a `Map`'s) starts at
+   included (an agent tool's output that holds a hand-written `ToJson`, `ToJsonMembers` or `JsonKey`
+   is parsed before it is sent). `serde_json::Value` is a `ToJson`, as above, and its answer (or a `Map`'s) starts at
    a size the same way a derived type's does, but never past 64 KiB, even after large answers in a
    row: every route that answers a `Value` shares its size.
 7. Numbers are written as serde_json writes them, a whole float as `2.0`
@@ -3729,7 +4267,10 @@ Under the prefix:
    so it needs no second derive (one beside it does not compile). Corten's reader takes the fields
    the type declares and skips the rest; on anything it does not follow (an escaped key, a missing
    or duplicate field) `serde_json` reads the text instead, so the value and every error are
-   `serde_json`'s. It reads `#[serde(...)]` as serde's derive does and refuses one it cannot follow
+   `serde_json`'s, except that both refuse a value read through more than 128 types inside one
+   another (an `Option` holding a value, a newtype), or past 8 levels with more than 1 MiB of stack
+   ([design Limit 35](../design.md#limit-form-nesting)). It reads `#[serde(...)]` as serde's
+   derive does and refuses one it cannot follow
    (`flatten`, `deserialize_with`); a field of a type with only `Deserialize` is read by
    `serde_json`, and an empty `impl corten::FromJson for T {}` lets such a type be read alone. A
    `#[derive(Fields)]` form input or a `#[derive(UrlValue)]` enum is a `FromJson` already (with
@@ -3738,7 +4279,10 @@ Under the prefix:
    serde_json rather than Corten's reader, and a `UrlValue` enum with a `#[serde(other)]` variant
    reads any other word as that variant (its schema is any string). A form input whose fields borrow
    from the input (`&'a str`, `#[serde(borrow)]`) cannot be a `FromJson`, which reads owned values;
-   give it owned fields (`String`) to read it from JSON.
+   give it owned fields (`String`) to read it from JSON. A type serde reads with `tag`,
+   `untagged` or `flatten` keeps a copy of the value and reads it again outside those
+   bounds, so an app that reads one that can hold itself from a request bounds its depth itself
+   ([design Limit 35](../design.md#limit-form-nesting)).
 
 Each route is a `#[derive(Route)]` struct, and the API's prefix is one too (`ApiRoot` above), so
 the router and the links name the same URL, and a route outside the prefix (`/apis/items`
@@ -3792,10 +4336,12 @@ handler (`operationId: price`), summarized by the route's doc comment, with `id`
 integer in the path and `currency` an optional string in the query, a 200 whose body is `Price`'s
 JSON Schema, and a `default` response for every failure, a Problem Details document (or the API's
 own JSON, with `Api::errors`). A `Json<T>` argument is the request body, with `T`'s schema as it
-is read. Each parameter has its type's JSON Schema (a `#[derive(UrlValue)]` enum's words, one of
+is read. Each parameter has its field's doc comment as its description, a `#[route(query)]` set's
+included, and its type's JSON Schema (a `#[derive(UrlValue)]` enum's words, one of
 which it must be); a parameter whose type has none fails the document, naming the type, as a
-body's does. It is required unless it is an `Option`, a list or has a serde default. Schemas are the ones
-`corten::types` and MCP tools use, under `components/schemas`.
+body's does. It is required unless it is an `Option`, a list or has a serde default. Whoever can
+fetch the document reads these comments, `#[doc(hidden)]` or not, so write a note that is not for
+them with `//`. Schemas are the ones `corten::types` and MCP tools use, under `components/schemas`.
 
 Every argument and answer of a handler in such a module says how it appears, checked when the
 crate compiles, so no route is left out or described as less than it is. Corten's extractors and
@@ -3815,10 +4361,16 @@ a failure of its own adds it to its `default` response: JSON for a `JsonResponse
 `JsonResult` (its `JsonError::Own`), any content for a `Relay`. Two handlers with one name are named by route and method instead
 (`item_price_get`). A route added by hand (`Api::route`, an MCP endpoint) is not in it.
 
+An API whose routes are in several modules still has one document. The module above serves it, and
+each other module of the API names that route by its path,
+`#[corten::routes(api = crate::prices::ApiRoot, openapi = crate::prices::ApiDoc)]`, which adds its
+operations. A debug build says at startup which modules of the API name none.
+
 For a custom media type, use `Operation::request_body` from the extractor's `Argument` impl
 and `Operation::response_body` from the answer's `Answers` impl. Give each an inline JSON
 Schema for its body and the concrete media type without parameters. The document keeps the
-supplied schema, including its local references, and writes the type and subtype in
+supplied schema, with its references to itself (`#/$defs/Status`) pointed at where the document
+has it, and writes the type and subtype in
 lowercase. The sample compares them without regard to case and rejects parameters rather
 than silently ignoring them. These calls only describe the operation: the adapter still
 reads and writes the bytes.
@@ -3958,7 +4510,9 @@ value (with `JSON.stringify`'s form, `2` reads as an integer and `2.5` as a floa
    which is a `ToJson` and so can be one field of a derived response or of an agent tool's output
    (its schema is any JSON value). `Raw` has no `Serialize`, so a feed row, which serde writes,
    holds `Box<serde_json::value::RawValue>` instead (serde_json's `raw_value` feature; for
-   generated types its schema is any JSON value). JavaScript's number form comes from
+   generated types its schema is any JSON value). A patch is one line, so it leaves out the line
+   breaks between that JSON's tokens; followers and `Replica` read it as the patch has it.
+   JavaScript's number form comes from
    `serde_json::Serializer::with_formatter` over a type that derives `Serialize`, with a
    `Formatter` whose `write_f64` and `write_f32` write it (`-0.0` as `0`, digits below `1e21` and
    down to `1e-6`, an exponent outside that), sent with `Raw::new`.
@@ -3994,6 +4548,8 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
         // `App::send_timeout`, where the watchlist bounds every send by SLOW.
         let mut heard = corten::time::Instant::now();
         let mut ping = corten::time::interval_at(heard + PING, PING);
+        // One wait for the whole loop: the callback's signal allocates for each wait made on it.
+        let mut stopped = std::pin::pin!(signal.aborted());
         loop {
             let message = tokio::select! {
                 message = socket.next() => {
@@ -4013,7 +4569,7 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
                     let _ = corten::time::timeout(SLOW, socket.close(Some(idle))).await;
                     break;
                 }
-                _ = signal.aborted() => {
+                _ = &mut stopped => {
                     let _ = socket.close(None).await; // shutting down: say goodbye
                     break;
                 }
@@ -4032,13 +4588,13 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
 
 1. The handshake is a `GET` that carries the user's cookies with no CORS check, so it is held to
    what a write is: the app's own pages, a site `Policy::allow_origin` names (under an API, its
-   `Api::allow_origin` sites too, without cookies), or a client that is not a browser. Another
-   site's page gets a 403. A browser sends `Sec-Fetch-Site` only to a secure origin, Chromium
-   and Firefox not on a handshake at all, and browsers too old for it not on a write; then the
-   `Origin` must be an `http` or `https` origin on the [requested host](#host-names): the same
-   name and port as the target's authority, or as `Host` when the target names none,
-   a port left out being its scheme's default (80 for `http`, 443 for `https`, so
-   `https://app.example` is `Host: app.example:443`). Another scheme (an app's own,
+   `Api::allow_origin` sites too, or any under `allow_any_origin`, without cookies), or a client
+   that is not a browser. Another site's page gets a 403. A browser sends `Sec-Fetch-Site` only to a
+   secure origin, Chromium and Firefox not on a handshake at all, and browsers too old for it not on
+   a write; then the `Origin` must be an `http` or `https` origin on the
+   [requested host](#host-names): the same name and port as the target's authority, or as `Host`
+   when the target names none, a port left out being its scheme's default (80 for `http`, 443 for
+   `https`, so `https://app.example` is `Host: app.example:443`). Another scheme (an app's own,
    `capacitor://localhost`) is refused. Under `Policy::hsts` the `Origin` must also be `https`,
    or loopback (`localhost`, a name under it, `127.0.0.0/8`, `[::1]`), which browsers count as
    secure over plain `http`. So an app with `hsts` refuses every write and handshake from a
@@ -4077,9 +4633,19 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
    `SwitchOr::Answer(page)`. Its failures are answered as `A`'s are, and a switch it asks for is
    checked as above.
 3. The request's own `Signal` ends with the 101, so the callback gets its own. It aborts with
-   `Abort::Shutdown` when process drain begins, even for a clone kept by a task after the callback
-   returns. A callback that starts after drain has begun receives an already-aborted signal.
-   Shutdown does not wait for the callback.
+   `Abort::Shutdown` when process drain begins, at the stop of the server that accepted the
+   connection where that is another (a `Server`, at the `stop` it was given), or when that
+   server's serving future is dropped while the process goes on (a
+   `tokio::select!` or a timeout around `corten::serve`), even for a clone kept by a task after
+   the callback returns. A callback that
+   starts after one of them has begun receives an already-aborted signal. Shutdown does not wait for
+   the callback: the server returns without it, and the socket closes when the callback drops
+   the stream. Each wait made on this signal (`signal.aborted()`) allocates once, so a loop
+   makes one wait and keeps it, as above; `signal.is_aborted()` takes a lock of the signal's
+   own. Work that should go on after its serving future is dropped waits on a stop of the app's
+   own instead of the callback's `Signal`: a `tokio::sync::watch` that a task started before
+   the app serves sets after `corten::shutdown_signal().await`. The callback runs in a task of
+   its own, so it spawns nothing for that (`corten::upgrade::Switch` shows it).
    `App::send_timeout` still holds on the switched connection: a write the client has made no
    room for in 60 seconds fails with `TimedOut`, and the socket should end there. The
    connection counts against `App::max_connections` until the work drops the stream, and
@@ -4092,7 +4658,7 @@ async fn quotes(viewer: Caller<Viewer>, upgrade: Upgrade) -> corten::Result<Swit
 5. `upgrade.switch(headers, run)` answers with an upstream's 101 and its headers instead, for a
    tunnel that relays another server's switch and then passes bytes both ways
    (`tokio::io::copy_bidirectional`).
-6. Only HTTP/1.1 connections served by `corten::serve` switch; an HTTP/2 request (no extended
+6. Only HTTP/1.1 connections served by `corten::serve` or a `Server` switch; an HTTP/2 request (no extended
    `CONNECT`) and a test's `app().test()` get a 400. A 400 needs no `Upgrade`, so it has none
    (nor `Connection`), and HTTP/2 forbids both headers anyway.
 
@@ -4118,9 +4684,9 @@ builds or converts the `Switch`, so a `Switch` dropped, replaced, or lost to an 
 panic starts nothing; the work begins only for the valid 101 the connection sends. A layer
 that builds a fresh 101 with the same lines and moves the response's extensions onto it keeps
 the switch; a 101 that carries another request's `Switch` is a 500. A requested 101 without
-a matching `Switch` is also a 500. On HTTP/1.1 a bare 101 without an offer or `Switch` sends
-only a head and closes; on HTTP/1.0 a final 101 becomes an empty 500. The connection strips
-the body and framing fields, including `Trailer`, and flushes the head and earlier replies
+a matching `Switch` is also a 500, and so is any 101 to a request that asked for no switch: the
+only 101 a connection sends is a committed switch. The connection strips
+its body and framing fields, including `Trailer`, and flushes the head and earlier replies
 before handing over the socket.
 
 A request's `Connection: upgrade, close` can still switch: `close` ends HTTP persistence,
@@ -4138,9 +4704,16 @@ These 400s are for a switch that is otherwise valid: a 101 that does not carry t
 
 ### CONNECT tunnels
 
-`App::connect(handler)` serves an HTTP/1.1 `CONNECT host:port`. Without it a well-formed
+`App::connect(handler, state)` serves an HTTP/1.1 `CONNECT host:port`. Without it a well-formed
 authority-form request gets `501`; an invalid `Host` or target, including a path or absolute
 URL in place of the authority, gets `400` before a route handler runs.
+The handler is an async function of the `corten::upgrade::Connect` the endpoint admitted and then
+up to six readers of the request, as a route's handler has (`HeaderMap`, `State<T>`), with the
+state they read, `()` for none. The handler, and what a closure captures, must be `Clone`. A
+`CONNECT` has no content, so a reader of the body does not compile, and no route can ask for a
+`Connect`. A `Caller<T>` that finds nobody answers as a route's does, with a server's `401` or a
+redirect to sign in. A proxy asks with `407` and `Proxy-Authenticate`, so read
+`Option<Caller<T>>` or the headers and answer that yourself, as the example below does.
 `Host` must occur once and have valid syntax, but neither it nor the target is checked against
 [the app's host names](#host-names). The handler can receive any syntactically valid target,
 including IP literals, loopback and link-local addresses. Put proxy authentication at app scope
@@ -4148,27 +4721,27 @@ or in the handler, and authorize the exact destination **and port** before diali
 resolve to a loopback, link-local or metadata service address: check the resolved address you
 actually connect to, not just the authority text. The
 handler runs after the usual app checks and middleware. There is no path, so no area's or API's
-steps apply, even for an API mounted at `/`. A Tower layer can still authenticate; put the
-code that accepts the tunnel in the registered handler. The endpoint refuses a nonzero
+steps apply, even for an API mounted at `/`. A Tower layer can still authenticate; only the
+registered handler can accept the tunnel. The endpoint refuses a nonzero
 `Content-Length` or any `Transfer-Encoding` with `400`, and `Expect: 100-continue` with `417`
-when the framing is otherwise empty.
+when the framing is otherwise empty. It also refuses with `400` a request whose target your
+middleware took off its URI.
 
 This proxy serves one configured peer. `authorized` is the app's credential verifier and
 `upstream` is a configured address, never an address supplied by the client.
 
 ```rust
-use corten::{http::{header, HeaderMap, Request, StatusCode}, prelude::*, time::timeout};
+use corten::{http::{header, HeaderMap, IntoResponse, StatusCode}, prelude::*, time::timeout, upgrade::Connect};
 use std::{net::SocketAddr, time::Duration};
 use tokio::{io::copy_bidirectional, net::TcpStream};
 
 fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
-    App::new(Routes::new()).connect(move |mut req: Request| async move {
-        use corten::http::IntoResponse;
-        if !authorized(req.headers()) {
+    let relay = move |connect: Connect, headers: HeaderMap| async move {
+        if !authorized(&headers) {
             return (StatusCode::PROXY_AUTHENTICATION_REQUIRED,
                     [(header::PROXY_AUTHENTICATE, "Basic realm=\"relay\"")]).into_response();
         }
-        if req.uri().authority().map(|a| a.as_str()) != Some("peer.example:443") {
+        if connect.authority() != "peer.example:443" {
             return StatusCode::FORBIDDEN.into_response();
         }
         let mut peer = match timeout(Duration::from_secs(3), TcpStream::connect(upstream)).await {
@@ -4176,17 +4749,18 @@ fn proxy(upstream: SocketAddr, authorized: fn(&HeaderMap) -> bool) -> App {
             Ok(Err(_)) => return StatusCode::BAD_GATEWAY.into_response(),
             Err(_) => return StatusCode::GATEWAY_TIMEOUT.into_response(),
         };
-        corten::upgrade::tunnel(&mut req, move |mut stream, signal| async move {
+        connect.tunnel(move |mut stream, signal| async move {
             tokio::select! {
                 _ = copy_bidirectional(&mut stream, &mut peer) => {},
                 _ = signal.aborted() => {},
             }
         }).into_response()
-    })
+    };
+    App::new(Routes::new()).connect(relay, ())
 }
 ```
 
-Return the response from `upgrade::tunnel`. The connection starts the callback after it sends
+Return the `Switch` that `connect.tunnel` answers. The connection starts the callback after it sends
 the final `2xx` carrying this request's acceptance. Middleware can edit the response head or move
 its empty body onto a new response. A refusal or replacing the body drops the acceptance and does
 not start the callback. Corten never answers CONNECT in the browser runtime's modes,
@@ -4199,15 +4773,21 @@ without processing further requests on that connection (RFC 9931, section 8). Th
 flushes the refusal before closing. A `2xx` to `CONNECT` tells the client the connection now
 tunnels (RFC 9110, section 9.3.6), so only one carrying this request's acceptance is sent as one.
 A `2xx` without admission or without that acceptance (the handler never called
-`upgrade::tunnel`, or replaced its body), or any `101` to `CONNECT`, becomes a closing `501`.
+`connect.tunnel`, or replaced its body), or any `101` to `CONNECT`, becomes a closing `501`.
+A test that calls `app.router()` with a `CONNECT` reaches the handler and sees its refusals; no
+connection offers a tunnel there, so `connect.tunnel` answers the `501`.
 
 A tunnel holds a connection permit until its stream is dropped, even when idle. The HTTP header
 timeout and handler deadline no longer bound it; the send timeout still bounds a blocked write.
 Production handlers should cap concurrent tunnels and end inactive ones with an application idle
-timeout. Select the callback's `Signal` for process shutdown. This is
+timeout. Select the callback's `Signal` for shutdown: the process's, the stop of the server
+that accepted the connection, or that server's serving future being dropped while the process
+goes on. This is
 not the request's signal: the callback's signal does not abort when the HTTP response is sent.
 As with a protocol switch, retained clones observe `Abort::Shutdown` even after the callback
-returns. Shutdown does not wait for the tunnel callback.
+returns, and a tunnel meant to go on after its serving future is dropped waits on a stop of
+the app's own instead.
+Shutdown does not wait for the tunnel callback.
 The access event records the wire status and zero HTTP content bytes on success. Record the
 destination in the handler if needed; the access event's path field is empty for authority-form.
 
@@ -4229,10 +4809,15 @@ long relayed stream holds no compression context: the encoding is the upstream's
 should be compressed forwards the client's `Accept-Encoding`, and the upstream's encoded body goes
 on as it is, as long as the HTTP client does not decode it (for reqwest, leave its `gzip`, `brotli`
 and `zstd` features off). When the connection drops the body, it also drops the upstream request.
-A clean close can look like a half-close. `send_timeout` (60 seconds when it
-is `None`) bounds a quiet relay after a known FIN or when an abandoned upload reaches its
-discard limit. Otherwise a hidden EOF can leave it waiting ([connection behavior](#cortens-own-connection)). The route decides what else to drop
-(such as `Set-Cookie`).
+A client's clean close looks the same as one that only finished sending and still reads its answer,
+so an ordinary relay is kept for a while after it. A relayed stream that ends only when its client leaves, such as
+an event stream, is passed as `Body::from_stream(upstream.bytes_stream()).ends_with_client()`: the
+connection drops it, and the upstream request, once it has read the client's close and written what
+was produced. Do not mark a file or another answer that ends by itself. `send_timeout`
+(60 seconds when it is `None`) bounds a quiet relay after a known FIN or when an abandoned upload
+reaches its discard limit. Otherwise a hidden EOF can leave it waiting
+([connection behavior](#cortens-own-connection)). The route decides what else to drop (such as
+`Set-Cookie`).
 
 A route that answers some requests itself and passes the rest on (by method, body or tenant,
 while it moves off another service; a cache in front of an upstream) names one answer for both.
@@ -4240,7 +4825,8 @@ A page route's is `PageOr<Relay>`, a page or the relayed answer. A JSON route's 
 `Result<JsonResponse, JsonError>`: `Ok(Json(value).into())` for its own answer and
 `Ok(relay.into())` for the upstream's, which stays the upstream's (its status, headers and
 failure body, its encoding) as a `Relay` is anywhere. A route that only relays returns `Relay`:
-its own failures (a path that does not parse) are then the error page, and it can be `Public`.
+its own failures (a path that does not parse) are then the error page, and it can be `Public`
+(with `Request` in place of the `RelayRequest` below).
 A JSON route that relays some requests is never `Public`, as no `JsonResponse` is, so a shared
 cache keeps neither of its answers.
 
@@ -4249,8 +4835,12 @@ old server behind a catch-all route. `any = relay` serves every method there, th
 names included (`OPTIONS`, `PROPFIND`), so the upstream answers them, not Corten's 405 or 501.
 Since the upstream may implement any method, an app with a relay anywhere implements every one:
 at a path the app routes itself, a method its route lacks is a 405 with that route's `Allow`,
-`PROPFIND` included, never a 501 ([error pages](#error-pages)). Corten
-still answers what it answers for every route first: a write from another site is a 403, and
+`PROPFIND` included, never a 501 ([error pages](#error-pages)). Where every such route says
+[`unchecked_origin`](#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it), the app
+implements the methods that word passes on, and any other is a 501. Corten
+still answers what it answers for every route first: a write from another site is a 403 (only a server
+that refuses such writes itself may
+[have the check left to it](#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)), and
 under an API that allows other origins a CORS preflight from one of them is Corten's (one from
 any other origin reaches the old server, and the write after it is still refused). It is
 the route's only handler, which the module checks when it compiles, so `any` is named in a
@@ -4265,8 +4855,41 @@ without a parameter has no `Params`, so it takes a handler without one, `any = r
 calls the same forwarding code:
 
 ```rust,ignore
-async fn relay<R: FromUrl>(_: Params<R>, req: Request) -> corten::Result<Relay> {
-    legacy::forward(req).await // the old server's answer, as Relay::new(status, headers, body)
+/// The old server: its scheme and host, no path and no slash after them.
+const OLD: &str = "http://old.internal:8080";
+
+/// Follows no redirect, since a `Location` is the visitor's to follow, and takes no proxy from the
+/// environment, which would get the visitor's cookies.
+static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    let client = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).no_proxy();
+    client.build().expect("a client starts")
+});
+
+async fn relay<R: FromUrl>(_: Params<R>, request: RelayRequest) -> corten::Result<Relay> {
+    let mut headers = request.headers;
+    if let Some(client) = request.client {
+        headers.insert("x-forwarded-for", HeaderValue::try_from(client.to_string())?);
+    }
+    // Only in an app that lists its hosts with `Policy::host`.
+    if let Some(host) = request.host {
+        headers.insert("x-forwarded-host", host);
+    }
+    // Only in an app served over HTTPS alone.
+    headers.insert("x-forwarded-proto", HeaderValue::from_static("https"));
+
+    // A stream has no length of its own, so write the one the visitor said. A write with no body
+    // says 0, without which some servers refuse it.
+    let length = http_body::Body::size_hint(&request.body).exact();
+    if let Some(length) = length.filter(|length| *length > 0 || !request.method.is_safe()) {
+        headers.insert("content-length", length.into());
+    }
+    // The address is put together as text, never with a URL library's `join`.
+    let mut old = CLIENT.request(request.method, format!("{OLD}{}", request.uri));
+    if length != Some(0) {
+        old = old.body(reqwest::Body::wrap_stream(request.body.into_data_stream()));
+    }
+    let answer = old.headers(headers).send().await?;
+    Ok(Relay::new(answer.status(), answer.headers().clone(), Body::from_stream(answer.bytes_stream())))
 }
 
 #[corten::routes]
@@ -4279,10 +4902,199 @@ pub mod url {
 }
 ```
 
+This is the form for reqwest, with its `stream` feature and the `http-body` crate. Its
+`Body::wrap` does not take the body, which is not `Sync`; a stream does, and without the length
+line every request would go out chunked, which some old servers refuse.
+
+Never resolve `request.uri` against the old server's address with a URL library's `join`. A path may
+begin with two slashes, and `//evil.example/x` joined to any address is `http://evil.example/x`: a
+link on any site would send the visitor's cookies there. An HTTP client may also resolve `..` and its
+encoded form (`%2e%2e`) before it sends, so a relay that is to reach only part of the old server
+checks the path for them first.
+
 A catch-all outside an `App::api` does not reach under its prefix: with an API at `/api/v2`,
 `/api/{*rest}` relays `/api/v1/..` and `/api/v2` answers its own unknown URLs with its JSON 404.
 What the old server still serves under the API's prefix is relayed from the API's own module, a
 `#[route("/api/v2/{*rest}", any = relay)]` there, so it meets the API's settings.
+
+`RelayRequest` is the request to pass on, as fields: the method, the path and query as sent, the
+headers, the unread body, the host the request asked for and the visitor's address. Corten takes
+out of the headers what belongs to one connection and what a visitor can write about itself:
+
+1. What was said to this connection alone: `Connection` and what it names (but not `Origin` or a
+   `Sec-Fetch-*`, which say where a write came from), `Keep-Alive`, `Proxy-Connection`, `Proxy-Authenticate`, `Proxy-Authorization`, `TE`, `Trailer`,
+   `Transfer-Encoding`, `Upgrade` and `Expect`. A relay does not pass a protocol switch on: a
+   WebSocket's route takes [`Upgrade`](#websockets-and-relays).
+2. What a visitor can write about itself: every `X-Forwarded-*`, `Forwarded` and `X-Real-IP`. Write
+   the ones the old server reads, as above, from `client`, the address as `ClientIp` finds it
+   through the [proxies the app trusts](#the-clients-address), and `host`. The lines of a
+   proxy in front of the app are dropped too, `X-Forwarded-Proto` included: the app knows its scheme,
+   and writes `https` only if it is served over HTTPS alone. Write `X-Forwarded-Host` from `host`
+   only where the app lists its hosts with `Policy::host`: elsewhere a client can name an IP address,
+   or under `any_host` any host, and an old server that writes links from it would mail them. If the
+   old server believes a header of another name, remove it or write it yourself: another for the
+   address (`X-Client-IP`, `True-Client-IP`), or one that changes what is asked (`X-Original-URL`,
+   `X-HTTP-Method-Override` and
+   [their like](#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)).
+3. `Host`. The HTTP client sends the old server's own name. An old server that compares `Origin`
+   with its host refuses every write until it is given the visitor's, so write `host` where it reads it.
+4. `Content-Length`. The body says its length where the request did, so one the handler changes
+   does not go out with the old one: write it from the body, as above, or give the body to an HTTP
+   client that takes an `http_body::Body` and reads the length itself.
+
+`Via` and `Max-Forwards` are the handler's: they go on as sent, and a relay that is to count as a
+gateway (RFC 9110 7.6) adds its own `Via` and answers an `OPTIONS` or a `TRACE` whose `Max-Forwards`
+is 0. The body's trailers are not passed on.
+
+`Cookie` and `Authorization` go on, several `Cookie` lines (HTTP/2) as one, joined with `"; "`. The
+app's own session cookie is among them, so take it out where the old server is not to act as the
+visitor, and a `Set-Cookie` that server answers with comes back for the app's host: leave it out of
+the relay's headers where it is not to write there. A `Location` with the old server's own address
+reaches the visitor as written, so rewrite it to the app's, or have that server write relative ones.
+
+The handler's whole answer must be the old server's,
+`Relay` or a `Result` of one, or the app does not compile; one that also answers for itself
+(`PageOr<Relay>`, a `JsonResponse`) or is `Public` takes `corten::http::Request`, and both lists
+are its own to keep. Reading `client` here does not make the answer private, as `ClientIp`
+does: the old server's `Cache-Control` goes out as it sent it, so a page that server makes for an
+address must say so itself.
+
+The body is held to the route's limit (`App::body_limit`, 2 MiB unless set, or its area's or API's
+own). A request that says it is longer is a 413 before the handler runs. One that does not say, and
+passes the limit on the way, ends in an error, so the old server never takes the part it got for the
+whole. The visitor gets the 413 if the handler then returns an `Err`, and the old server's answer if
+it gave a complete one; an answer still streaming when the body passes the limit breaks off. The 413
+needs the HTTP client's error passed on with its source, as `?` does above, and over HTTP/2 to the
+old server reqwest does not keep it: that visitor gets a 500 and the log an error line, while the
+old server sees a reset and never a short body. An old server reached over `https` may choose HTTP/2
+by itself, so build the client with `.http1_only()` to keep the 413 there.
+
+If the old server takes uploads, raise the limit of the area or API its relay is in, and its
+deadline too (`.deadline(..)`, 30 seconds unless set), which runs until that server begins its
+answer.
+
+### A relay that leaves the same-origin check to the server behind it
+
+Corten refuses another site's write before a relay's handler runs. Some servers take such writes on
+purpose and check them themselves: a sign-in server that any provider's page may post back to, or
+one with its own list of sites. The relay in front of it says `unchecked_origin`, and Corten passes
+every request on, whichever site sent it, with the visitor's cookies and `Authorization`. A CORS
+preflight goes to that server too, also in an API that allows other origins.
+
+```rust,ignore
+#[route("/auth/{*rest}", any = relay, unchecked_origin)]
+pub struct Auth<'a> { pub rest: &'a str }
+```
+
+The handler is the one [above](#relays). Give the word to the narrowest path that needs it, and only
+where both of these hold:
+
+1. **The server behind the route refuses other sites' writes itself**, by `Origin` and
+   `Sec-Fetch-Site`, on every method that writes, and answers its own preflights. One that relied on
+   Corten's check, or on its cookie being `SameSite`, can be written to by every site from the day the
+   word is added, and no test of the app fails. Both lines go on as the visitor's browser sent them; a
+   handler that takes them out switches that server's check off.
+2. It has to take such writes. For any other server leave the word out: `any = relay` passes everything
+   else on, and Corten refuses the rest. A webhook needs no word either: a provider's server sends no
+   `Origin`, and `post = relay` takes it.
+
+**Adding the word can stop the app from starting.** An app with such a relay has no two routes with
+paths in common once case is left out: with `/a/{x}` beside `/A/{*y}`, neither of them the relay,
+`App::router` panics, and the message names both. It names one route where servers read its own text in
+more ways than one, such as `/a/.../b`. Give one of the two, or that one, another path.
+
+**What the app's own code sees.** `Cookie` and `Authorization` are off a write, whichever site sent it,
+until the handler has it. A `GET`, `HEAD` or `OPTIONS` keeps them, as on every route. So:
+
+1. A middleware that turns away whoever is not signed in turns every write to the relay away. One that
+   counts or logs by user finds no user on a write, and the error page for a server that is down is
+   drawn as for a visitor who is not signed in.
+2. Nothing else that says who is asking is hidden. A header that a proxy in front adds, a client
+   certificate, the address, a key in a header of the app's own (`X-Api-Key`, which a script on another
+   site can send once the server behind says yes to its preflight) and what an `App::layer` found are
+   there while a middleware runs, on another site's write too. It must not act on them for such a route.
+3. A `Cookie` or `Authorization` line that a middleware writes replaces the visitor's, and so goes out
+   with a write from any site.
+4. The two travel in the request's extensions, so a middleware that makes a new `Request` must move
+   those over (`Request::into_parts`); where it does not, the visitor gets a 500 and the log says why.
+   So does a read, which has nothing hidden but is marked as one there: with the mark gone too, Corten
+   cannot tell it from a write that lost its visitor and was made a `GET`.
+5. The method the request came to the route with decides. A middleware that makes a `GET` of a write
+   finds no visitor, and the server behind does. One that makes a write of a `GET` sends another site's
+   request on as a write with the visitor's cookies, on a relay without the word too, since Corten's
+   check has let the `GET` by.
+
+**It is no guard in front of the old server.** Which paths the relay answers (below) says which program
+answers. The old server keeps its own guard for its own `/admin`. It also shares the app's origin: it is
+sent the app's session cookie, and can set any cookie for the host. Take the app's own out of `headers`,
+and out of a `Set-Cookie`, where it should not. Under `Policy::without_default_cache_control`, an answer
+it sends with no `Cache-Control` goes out with none, so that server must say `private` itself.
+
+**What Corten cannot see** is a server that
+
+1. takes its route from something else than the path (`/index.php/admin/x`, `?r=admin/x`), or the method
+   from a form's `_method`;
+2. rewrites the path by rules of its own;
+3. folds or normalizes letters beyond ASCII, or reads an overlong UTF-8 `/`;
+4. reads a Windows stream name (`admin::$..`) or short name (`/ADMIN~1/x`);
+5. decodes a path twice and then drops a `%` it cannot read: `/admin%25` goes on, as every percent sign
+   written correctly does, and that server sees `/admin`;
+6. writes on a `GET`: it gets other sites' `GET`s with the visitor's cookies, as on every route.
+
+**The paths it answers.** A relay with the word answers the paths of the area, the API or the app that
+its module declares, and leaves the others to a 404. So `/{*rest}` in the app's module may stand before
+a whole old server, beside an area at `/admin`: `/admin/nothing-here` is that area's 404, and no
+spelling Corten reads goes around the area's middleware (`/%61dmin/x`, `//admin/x`, `/Admin/x`,
+`/admin;v=1/x`, `/admin%2Fx`, `/admin./x`). What the old server still serves there is relayed from a
+module of the area, a second one where the first says `caller = ..`. An old server that has an `/Admin`
+of its own beside the app's `/admin` cannot be reached at it. `/corten/` is always Corten's, and
+`/assets/` in an app with static files.
+
+**Nor does it go around another route of the app's**, of whatever methods. A path is the relay's only if
+every way the old server may read it finds this relay again. Beside `/{*rest}` with the word, the app's
+own `/account` and a webhook's `post = relay` keep every spelling of their paths: `/Account`,
+`/account;x`, `/account/` and `/%61ccount` are a 404, so an old server's own `/Account` cannot be
+reached. An encoded `/` is read both as a slash and as text, and `/@scope%2Fname` goes on. A route holds
+its own paths and no more: `/old` and `/old/` are not `/old/{*rest}`'s, and are the wide relay's until
+they have routes too.
+
+A path that servers read in different ways is a 404 too, wherever it leads, and the old server never
+sees it:
+
+1. an empty segment, a `.` and one of `;` parameters alone, which some servers leave out: a path that
+   carries a whole URL (`/img/https://cdn.example/a.png`) or a key with `//` needs a relay without the
+   word. A last `/` is none;
+2. a `..` segment, however it is spelled, and any other name of dots and spaces alone;
+3. a `\`, encoded or not;
+4. a control byte, encoded or not;
+5. an encoded `/` after a `;` in the same segment (`/a;path=b%2Fc`);
+6. an escape left once the path is decoded: `/%2561`, `/%u0061`, and so a literal `%` written `%25`
+   before two hex digits (`/100%2520off`). A `%25` before anything else goes on (`/100%25`);
+7. a `%` as sent without two hex digits after it (`/100%`, `/%zz`), which some servers drop.
+
+A path passed on goes on as it was sent. One that is not UTF-8 once decoded (`/caf%E9`) is a 400, as
+for every relay that takes `Params`. `{*rest}` matches one byte or more, so a server at `/legacy` takes
+three routes: `/legacy`, `/legacy/` and `/legacy/{*rest}`.
+
+**What else changes on such a route**, checked when the crate compiles unless it says otherwise:
+
+1. `any = ..` is its only handler, with no `without(..)`, `unstaged`, `tool`, `data`, `rows`,
+   `patches`, `gives` or `no_store`, in a module without `caller = ..`. `relay = ..` is an error that
+   names both forms.
+2. The handler takes `RelayRequest` last, before it any of `Params`, `State`, `Method`, `Uri`,
+   `Version` and `Signal`, and nothing else. It answers a `Relay` or a `Result` of one.
+3. At run time, seven more headers are taken out, with `_` for `-` too, which name another path or method than the
+   one Corten checked: `X-Original-URL`, `X-Original-URI`, `X-Rewrite-URL`, `X-Envoy-Original-Path`,
+   `X-HTTP-Method-Override`, `X-HTTP-Method` and `X-Method-Override`. `Proxy-Authorization`, which no
+   relay passes on, is taken out in both spellings here.
+4. It passes on `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`, `QUERY`, `PROPFIND`,
+   `PROPPATCH`, `MKCOL`, `COPY`, `MOVE`, `LOCK`, `UNLOCK` and `REPORT`. Any other method, `TRACE` and
+   `CONNECT` too, is a 405.
+5. It passes no WebSocket on. That path keeps `any = ..` with [`Option<Upgrade>`](#websockets-and-relays)
+   and Corten's check.
+
+The host check, the deadline, the body limit, the middleware, the security headers and the cache rule
+are as on every relay ([design Choice 28](../design.md#choice-fixed-stages)).
 
 ## Other protocols
 
@@ -4312,7 +5124,8 @@ requests and tasks.
    so Corten's check of writes from other sites lets it through. A vendor that sends `Origin` is
    refused until an API allows it (`Api::allow_origin`), which opens every route of that API to
    the vendor's pages: give the webhook an API of its own (`/api/hooks`, nested in the app's) and
-   allow the origin there alone. The signature is the check, and an `Identify` cannot make it,
+   allow the origin there alone (`allow_any_origin` there, where the vendor sends more than one or
+   does not say which). The signature is the check, and an `Identify` cannot make it,
    since it does not read the body. Vendors retry and deliver an event more than once: the
    handler records the event's id and answers a repeat as done, and answers quickly, leaving slow
    work to a task.
@@ -4522,6 +5335,7 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
 | `Refused::sign_in(&route)` | 303 to the route (`corten-location` to the runtime's fetch when the route is on another site or names a place) | `corten-location`, and the runtime goes there | JSON 401, without `WWW-Authenticate` | 401, with the endpoint's own `WWW-Authenticate` |
 | `Refused::unauthorized(challenge)` | the error page, `Failure::Refused` (401), with `WWW-Authenticate` | the error page, swapped in, with `WWW-Authenticate` | JSON 401, with `WWW-Authenticate` | 401, with `WWW-Authenticate` (and `resource_metadata` with `Tools::authorization`) |
 | `Refused::forbidden()` | the error page, `Failure::Refused` (403) | the error page, swapped in | JSON 403 | 403 |
+| `Refused::not_found()` | the error page, `Failure::NotFound` (404) | the error page, swapped in | JSON 404 | 404 |
 | `Refused::too_many(wait)` | the error page, `Failure::Refused` (429), with `Retry-After` | the error page, swapped in | JSON 429, with `Retry-After` | 429, with `Retry-After` |
 | `Refused::unavailable(error)` | the error page, `Failure::Unidentified` (503) | the error page, swapped in | JSON 503 | 503, the error logged |
 
@@ -4533,6 +5347,14 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
 2. Reading one makes the answer private (`Cache-Control: private`) and puts the caller in the
    page's key, so after signing in or out the runtime loads the next page in full and the layout
    shows who is asking now. A `Public` answer's handler cannot take one: that does not compile.
+   A page that takes a caller, even an `Option<Caller<Viewer>>` that is `None`, and a page that
+   takes none have different keys, so a link between the two always loads the page in full. Where
+   the runtime follows links itself (a browser with the Navigation API), it learns that only from
+   the answer, so the page is asked for twice, by it and then by the browser. Write `data-reload` on
+   such a link, or on an element around several (a shop's link from its public pages to the cart),
+   and the browser asks once. A `data-patch` form whose write redirects from one kind to the other
+   still asks twice. Where the full load itself shows (a script's state in the header, music that
+   should go on playing), let both pages take the same `Option<Caller<Viewer>>`.
 3. A refused request never reaches the handler's later extractors: the body is not read and
    nothing is written. Refuse with `Refused::unavailable` when who they are cannot be known
    now (the session store is down), so no one is sent to sign in again for nothing.
@@ -4621,9 +5443,120 @@ fn Layout(req: &Req, title: &str, children: impl Render) -> impl Document {
    answered as an extractor's refusal (the error page at 403, the layout's reads drawn as for a
    404, a 429's `Retry-After` kept), where `Error::status(StatusCode::FORBIDDEN)` is a failure that
    may be the app's own (a service that is down, answered with a 4xx), so its error page starts no
-   layout read.
+   layout read. Where a 403 would tell someone that a private record exists, answer it and a missing
+   one alike, with `Refused::not_found()`.
 9. Test it the way a user meets it: a router test that sends each route signed out and signed
    in without the permission.
+
+A caller can depend on the address: a member of the team in `/t/{team}`, on every page of the
+team. `Params::<url::Team>::of(parts)` reads the parameters of `Team`'s path, typed, from a request
+for `Team` or for any route whose path starts with it:
+
+```rust
+use corten::{http::request::Parts, prelude::*, security::cookie};
+
+#[derive(Clone, Hash)]
+struct Viewer { name: String }
+
+impl<S: Sync> Identify<S> for Viewer {
+    async fn identify(parts: &Parts, _state: &S) -> Result<Self, Refused> {
+        match cookie::get(&parts.headers, "session") {
+            Some(name) => Ok(Viewer { name: name.to_string() }),
+            None => Err(Refused::sign_in(&open::SignIn)),
+        }
+    }
+}
+
+/// Someone in the team the address names.
+#[derive(Clone, Hash)]
+struct Member { team: String, viewer: Viewer }
+
+impl<S: Sync> Identify<S> for Member {
+    async fn identify(parts: &Parts, state: &S) -> Result<Self, Refused> {
+        let Params(at) = Params::<url::Team<'_>>::of(parts)?;
+        let Caller(viewer) = Caller::<Viewer>::find(parts, state).await?;
+        // One question, so a private team and one that does not exist are one answer.
+        if is_member(&at.team, &viewer).await {
+            Ok(Member { team: at.team, viewer })
+        } else {
+            Err(Refused::not_found())
+        }
+    }
+}
+
+// A real app asks its store for a membership with this team and this viewer.
+async fn is_member(team: &str, viewer: &Viewer) -> bool {
+    (team, viewer.name.as_str()) == ("red", "ada")
+}
+
+// Every route of a team, those added later too, is for its members only.
+#[corten::routes(caller = Member)]
+mod url {
+    #[route("/t/{team}", get = team)]
+    pub struct Team<'a> { pub team: &'a str }
+
+    #[route("/t/{team}/board/{id}", get = board)]
+    pub struct Board<'a> { pub team: &'a str, pub id: u32 }
+}
+
+// Not for members only, so a module of its own.
+#[corten::routes(area = SignIn)]
+mod open {
+    #[route("/sign-in", get = sign_in)]
+    pub struct SignIn;
+}
+
+async fn team(Caller(member): Caller<Member>, _: Params<url::Team<'_>>) -> String {
+    format!("{}, seen by {}", member.team, member.viewer.name)
+}
+
+async fn board(Caller(member): Caller<Member>, at: Params<url::Board<'_>>) -> corten::Result<String> {
+    // Is there such a board in this team? The caller says nothing of it, so the handler asks.
+    if at.id != 7 {
+        return Err(corten::Error::not_found());
+    }
+    Ok(format!("board {} of {}", at.id, member.team))
+}
+
+async fn sign_in() -> &'static str {
+    "Sign in"
+}
+# let _ = App::new(url::router()).area(open::area).router();
+```
+
+| Asked by `ada`, a member of `red` | Answer |
+|---|---|
+| `/t/red`, `/t/red/board/7` | the page |
+| `/t/blue`, a team that exists and is not hers | 404 |
+| `/t/nowhere`, no team | the same 404 |
+| `/t/red/board/8`, no such board in her team | 404, from the handler |
+
+1. Someone signed out is sent to sign in for all of these, whether the team exists or not, since
+   the viewer is found first. The answers of a private and a missing team are the same to the
+   header; how long the store takes is the app's to keep alike, which one query does.
+2. The route matched must start with `R`'s path, whole segments with the same parameter names:
+   `/t/{team}/board/{id}` is under `/t/{team}`, and `/team/{team}` and `/t/{slug}` are not. On a
+   route that is not under it, the caller is the app's mistake: a 500 with the reason in the log,
+   for `Option<Caller<Member>>` too. So it is, on every route, for an `R` with a query field that a
+   request must send (only the path is read, so give `R` none, or optional ones), and on a request
+   whose `Signal` an extractor or a middleware took out. A test that sends each route once finds it.
+3. A value that does not parse as its parameter's type (`/orgs/seven` for a `u32`) is
+   `Refused::not_found()`: it names no record.
+4. Read the address this way and not from `parts.uri`, which a middleware may have changed. The
+   caller is found once for a request's own address. An MCP tool made from a route
+   (`from_route`) finds the route's caller for the team its call names, whatever caller the
+   endpoint found; the tools of an endpoint at `/mcp` take a caller that needs no address.
+5. The caller answers for the team and nothing below it. A handler that loads a board asks for it
+   by its team and its id, so that `/t/red/board/7` never shows another team's board 7.
+6. The error page's `Option<Caller<Member>>` is the member the handler or a middleware found, and
+   `None` when neither looked.
+7. A page whose layout shows the team takes `Caller<Member>` in its handler, and `Member` holds the
+   team: a navigation keeps the layout that is on the page unless the handler's caller differs, so
+   if only the layout read the caller, going to another team would leave the old one in the header.
+8. Where every page of a team has one caller, its routes are a module with `caller = Member`, as here.
+   Where some have another (settings for the owners alone), each caller's routes are a module of
+   their own, and the modules are one area at the plain path before the parameter (`/t`), since an
+   area's prefix takes no parameters: [Pages for members of a team](../start/members.md) is that app.
 
 [examples/auction-room](../../examples/auction-room) refuses each way: its `Identify` sends someone
 signed out to sign in, answers `Refused::unavailable` when its SQLite store cannot answer, and
@@ -4731,8 +5664,9 @@ How the common cases look:
 | A page in an area that another permission opens (`/account/purchases/{id}/review`) | a second module in the area with its own caller, `.area(\|area\| reviews::area(orders::area(area)))` |
 | Anyone reads, signed-in users write (reviews, a price alert posted back to its page) | the `get` handler takes `Option<Caller<Viewer>>`, the `post` handler `Caller<Viewer>` |
 | Private everywhere (an internal tool) | `caller = Staff` on the app's routes module, and the sign-in route (and any webhook) in a module without it |
+| A team's or tenant's pages (`/t/{team}/..`) | `caller = Member` on their routes module, whose `identify` reads `{team}` with `Params::of` ([above](#who-is-asking)); with a stricter caller for some, two modules of one area at `/t` ([a whole app](../start/members.md)) |
 | An API only some callers may use | handlers that take `Caller<Partner>` and return `JsonResult<T>` |
-| Only the author edits, members see their organization's records | the handler, which loads the record |
+| Only the author edits, members see their organization's records at an address that does not name it | the handler, which loads the record |
 | A payment provider's scripts and frames, or style attributes in rich text, on some pages | an area with `.policy(..)` ([below](#a-policy-for-part-of-the-app)) |
 
 ### A policy for part of the app
@@ -4902,8 +5836,11 @@ the least any of them allows, and like a CSP source a changed policy gives the a
 own shell key. An `App::api` under the area sends its stricter policy too. An answer that brings a
 policy of its own (a relayed service's redirect, a handler's response) sends the least of its and
 the area's, read as the browser reads it (every line, the last token it knows): `no-referrer` is
-kept, `origin` becomes `strict-origin`, and `unsafe-url` gives the area's. A `<meta name="referrer">`
-in the page applies only from where the parser reaches it, after the layout's own requests, so use
+kept, `origin` becomes `strict-origin`, and `unsafe-url` gives the area's. A handler's own policy
+counts only when the browser loads its page in full: a page reached by a link the runtime follows
+is drawn into the document already open, which keeps the policy it was loaded with. A link into an
+area with another policy loads in full, for its other shell key. A `<meta name="referrer">`
+in the page applies only from where the parser reaches it, after the layout's own requests. So use
 the area:
 
 ```rust,ignore
@@ -4945,7 +5882,11 @@ its upstream sent, as it keeps its CSP; one that brought none gets Corten's. A l
 middleware or a handler sets goes after Corten's, and the browser reads the lines as one list in which a
 feature's last entry counts, so the middleware denies more than `Feature` names
 (`fullscreen=()`); one that names a feature Corten denies (`camera=(self)`) allows it there, so
-allow a feature with `allow_feature` instead. A line must be valid structured-field syntax
+allow a feature with `allow_feature` instead. The browser holds a document to the line it was loaded
+with. So a line that only some pages send does not count for one the runtime draws after a followed
+link or a form's redirect, and one it was loaded with still counts for the pages drawn next: mark the
+links to such pages and the links on them `data-reload`, and do not rely on the line after a form's
+redirect. A line must be valid structured-field syntax
 (`feature=()` or `feature=(self "https://a.example")`): Chromium drops the whole header when one
 line does not parse (the old `Feature-Policy` form `fullscreen 'none'`, say), every denial with
 it, and logs "Parse of permissions policy failed".
@@ -5037,7 +5978,7 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 
 | `Failure` | When | Status |
 |---|---|---|
-| `NotFound` | no route has the URL, or the handler returned a 404 | 404 |
+| `NotFound` | no route has the URL, the handler returned a 404, or `Refused::not_found()` | 404 |
 | `WrongMethod` | the route has the URL but not the method, which the app implements elsewhere (`Allow` is kept) | 405 |
 | `UnknownMethod` | the route has the URL and no route in the app has the method (no `Allow`), and the router's 501 still has an ended body of known zero size; an otherwise empty 501 from a handler or middleware is `Failed`; unencoded plain text held in memory is `Rejected` and other bodies are kept as written | 501 |
 | `CrossSite` | a write another site sent, refused before anything else ran | 403 |
@@ -5047,7 +5988,31 @@ Every way a request can fail is a `Failure`, given to the app's error page for a
 | `Failed { status, detail }` | the handler returned an `Error`, or the deadline passed while it waited for the client to send the body | 500, or its status; 408 for the body |
 | `Panicked { detail }` | the handler panicked | 500 |
 | `TimedOut` | the handler ran past its deadline (`App::deadline`, or its area's or API's), not waiting for the body | 503 |
-| `Offline` | the PWA's offline page | 200, so the worker keeps it |
+| `Offline` | the PWA's offline page | 200, so the worker keeps it; its own failure's where the page cannot be drawn |
+
+With the service worker in control of the page, a link the runtime follows offline shows the offline
+page, except under a `network_only` path. A link to a [`Public`](#caching) page shows the browser's
+cached copy instead while the browser may still use it, its `stale_while_revalidate` time included.
+After a write the runtime sent in that tab, such a link shows the offline page, not a copy from before
+the write. The runtime does not know of a write from another tab, a script's own `fetch` or a form the
+browser sent itself.
+
+The service worker asks for the offline page without cookies or HTTP credentials, since it shows
+the one copy to everyone who uses the browser: a language or theme a cookie holds is not in it. On
+the error page drawn for `Offline`, a `Caller` lookup finds no one, in the page and its layout,
+whoever a middleware found before, and no layout read is drawn. One that must have a caller cannot
+be drawn there: after a refusal the worker is installed without an offline page. After one with
+`429`, or a lookup that failed (`503`), it is not installed, on any load until that is mended, and
+an earlier worker that is active stays. Take `Option<Caller<..>>`. The request still passes the
+app's middleware, and what one provides with `Signal::provide` is drawn, as is a `ClientIp`
+(behind a proxy too), so do not draw a visitor's name or address from either on that page. A route of
+your own at the page's path is drawn as any page is. Behind a login proxy, or a bot check
+that answers a request without cookies with a `403`, let the page's path through: where a request
+without credentials gets a redirect or a `4xx` other than `429`, or the server takes no connection
+without a client certificate, or the network fails the new connection the request needs while the
+page's own still answers, the worker is installed with no offline page, and offline the browser
+shows its own error until the next deploy's worker asks again. Chromium offers a client certificate
+it has even here, so do not draw on that page who holds one.
 
 When a handler or middleware sends its own nonempty error body, a browser gets the error page
 for `Content-Type: text/plain` held in memory, regardless of case or parameters. The error filter
@@ -5088,8 +6053,8 @@ to. CloudFront's stock `5xxErrorRate` and Cloudflare's error-rate notifications 
 apart, since neither filters by method (Cloudflare's Monitors may; the deploy guide says what to
 check); an alert built from access logs leaves out `status = 501 AND method not in the app's served methods` (the methods
 its routes name, with `GET`, `HEAD` and `OPTIONS`), which hides neither a handler's `501` to
-a method it serves nor any other 5xx. An app with an `any` route answers no such `501` and
-leaves nothing out ([Deploying](deploy.md#monitoring)).
+a method it serves nor any other 5xx. An app with an `any` route without `unchecked_origin` answers no
+such `501` and leaves nothing out ([Deploying](deploy.md#monitoring)).
 
 Without `App::error_page`, a browser's failure is Corten's plain document: no stylesheet of the app's, no
 navigation. That is right for an API or a first sketch; an app with a layout sets one so a failure
@@ -5100,16 +6065,24 @@ at startup.
 The error page keeps the headers the failed response had (a request id, `Retry-After`,
 `WWW-Authenticate`, `Server-Timing`, `Allow`), so what a handler or a middleware said about a
 failure still reaches the client. The ones that described the old body (`Content-*`, `ETag`,
-`Last-Modified`) and `Cache-Control` are the error page's own, and a header the error page sets
-wins, except a `Cache-Control` that names `no-store` (`NoStore`, `no_store` on its route, or one written by hand, on any
-of its lines and however a cache could find it): the failure said nothing may keep it, so the
-error page goes out `no-store`. It is `private, no-store` for `NoStore` and `no_store`, whatever a
-middleware made of the failure's header, and on a page Corten never lets be shared
-([Caching](#caching): in place of a failure Corten made rather than a handler, a refusal, or the router's own
-404, 405, 501 or a named post's 400), where a `no-store` written by hand goes out so as well and none of the failure's
-CDN caching headers is kept. On the page for a handler's own failure, a `no-store` written by hand
-does not add `private` unless the page is personal. The replacement page keeps its own
-`no-transform` if it set one; it does not inherit that directive from the discarded body.
+`Last-Modified`) and `Cache-Control` are the error page's own. Every `Set-Cookie` of both goes out,
+the page's last, so where both set the same cookie a browser keeps the page's. Any other header the
+error page sets wins, except where the failure names `private` or `no-store`: in its
+`Cache-Control` or a [CDN caching
+header](#caching), on any line and however a cache could find it (`private="set-cookie"`, and a
+`private` beside `public`, included). Whoever wrote that said no shared cache may keep the failure,
+so the error page goes out `private, no-cache`, whatever the page says of caching itself (a lifetime
+for the browser alone, as in `private, max-age=60`, goes too), with no CDN caching header, the
+page's own or a middleware's. It is `private, no-store` where the failure's `Cache-Control` or the
+page's names `no-store`. A CDN caching header speaks to shared caches alone, so a
+`CDN-Cache-Control: no-store` that a middleware writes on everything does not stop the browser from
+keeping the page. A
+failure another Corten app sent, relayed inline, usually names `private`: that app's default does.
+Only those two words carry over: a failure's `no-cache`, `max-age=0` or `s-maxage=0` says nothing of
+the page, so an error page that sets a lifetime of its own is kept for that long.
+A `NoStore` answer's page, or a `no_store` route's, is `private, no-store` whatever a middleware
+made of the failure's header. The page keeps its own `no-transform` if it set one; it does not
+inherit that directive from the discarded body.
 
 If Corten observes the error page draw a new submit key in one of its polls, the response follows
 the same [cache policy as other answers that draw a key](#caching): `private, no-cache` (or
@@ -5163,20 +6136,30 @@ its page should say instead of silently drawing a catch-all page for a new statu
 named variants in one arm with `failure.default_text()` to use the default page's English
 title and message in your own layout ([design Choice 67](../design.md#choice-exhaustive-failure)).
 
-Its extractors see the request's URL, `Cookie`, `Authorization`, `Accept-Language` and mode,
-not its body (a body extractor does not compile). The caller is looked up only when the error
+Its extractors see the request's URL, `Cookie`, `Authorization` (but for `Offline`, which has
+neither), `Accept-Language` and mode, not its body (a body extractor does not compile). A
+`HeaderMap` compiles there and holds those headers alone: any other, one the client sent (`Host`) or
+one a layer or a middleware added to the request (`X-Request-Id`), is missing from it, and nothing
+says so. `ClientIp` there is the visitor's address behind a listed proxy too. It is found as the
+request comes in, so a middleware that changes `X-Forwarded-For` or gives a `PeerAddr` changes what
+the handler reads and not this. If your proxy passes on an `X-Forwarded-For` the client wrote and a
+middleware corrects it, the address here is still the one the client wrote: do not limit, block or
+log by it, nor identify a `Caller` by it (`identify` runs for the error page too, and a layout read
+there finds the same address). Have the proxy, or a layer outside the app (`App::layer`), set the
+header right instead. The caller is looked up only when the error
 page takes one and only for a failure: an unknown URL looks it up once, and a handler that read
 it and then failed (refused, say) gives the error page the caller it found, with no second
 lookup: the page shows who the handler saw (a sign-out that removed the session and then failed
 still shows them signed in), and a lookup that failed because the store was down is not tried
 again. A middleware's own request extensions do not reach it: the handler took that request,
-and keeping them for a failure would copy every request's. Who is asking is a `Caller`, and a
+and keeping them for a failure would copy every request's. A value a middleware makes for the page
+(a request id to quote to support) is given with `signal.provide(id)` and read here with
+`req.provided::<Id>()`, as in [the middleware example](#your-own-middleware); it is `None` for a
+write another site sent, which is refused before the middleware. Who is asking is a `Caller`, and a
 trace span goes in `App::layer`, around the error page too. Start the span there, name it
 from `MatchedPath` in middleware when a route matches, and record the final status back in
-the layer. A request id a middleware makes can
-go on the answer as a header (which the error page keeps), but the page's body cannot show it.
-When the lookup itself fails, an optional caller is `None` there, so the page is drawn signed
-out rather than not at all. Keeping the credentials for it is measured below.
+the layer. When the lookup itself fails, an optional caller is `None` there, so the page is drawn signed
+out rather than not at all.
 
 `failure.detail()` is what went wrong, under `corten dev` only; in production it is logged as
 the error itself, so Corten's log line names each error under the message as `error.sources`
@@ -5195,18 +6178,11 @@ A JSON route's failures, a data client's and every failure under `App::api` are 
 Problem Details document instead
 (`application/problem+json`, `{"title","status","detail"}`).
 
-When the error page came to take extractors (callgrind, release build, in-process `oneshot`,
-the difference between 1,200 and 200 requests over 1,000, three runs each, a minimal app with
-the default error page):
-
-| Request | Before | After |
-|---|---|---|
-| a small page, full document | 21,100 (20,836-21,155) | 21,201 (21,150-21,203) |
-| the same page with a cookie | 21,639 (21,601-21,654) | 22,030 (21,713-22,087) |
-| a page whose handler reads who is asking | 24,969 (24,955-24,992) | 25,369 (25,346-25,395) |
-| unknown URL, HTML 404 page | 20,650 (20,650-20,716) | 26,122 (26,097-26,150) |
-
 A page keeps the request's credentials for the error page (two header lookups and a reference
-count each); a failure rebuilds the request for the error page's extractors and runs them.
-
-The cost of a request through all of this is measured in [the request path](#the-request-path).
+count each); in an app with a layout read, or whose error page takes `ClientIp`, a `Caller` or an
+extractor of its own, it also keeps what tells the visitor's address, behind a listed proxy the
+`X-Forwarded-For`. A failure rebuilds the request for the error page's extractors and runs them. When the
+error page came to take extractors, an unknown URL's HTML 404 page went from 20,650 to 26,122
+instructions, and a small page from 21,100 to 21,201.
+[Performance](../performance.md#the-error-page) has both counts, and those of a request through
+[all the stages](../performance.md#the-request-path).

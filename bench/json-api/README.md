@@ -125,18 +125,17 @@ timestamp. The runner derives the schedule from the exact lifetime and requires 
 complete acquisition for each full slot. A final partial slot can contribute a
 sample only if the entire acquisition fits. A successful read that may have
 started before exit but whose bracket crosses it can be omitted only after its
-identity, clocks and CPU counter agree with the preceding read. A resource read
-whose bracket starts at or after exit fails the phase, as does a process or
-cgroup disappearance during the read, even in the last partial slot. Before
-reading any counters, an absent PID directory or an opening process check that
-finds the same process already exiting can end sampling. This requires an exact,
-clean Docker exit for the same start, a matching final receipt, and no missing
-full slot. No wall-clock inference excuses a failed counter read. The
-attached client's exit stops new reads without waiting for its output pipes to
-close. A late scheduler wake without a read is acceptable only if no full slot
-is missing. The existing
-five-second bound applies at both edges and across gaps. At least two observations are needed for a timed
-phase to qualify; a very short diagnostic run may end too early to prove headroom.
+identity, clocks and CPU counter agree with the preceding read. A completed read
+whose bracket starts at or after exit fails the phase. A process gone before the
+read, or the same process exiting before or during it, can end sampling; counters
+from an unfinished read are discarded. This requires an exact, clean Docker exit
+for the same start, a matching final receipt, and no missing full slot. A read
+that fails while that process is alive fails the phase, and no wall-clock
+inference excuses it. The attached client's exit stops new reads without waiting
+for its output pipes to close. A late scheduler wake without a read is acceptable
+only if no full slot is missing. The existing five-second bound applies at both
+edges and across gaps. At least two observations are needed for a timed phase to
+qualify; a very short diagnostic run may end too early to prove headroom.
 CPU is the upper bound on percent of a core: the difference in cgroup
 `usage_usec` divided by the shortest possible elapsed interval (times 100 after
 unit conversion). The first observation anchors CPU without inventing a value
@@ -223,9 +222,9 @@ can lack that evidence. Capture allows 1,800 ms after k6 exits for two delayed
 ticks and the recorder's short tail. The runner requires both ticks and at least 1,300 ms.
 The final, possibly merged interval must start after load so it cannot hide a peak.
 Whole-container sampled and counted CPU must also stay below 160% (80% of two cores). An idle worker
-cannot offset a busy one. This per-process bound is what covers an uneven split: Node's cluster
-hands each worker whole connections, not requests, so with few long-lived k6 connections one worker
-can serve most or all reads. That worker then reaches its own bound first. A busy upstream row received
+cannot offset a busy one. This per-process bound is what covers an uneven split: the coordinator
+hands the workers whole connections in turn, not requests, so an app that reads mostly over a few of
+its connections can still leave one worker with most or all reads. That worker then reaches its own bound first. A busy upstream row received
 while stopping the sampler can fail headroom without contributing to the reported statistics.
 The runner refuses, before it creates a result folder or container, a `JSON_API_API_CPUS`
 naming fewer than two CPUs, or an unpinned host with fewer than two: two workers sharing

@@ -19,7 +19,8 @@ const fdPath = (fd) => `/proc/self/fd/${fd}`;
 const same = (actual, expected, message) => assert.ok(isDeepStrictEqual(actual, expected), message);
 export class LoadResourceLifetimeEnded extends Error {}
 export class LoadProcessAbsentBeforeRead extends LoadResourceLifetimeEnded {}
-export class LoadProcessExitedBeforeCounters extends LoadResourceLifetimeEnded {
+// This exact process ended before the acquisition completed, so it yields no row.
+export class LoadProcessExited extends LoadResourceLifetimeEnded {
   constructor(processObject, startTicks) {
     super("load process identity unavailable at exit");
     this.processObject = processObject;
@@ -110,7 +111,7 @@ const linux = {
         return fn({ identity() { samePath(path, fd); return inode(fd); }, read: (name) => readSmall(`${fdPath(fd)}/${name}`) });
       });
     } catch (error) {
-      // Only the first PID-directory open can prove no acquisition began.
+      // A failed first open proves no acquisition began.
       if (!opened && error?.code === "ENOENT") throw new LoadProcessAbsentBeforeRead("load PID absent before opening its process directory", { cause: error });
       throw error;
     }
@@ -138,16 +139,13 @@ function readCount(text, field) {
   assert.ok(rows.length === 1 && /^\d{1,16}$/.test(value) && natural(Number(value)), `missing/malformed load kernel counter ${field}`);
   return Number(value);
 }
-function processSnapshot(proc, pid, opening = false) {
+function processSnapshot(proc, pid) {
   const processObject = proc.identity(), stat = proc.read("stat"), close = stat.lastIndexOf(")");
   // /proc/PID/stat's comm may contain spaces and parentheses; starttime is field 22.
   const fields = stat.slice(close + 2).trimEnd().split(" ");
   assert.ok(stat.startsWith(`${pid} (`) && close > 0 && stat[close + 1] === " "
     && /^[1-9]\d{0,19}$/.test(fields[19] ?? ""), "load process identity unavailable");
-  if (/^[ZXx]$/.test(fields[0])) {
-    if (opening) throw new LoadProcessExitedBeforeCounters(processObject, fields[19]);
-    throw new LoadResourceLifetimeEnded("load process identity unavailable at exit");
-  }
+  if (/^[ZXx]$/.test(fields[0])) throw new LoadProcessExited(processObject, fields[19]);
   assert.ok(/^[RSDTtIWPK]$/.test(fields[0]), "load process identity unavailable");
   const path = /^0::(\/[^\n]+)\n$/.exec(proc.read("cgroup"))?.[1];
   return { pid, processObject, startTicks: fields[19], path };
@@ -159,25 +157,47 @@ function groupSnapshot(group) {
   return { mount, groupObject, populated: true };
 }
 
+const gone = (error) => ["ENOENT", "ESRCH", "ENODEV"].includes(error?.code);
+// The open directory names one process for good: its stat shows that process
+// exiting, or cannot be read once the process is reaped.
+function processEnded(proc, startTicks) {
+  let stat;
+  try { stat = proc.read("stat"); }
+  catch (error) { return error?.code === "ENOENT" || error?.code === "ESRCH"; }
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).trimEnd().split(" ");
+  return /^[ZXx]$/.test(fields[0]) && fields[19] === startTicks;
+}
+
 export function acquireLoadResources({ id, pid, sequence, previous }, source = linux) {
   assert.ok(containerId(id) && positive(pid) && natural(sequence), "exact load container, live PID and sequence required");
   const begin = source.clock();
   const read = (proc) => {
-    const processBefore = processSnapshot(proc, pid, true);
-    return source.withGroup(pathParts(processBefore.path, id), (group) => {
-      const before = { ...processBefore, ...groupSnapshot(group) };
-      const usageUsec = readCount(group.read("cpu.stat"), "usage_usec");
-      const memory = group.read("memory.current"), inactiveFile = readCount(group.read("memory.stat"), "inactive_file");
-      assert.ok(/^\d{1,16}\n$/.test(memory) && natural(Number(memory)), "missing/malformed load memory.current");
-      const groupAfter = groupSnapshot(group), after = { ...processSnapshot(proc, pid), ...groupAfter };
-      return { before, after, usageUsec, memoryCurrent: Number(memory), inactiveFile };
-    });
+    let processBefore;
+    try { processBefore = processSnapshot(proc, pid); }
+    catch (error) {
+      if (gone(error)) throw new LoadProcessAbsentBeforeRead("load PID absent before reading its resources", { cause: error });
+      throw error;
+    }
+    try {
+      return source.withGroup(pathParts(processBefore.path, id), (group) => {
+        const before = { ...processBefore, ...groupSnapshot(group) };
+        const usageUsec = readCount(group.read("cpu.stat"), "usage_usec");
+        const memory = group.read("memory.current"), inactiveFile = readCount(group.read("memory.stat"), "inactive_file");
+        assert.ok(/^\d{1,16}\n$/.test(memory) && natural(Number(memory)), "missing/malformed load memory.current");
+        const groupAfter = groupSnapshot(group), after = { ...processSnapshot(proc, pid), ...groupAfter };
+        return { before, after, usageUsec, memoryCurrent: Number(memory), inactiveFile };
+      });
+    } catch (error) {
+      if ((error instanceof LoadResourceLifetimeEnded || gone(error)) && processEnded(proc, processBefore.startTicks))
+        throw new LoadProcessExited(processBefore.processObject, processBefore.startTicks);
+      throw error;
+    }
   };
   let raw;
   try { raw = source.withProcess(pid, read); }
   catch (error) {
     // A wall-clock step must not make an otherwise required slot look optional.
-    if (previous && (error instanceof LoadProcessAbsentBeforeRead || error instanceof LoadProcessExitedBeforeCounters)) {
+    if (previous && (error instanceof LoadProcessAbsentBeforeRead || error instanceof LoadProcessExited)) {
       const end = source.clock();
       clockDelta(begin, end);
       for (const prior of [previous.begin, previous.end]) {

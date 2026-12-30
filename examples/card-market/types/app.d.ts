@@ -24,12 +24,6 @@ export interface Field {
   value: string;
 }
 
-/** Which item, for `items.get`. */
-export interface ItemId {
-  /** Item id, like item_17. */
-  id: string;
-}
-
 export interface ItemInput {
   /** The email address to send the alert to. */
   email: string;
@@ -39,6 +33,11 @@ export interface ItemInput {
   target_price: string;
   /** The item's title as the form shows it; the message uses the item's own, so it may be left out. */
   title?: string;
+}
+
+export interface ItemJsonInput {
+  /** Item id, like item_17. */
+  id: string;
 }
 
 export interface ItemView {
@@ -106,7 +105,7 @@ declare module "corten/views" {
 declare module "corten/tools" {
   interface Tools {
     "alerts.create": { input: ItemInput; output: AlertSet };
-    "items.get": { input: ItemId; output: ItemView };
+    "items.get": { input: ItemJsonInput; output: ItemView };
   }
 }
 

@@ -1,5 +1,15 @@
 # Go benchmark version refresh
 
+## Alpine 3.25.1 rebuild, 2026-12-22
+
+Both Gin recipes move the builder index from
+`sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1` to
+`sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa`.
+Docker Hub reports the new index pushed at 2026-12-17T19:23Z, past the
+2026-12-19T14:15:10Z cutoff. The rebuild changes the future builder OS input,
+not the Go version or module locks. Earlier results keep their measured
+inputs, and no performance claim is made.
+
 ## Alpine 3.25 builder for Gin
 
 Checked 2026-12-11 against the [official Go image on Docker Hub](https://hub.docker.com/v2/repositories/library/golang/tags/1.27.5-alpine3.25).

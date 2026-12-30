@@ -94,8 +94,15 @@ mod api {
     pub struct ApiDoc;
 
     /// An item as JSON (the same data the page shows).
-    #[route("/api/items/{id}", get = app::item_json)]
+    #[route(
+        "/api/items/{id}",
+        get = app::item_json,
+        tool = "items.get",
+        tool_description = "Item detail: title, market summary, listings sorted by price, and buy offers.",
+        tool_output = crate::app::ItemJsonOutput
+    )]
     pub struct ItemJson<'a> {
+        /// Item id, like item_17.
         pub id: &'a str,
     }
 

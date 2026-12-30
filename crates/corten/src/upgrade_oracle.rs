@@ -14,8 +14,37 @@ pub(super) struct TunnelHyper(pub(super) HyperRequest);
 #[derive(Clone)]
 pub(super) struct HyperCommit(pub(super) HyperRequest, pub(super) Selection, pub(super) Subprotocol);
 
-pub(super) type StartHyper = Box<dyn FnOnce(OnUpgrade) + Send>;
+pub(super) type StartHyper = Box<dyn FnOnce(OnUpgrade, ServerStop) + Send>;
 pub(super) type HyperWork = (OnUpgrade, StartHyper);
+
+/// [`start`] on hyper's upgrade, once hyper has sent the head.
+pub(super) fn start_hyper<F, Fut>(run: F) -> StartHyper
+where
+    F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    Box::new(|on, stop| {
+        tokio::spawn(async move {
+            let Ok(upgraded) = on.await else { return };
+            run(Stream(StreamIo::Hyper(TokioIo::new(upgraded))), Signal::handoff(stop)).await;
+        });
+    })
+}
+
+impl HyperRequest {
+    /// [`Connect::tunnel`]'s claim: the endpoint admitted this offer, and nothing has claimed it.
+    pub(super) fn claim<F, Fut>(&self, run: F) -> bool
+    where
+        F: FnOnce(Stream, Signal) -> Fut + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let mut pending = self.0.pending.lock().expect("never poisoned");
+        let Pending::Open(handle) = &mut *pending else { return false };
+        let Some(on) = handle.take() else { return false };
+        *pending = Pending::Work((on, start_hyper(run)));
+        true
+    }
+}
 
 /// The end of a request's offer on hyper's connection that the future handing hyper its answer
 /// holds, as [`Offered`] is the own connection's. Dropped with that future, it drops the work
@@ -51,12 +80,12 @@ impl HyperOffer {
     }
 
     /// Commit only the offer admitted by the endpoint for this wire request.
-    fn commit_tunnel(&self, commit: Option<&TunnelCommit>) -> bool {
+    fn commit_tunnel(&self, commit: Option<&TunnelCommit>, stop: ServerStop) -> bool {
         match (self.0 .0.close(), commit) {
             (Pending::Work((on, start)), Some(TunnelCommit(Registered::Hyper(request))))
                 if Arc::ptr_eq(&self.0 .0, &request.0) =>
             {
-                start(on);
+                start(on, stop);
                 true
             }
             _ => false,
@@ -91,12 +120,19 @@ impl Drop for HyperOffer {
 /// becomes an empty 500 that closes, as on the own connection. Only a 101 with no marker at all
 /// (a raw hyper upgrade) is hyper's.
 #[cold]
-pub(crate) fn finish_hyper<B>(offer: Option<&HyperOffer>, res: &mut http::Response<B>, empty: impl FnOnce(&mut B))
-where
+pub(crate) fn finish_hyper<B>(
+    offer: Option<&HyperOffer>,
+    res: &mut http::Response<B>,
+    stop: ServerStop,
+    empty: impl FnOnce(&mut B),
+) where
     B: http_body::Body,
 {
     let commit = res.extensions_mut().remove::<HyperCommit>();
     if commit.is_none() && res.extensions().get::<Commit>().is_none() {
+        if let Some(access) = res.extensions_mut().remove::<crate::access::Deferred>() {
+            access.write(res.status());
+        }
         return;
     }
     let access = res.extensions_mut().remove::<crate::access::Deferred>();
@@ -111,7 +147,7 @@ where
         headers.remove(header::TRANSFER_ENCODING);
         empty(res.body_mut());
         if let Pending::Work((on, start)) = offer.0 .0.close() {
-            start(on);
+            start(on, stop);
         }
     } else {
         let headers =
@@ -127,16 +163,21 @@ where
         }
     }
     if let Some(access) = access {
-        access.write(res);
+        access.write(res.status());
     }
 }
 
 /// Finish an HTTP/1.1 CONNECT at the wire, after every app layer. RFC 9931 section 8 requires
 /// a refusal to close without interpreting any following bytes as another HTTP request.
 #[cold]
-pub(crate) fn finish_hyper_connect(offer: Option<&HyperOffer>, request_version: Version, res: &mut Response) -> bool {
+pub(crate) fn finish_hyper_connect(
+    offer: Option<&HyperOffer>,
+    request_version: Version,
+    res: &mut Response,
+    stop: ServerStop,
+) -> bool {
     let status = res.status();
-    let switched = status.is_success() && offer.is_some_and(|offer| offer.commit_tunnel(res.body().tunnel_commit()));
+    let switched = status.is_success() && offer.is_some_and(|offer| offer.commit_tunnel(res.body().tunnel_commit(), stop));
     let access = res.extensions_mut().remove::<crate::access::Deferred>();
     if switched {
         res.headers_mut().remove(header::CONTENT_LENGTH);
@@ -160,7 +201,7 @@ pub(crate) fn finish_hyper_connect(offer: Option<&HyperOffer>, request_version: 
         }
     }
     if let Some(access) = access {
-        access.write(res);
+        access.write(res.status());
     }
     switched
 }

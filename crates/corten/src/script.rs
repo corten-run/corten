@@ -49,11 +49,11 @@
 //! - Inside `on:...={..}`, four names are the browser's: `event`, `target` (the element with the
 //!   `on:`), `signal` (aborts when that element leaves the page) and `scope` (the root element of
 //!   the component that made the handler). Their types come from the event and the tag.
-//! - Other arguments are values, sent as JSON: strings, numbers, booleans, typed routes (their
-//!   URL), and with feature `json` anything `ToJson`. `data-on` is a single-quoted attribute, so
-//!   the JSON's quotes are written as they are, and a list of a few hundred records for a script
-//!   (a set it searches and sorts) costs about its JSON's size; only `&`, `'`, `<` and `>` are
-//!   written as entities.
+//! - Other arguments are values, sent as JSON: strings, numbers, booleans, links (their URL: a
+//!   typed route, a `&dyn Href`), and with feature `json` anything `ToJson`. `data-on` is a
+//!   single-quoted attribute, so the JSON's quotes are written as they are, and a list of a few
+//!   hundred records for a script (a set it searches and sorts) costs about its JSON's size; only
+//!   `&`, `'`, `<` and `>` are written as entities.
 //! - `on:connect` runs when the element joins the page (its `signal` aborts when it leaves).
 //! - `on:document:keydown` runs for that event anywhere on the page while the element is on it,
 //!   after the handlers on the event's path (unless one stopped it), as a listener on the
@@ -2073,6 +2073,9 @@ pub struct Field {
 /// # }
 /// ```
 ///
+/// A `bool` is the word `true` or `false` in a `value`, on any element, as `html!` writes it there,
+/// and a boolean in the view. In every other attribute it is the attribute, there or not.
+///
 /// A number property is a JavaScript number in the page, so debug builds stop a value past 2^53
 /// (`Order { id: u64::MAX }` panics), as they do for a handler's number argument:
 ///
@@ -2395,9 +2398,18 @@ pub(crate) enum Found<'a> {
     /// A module named by a string: `at` is where the name starts in the source. `clause` is what a
     /// static `import` or `export .. from` takes (empty for `import "x"`), None for `import("x")`.
     /// `keyword` is where the statement's `import` or `export` starts.
-    Named { at: usize, name: &'a str, clause: Option<&'a str>, keyword: usize },
+    Named {
+        at: usize,
+        name: &'a str,
+        clause: Option<&'a str>,
+        #[cfg(feature = "agent")]
+        keyword: usize,
+    },
     /// An `export` keyword, at `at`: a declaration's, a list's or a re-export's (which is `Named` too).
-    Export { at: usize },
+    Export {
+        #[cfg(feature = "agent")]
+        at: usize,
+    },
     /// `import.meta`.
     Meta,
     /// An `import(..)` whose name is not a literal.
@@ -2460,6 +2472,7 @@ pub(crate) fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>))
                         at: i + 1,
                         name: &source[i + 1..end - 1],
                         clause,
+                        #[cfg(feature = "agent")]
                         keyword: statement.saturating_sub("import".len()),
                     });
                 } else if last == Token::ImportCall {
@@ -2510,7 +2523,10 @@ pub(crate) fn scan_imports<'a>(source: &'a str, mut each: impl FnMut(Found<'a>))
                     }
                     "export" => {
                         statement = i;
-                        each(Found::Export { at: start });
+                        each(Found::Export {
+                            #[cfg(feature = "agent")]
+                            at: start,
+                        });
                         Token::Punct
                     }
                     "return" | "typeof" | "instanceof" | "in" | "of" | "new" | "delete" | "void" | "throw" | "case" | "do"
@@ -2661,6 +2677,27 @@ pub trait DomEvent {
 /// Pass the bundle to the part from both the owner and the patch
 /// handler. Both renders write the owner-qualified name. The part must be under the owner's
 /// root, and its patch ID must identify the instance, not just the component type.
+///
+/// In the owner itself the name is the plain ref its declaration says, so it also fits a child's
+/// `Ref<El>` prop:
+///
+/// ```
+/// use corten::{prelude::*, script::Ref};
+///
+/// #[component]
+/// fn Total(total: Ref<el::HTMLOutputElement>) -> impl Render {
+///     html! { <output ref={total}></output> }
+/// }
+///
+/// #[component(js)]
+/// fn CountBadge() -> impl Render {
+///     let out: Ref<el::HTMLOutputElement> = refs();
+///     html! { <div><Total total={out} /></div> }
+/// }
+/// # fn main() {
+/// assert_eq!(CountBadge {}.to_html(), r#"<div data-scope="count-badge"><output data-ref="out"></output></div>"#);
+/// # }
+/// ```
 ///
 /// Only the declaring component's bundle fits a part that takes it:
 ///
@@ -2881,7 +2918,51 @@ pub enum Keyed {}
 /// # }
 /// ```
 ///
-/// Rows of another view, or anything else beside the rows, do not compile:
+/// A list the server draws empty, for the script to fill, keeps its loop, which says whose rows it
+/// holds:
+///
+/// ```
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn OrderRow(id: u32) -> impl Render {
+///     html! { <tr key={id}><td>{id}</td></tr> }
+/// }
+///
+/// #[component(js)]
+/// fn OrderList() -> impl Render {
+///     let body = refs();
+///     html! {
+///         <table on:dblclick={js::clear(body)}>
+///             <tbody ref={body}>for id in [0; 0] { <OrderRow id={id} /> }</tbody>
+///         </table>
+///     }
+/// }
+///
+/// # fn main() {
+/// assert!(OrderList {}.to_html().contains(r#"<tbody data-ref="body"></tbody>"#));
+/// # }
+/// ```
+///
+/// and does not compile without it:
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+///
+/// #[component(view)]
+/// fn OrderRow(id: u32) -> impl Render {
+///     html! { <tr key={id}><td>{id}</td></tr> }
+/// }
+///
+/// #[component(js)]
+/// fn OrderList() -> impl Render {
+///     let body = refs();
+///     html! { <table on:dblclick={js::clear(body)}><tbody ref={body}></tbody></table> }
+/// }
+/// # fn main() {}
+/// ```
+///
+/// Rows of another view, or anything else beside the rows, do not compile either:
 ///
 /// ```compile_fail
 /// use corten::prelude::*;
@@ -3260,7 +3341,8 @@ impl<T: Bind> Bind for Option<T> {
 #[diagnostic::on_unimplemented(
     message = "this argument does not match the handler's JSDoc type {P}",
     label = "the handler's JSDoc says {P}",
-    note = "refs are typed by the tag they are on, event and target by the on: attribute, values by their Rust type"
+    note = "refs are typed by the tag they are on, event and target by the on: attribute, values by their Rust type",
+    note = "a link for a `string` that is a reference, as a component's prop is, may need `to as &dyn Href`"
 )]
 pub trait Arg<P> {
     #[doc(hidden)]
@@ -3449,7 +3531,7 @@ pub mod ev {
 
 /// JSDoc types that are not elements or events.
 pub mod ts {
-    /// `string`: `&str`, `String`, a typed route (its URL).
+    /// `string`: `&str`, `String`, a link (its URL): a typed route, a `&dyn Href`.
     pub enum String {}
     /// `FeedUrl<Level>` (from `corten`): the URL of a feed of `Level` rows, a route whose
     /// `#[route(..)]` says `rows = Level`. `Level` is the type of that name in the component's
@@ -4291,6 +4373,12 @@ pub mod __private {
         Ref { scope, name, kind: PhantomData, value: PhantomData }
     }
 
+    /// An exported ref as its owner holds it: the plain `Ref` its declaration says.
+    #[inline]
+    pub const fn own_ref<T, V, W, K>(exported: Ref<T, V, W, K, true>) -> Ref<T, V, W, K> {
+        new_ref(exported.scope, exported.name)
+    }
+
     /// A ref of another component's markup is written with its component: `offer-list/rows`.
     fn qualified(out: &mut String, owner: &'static str, current: Option<&'static str>) {
         // A local ref and its root usually share a string literal. Equal names
@@ -4313,6 +4401,18 @@ pub mod __private {
     pub trait RefAttr<E, V, K> {
         fn write_ref(&self, out: &mut String);
     }
+    /// An element that holds `Self` ([`NoRows`] or [`RowsOf`]) takes a ref that says it holds `V`: the
+    /// same. A bound of its own, so a list whose loop is missing is told what to write; its one
+    /// impl fixes a `V` nothing else has.
+    #[diagnostic::on_unimplemented(
+        message = "the children of the element with this ref are not what the ref's handlers, or the prop it came in, say they are",
+        label = "this element's children are not the loop of <Row .. /> that a Holds<Row, El> takes, or its prop does not say that they are",
+        note = "a handler parameter typed Holds<Row, El> takes a ref whose element holds a loop of <Row .. /> and nothing else \
+                (a <template> holds one <Row .. />). A list the server draws empty keeps its loop: for id in [0; 0] {{ <Row id={{id}} /> }}",
+        note = "a component's prop for such a ref names it Ref<El, RowsOf<{{ view_id(\"Row\") }}>>, and Ref<El> for any other element"
+    )]
+    pub trait HoldsWhat<V> {}
+    impl<V> HoldsWhat<V> for V {}
     /// ` data-ref="rows"`.
     #[inline]
     fn data_ref<T, V, W, K: KeyKind, const EXPORTED: bool>(r: &Ref<T, V, W, K, EXPORTED>, out: &mut String) {
@@ -4322,7 +4422,7 @@ pub mod __private {
         out.push('"');
         K::written(r.scope, r.name);
     }
-    impl<E, V, K: KeyKind, const EXPORTED: bool> RefAttr<E, V, K> for Ref<E, V, NoValue, K, EXPORTED> {
+    impl<E, H: HoldsWhat<V>, V, K: KeyKind, const EXPORTED: bool> RefAttr<E, H, K> for Ref<E, V, NoValue, K, EXPORTED> {
         #[inline]
         fn write_ref(&self, out: &mut String) {
             data_ref(self, out)
@@ -4330,7 +4430,7 @@ pub mod __private {
     }
     /// ` data-ref-value='1250'`: the value as JSON, single-quoted as `data-on` is, so a string
     /// keeps its quotes (`docs/design.md#choice-ref-values`).
-    impl<E, V, K: KeyKind, X: RefValue, const EXPORTED: bool> RefAttr<E, V, K> for Valued<E, V, X, K, EXPORTED> {
+    impl<E, H: HoldsWhat<V>, V, K: KeyKind, X: RefValue, const EXPORTED: bool> RefAttr<E, H, K> for Valued<E, V, X, K, EXPORTED> {
         #[inline]
         fn write_ref(&self, out: &mut String) {
             data_ref(&self.at, out);
@@ -4531,7 +4631,8 @@ pub mod __private {
         message = "the handler's JSDoc type {Self} does not fit this ref, an {T} that holds {V} and gives {W}",
         label = "a ref of an {T} that holds {V} and gives {W}",
         note = "Holds<Row, ..> takes a ref whose element the markup fills with Row views only (a for loop of <Row .. />, \
-                or one <Row .. /> in a <template>); RowsOf and Holds name the view by view_id(\"Row\"); \
+                also when the server draws none: for id in [0; 0] {{ <Row id={{id}} /> }}; or one <Row .. /> in a \
+                <template>); RowsOf and Holds name the view by view_id(\"Row\"); \
                 Map<El, number> takes a ref whose every element gives a number, ref={{row.with(cents)}}"
     )]
     pub trait RefParam<T, V, W, K> {
@@ -4908,11 +5009,11 @@ pub mod __private {
         }
     }
 
-    impl<R: crate::Route> Arg<ts::String> for R {
+    /// A link as its URL. A reference to a route or to a link of Corten's own is one too; to any other
+    /// [`crate::Href`] (an enum of links, a type parameter) it is not: `to as &dyn Href` is.
+    impl<L: crate::Href> Arg<ts::String> for L {
         fn write_arg(&self, _: &Ctx, out: &mut String) {
-            let mut url = String::new();
-            self.write_href(&mut url, false);
-            json_str(&url, out)
+            json_link(self, out)
         }
     }
 

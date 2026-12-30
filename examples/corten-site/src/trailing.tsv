@@ -1,0 +1,7 @@
+Localized Marketplace	Rotating pages (en-US/fr-FR/de-DE) / Memory source · Identity offer / Cold start	Successful request ms	13.24	Gin 11.75
+Localized Marketplace	Rotating pages (en-US/fr-FR/de-DE) / HTTP source · Browser offer / 256-user closed loop	Steady MiB	21.24	Drogon 19.33
+Localized Marketplace	Rotating pages (en-US/fr-FR/de-DE) / HTTP source · Browser offer / 256-user closed loop	Peak MiB	22.52	Drogon 20.58
+Localized Marketplace	Locale-neutral JSON / HTTP source · Identity offer / Cold start	First 200 from container start ms	231	Topcoat 214
+JSON API	catalog-v1 / api	Peak MiB	13.28	axum + Maud 11.66, ntex 12.92
+JSON API	marketplace-v2 / fixture	Peak MiB	15.77	axum + Maud 15.7
+JSON API	marketplace-v2 / api	Peak MiB	12.39	axum + Maud 12.24

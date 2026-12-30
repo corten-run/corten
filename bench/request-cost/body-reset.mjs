@@ -5,7 +5,7 @@ import { WARM } from "./figures.mjs";
 import { CONTINUE, resetUpload } from "./requests.mjs";
 import { resetDumpStart, resetRecords, warmDumpStart, warmDumpEnd } from "./socket-events.mjs";
 
-const sequence = "parked-upload-reset/v5";
+const sequence = "parked-upload-reset/v6";
 
 // Linux x86-64 syscall argument slots: i = int, u = unsigned int, - = unchanged.
 // e is an int that Valgrind decodes to a label; match the existing labels exactly.
@@ -93,6 +93,8 @@ async function* resetSteps(lines, { head, first, connections }) {
   }
   /** @type {string | undefined} */
   let reactor, registry, waker, listener;
+  /** @type {boolean | undefined} */
+  let expectedWake;
   async function park() {
     const row = await next("blocking epoll_wait");
     const args = match("epoll_wait", [reactor ?? fd, ptr, "1024", /^(?:-1|[1-9]\d*)$/], row);
@@ -140,11 +142,27 @@ async function* resetSteps(lines, { head, first, connections }) {
       };
       await receive(head);
       await clocks(1);
-      [waker] = await call("write", [waker ?? fd, ptr, "8"], 8);
-      if (new Set([socket, listener, waker, registry, reactor]).size !== 5) refuse("distinct descriptors", "alias");
-      await call("sendto", [socket, ptr, String(CONTINUE.length), "16384", "0x0", "0"], CONTINUE.length);
-      await clocks(2); await park(); await result(1); await clocks(4);
-      await park(); yield "byte"; await result(1); await clocks(2);
+      let wake = false;
+      row = await next("write or sendto");
+      if (row.name === "write") {
+        [waker] = match("write", [waker ?? fd, ptr, "8"], row);
+        await result(8);
+        wake = true;
+      } else if (row.name === "sendto") {
+        match("sendto", [socket, ptr, String(CONTINUE.length), "16384", "0x0", "0"], row);
+        await result(CONTINUE.length);
+      } else refuse("write or sendto", row.name);
+      if (expectedWake === undefined) expectedWake = wake;
+      else if (expectedWake !== wake) refuse("same wake sequence", wake ? "write" : "sendto");
+      if (wake && new Set([socket, listener, waker, registry, reactor]).size !== 5) refuse("distinct descriptors", "alias");
+      if (!wake && new Set([socket, listener, registry, reactor]).size !== 4) refuse("distinct descriptors", "alias");
+      if (wake) await call("sendto", [socket, ptr, String(CONTINUE.length), "16384", "0x0", "0"], CONTINUE.length);
+      await clocks(2); await park();
+      if (wake) {
+        await result(1); await clocks(4); await park();
+      }
+      yield "byte";
+      await result(1); await clocks(2);
       await receive(first);
       await clocks(2); await park(); yield "reset"; await result(1); await clocks(2);
       await receive(-104);

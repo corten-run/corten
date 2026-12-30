@@ -316,6 +316,12 @@ impl Policy {
     /// ```should_panic
     /// corten::security::Policy::new().allow_origin("https://*.example.com");
     /// ```
+    ///
+    /// It opens every write of the app to that site. For one form post from a site that is not known
+    /// in advance (a sign-in provider's), the route says `without(same_origin)`
+    /// ([`crate::stage::WithoutSameOrigin`]); for an API other sites call with a token, it is
+    /// [`crate::Api::allow_origin`] or [`crate::Api::allow_any_origin`]; and a relay to a server that
+    /// makes this check itself says `unchecked_origin` ([`crate::stage::UncheckedOrigin`]).
     pub fn allow_origin(mut self, origin: &str) -> Self {
         self.allowed_origins.push(allowed_origin("Policy::allow_origin", origin));
         self
@@ -1208,6 +1214,7 @@ impl From<&HeaderMap> for Lines {
 }
 
 /// A policy in use: its CSP split around the nonce, and the headers that do not change.
+#[derive(Clone)]
 pub(crate) struct Applied {
     policy: Policy,
     /// The app's pages' CSP.
@@ -2068,22 +2075,27 @@ impl Applied {
     /// Hands a page scope's document its compiled lines ([`Wire::document`]) for the native
     /// writer, in place of [`Applied::headers`] and [`Applied::document`], where those would
     /// give it exactly those lines in the same place: a page's answer, its type first as
-    /// [`crate::page::html_response`] writes it and then only `Vary`, `Content-Language` and the
-    /// shell key, on a request that took no nonce, with no mark of any kind (a style block, a
-    /// cache mark, a relayed upstream), and a plain whole buffered body
+    /// [`crate::page::html_response`] writes it and then only `Vary`, `Content-Language`, the
+    /// shell key and `Set-Cookie`, on a request that took no nonce, with no mark of any kind (a style
+    /// block, a cache mark, a relayed upstream), and a plain whole buffered body
     /// ([`crate::body::Body::defer_policy`]). Those two stages give none of these lines a
     /// thought. The writer puts the compiled lines before `Cache-Control`, which
-    /// [`crate::cache::settle`] adds after them. Returns what the answer is then owed, or `None`,
+    /// [`crate::cache::settle`] adds after them, having looked for a `Set-Cookie` in the map: the
+    /// block says nothing of caching. Returns what the answer is then owed, or `None`,
     /// `res` untouched. The caller refuses a marked answer first, as this does.
     #[inline(never)]
     pub(crate) fn defer_document(&self, res: &mut Response, nonce: Option<&NonceSlot>, run: PolicyIndex) -> Option<Owed> {
         if !res.extensions().is_empty() || nonce.is_none_or(|slot| slot.taken().is_some()) {
             return None;
         }
-        let mut fields = res.headers().iter();
-        if !fields.next().is_some_and(|(name, kind)| name == header::CONTENT_TYPE && kind.as_bytes() == PAGE_TYPE)
-            || !fields
-                .all(|(name, _)| matches!(*name, header::VARY | header::CONTENT_LANGUAGE) || name == crate::page::SHELL_HEADER)
+        // One type: a second would be the next line, as the map gives a name's lines together. The
+        // rest are read by name, once each, so a page's cookies cost the same however many they are.
+        let mut lines = res.headers().iter();
+        if !lines.next().is_some_and(|(name, kind)| name == header::CONTENT_TYPE && kind.as_bytes() == PAGE_TYPE)
+            || lines.next().is_some_and(|(name, _)| name == header::CONTENT_TYPE)
+            || !res.headers().keys().skip(1).all(|name| {
+                matches!(*name, header::VARY | header::CONTENT_LANGUAGE | header::SET_COOKIE) || name == crate::page::SHELL_HEADER
+            })
             || !res.body_mut().defer_policy(run)
         {
             return None;
@@ -2168,18 +2180,6 @@ fn stricter_referrer(mut entry: http::header::OccupiedEntry<'_, HeaderValue>, ou
     entry.insert(theirs.map_or(ours, |theirs| ours.and(theirs)).header());
 }
 
-/// True when the request's `Origin` is one of `origins` and it carries no cookies: a site allowed
-/// for an API authenticates with a token, so a write it sends with the user's cookies (a
-/// `SameSite=None` session and `credentials: "include"`) is refused like any cross-site write.
-pub(crate) fn allowed(headers: &HeaderMap, origins: &[String]) -> bool {
-    !origins.is_empty()
-        && !headers.contains_key(header::COOKIE)
-        && headers
-            .get(header::ORIGIN)
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|origin| origins.iter().any(|o| o.eq_ignore_ascii_case(origin.trim_end_matches('/'))))
-}
-
 impl Policy {
     /// CSRF check for writes. Every current browser sends `Sec-Fetch-Site`, which page script
     /// cannot set: `same-origin` is accepted as is (so a proxy that rewrites `Host` cannot break
@@ -2191,7 +2191,9 @@ impl Policy {
     /// ([`Policy::hsts`]). A request with neither header is not from a browser (a native app, an
     /// agent, a webhook); those authenticate with tokens, not ambient cookies, so it passes.
     /// Pass the request's URI as received: a path-only URI compares `Origin` with `Host`
-    /// even if the original target had an authority.
+    /// even if the original target had an authority. It knows of no route, so it also refuses a post
+    /// that one saying `without(same_origin)` takes ([`crate::stage::WithoutSameOrigin`]), and a write
+    /// that a relay saying `unchecked_origin` passes on ([`crate::stage::UncheckedOrigin`]).
     pub fn same_origin(&self, method: &Method, uri: &http::Uri, headers: &HeaderMap) -> bool {
         if !Origin::checks(method) {
             return true;
@@ -2272,7 +2274,7 @@ impl<'a> Origin<'a> {
         (host, more)
     }
 
-    fn checks(method: &Method) -> bool {
+    pub(crate) fn checks(method: &Method) -> bool {
         !matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS)
     }
 
@@ -3220,7 +3222,7 @@ fn refused_host_line(host: &[u8]) -> String {
 /// Refusals of a standalone wire request, before the service is asked for readiness.
 pub(crate) fn transport_refusal(req: &Request) -> Option<StatusCode> {
     let connect = req.method() == http::Method::CONNECT;
-    // Standalone never sets the App's wire switch marker. Still require authority form.
+    // A CONNECT must be in authority form here too, though none is admitted.
     if (req.version() == http::Version::HTTP_11 && !req.headers().contains_key(header::HOST))
         || (connect && (req.uri().authority().is_none() || req.uri().scheme().is_some()))
         || asked(req, || host_lines(req.headers()), None) == Asked::Malformed
@@ -3611,7 +3613,7 @@ pub mod cookie {
 
     pub(crate) fn get_in<'a>(values: impl Iterator<Item = &'a HeaderValue>, name: &str) -> Option<&'a str> {
         values.filter_map(|v| v.to_str().ok()).flat_map(|v| v.split(';')).find_map(|pair| {
-            let (k, v) = pair.trim().split_once('=')?;
+            let (k, v) = pair.trim_ascii().split_once('=')?;
             (k == name).then_some(v)
         })
     }
@@ -3862,6 +3864,30 @@ mod tests {
         assert!(!names(br#"default="/r\",csp=x""#, b"csp"), "an escaped quote");
         assert!(names(br#"default="/r\"", csp="/c""#, b"csp"), "after an escaped quote");
         assert!(!names(br#"cspx="/c""#, b"csp"));
+    }
+
+    /// What a browser may run scripts in has a document's lines (`Permissions-Policy`, where
+    /// reports go): HTML and every XML type, whatever the case, the padding and the parameters.
+    #[test]
+    fn a_document_is_html_or_any_xml_type() {
+        for kind in [
+            "text/html",
+            "text/html; charset=utf-8",
+            "Text/HTML ;charset=utf-8",
+            "text/xml",
+            "application/xml",
+            "Application/XML ; charset=utf-8",
+            "application/xhtml+xml",
+            "image/svg+xml",
+            "Application/Atom+XML ; charset=utf-8",
+        ] {
+            assert!(html(kind.as_bytes()), "{kind}");
+        }
+        for kind in
+            ["", ";", "text/plain", "text/htmlx", "xtext/html", "application/xml-dtd", "text/plain; of=image/svg+xml", "xml"]
+        {
+            assert!(!html(kind.as_bytes()), "{kind}");
+        }
     }
 
     fn headers(pairs: &[(&'static str, &'static str)]) -> HeaderMap {
@@ -4507,6 +4533,67 @@ mod tests {
         }
     }
 
+    /// An `Origin` is a page's on the requested host when its name and port are the host's, a port
+    /// left out being its scheme's own; anything more than a scheme, a name and a port is none.
+    #[test]
+    fn an_origin_is_on_the_host_it_names_alone() {
+        for (origin, host, scheme) in [
+            ("https://a.com", "a.com", "https"),
+            ("HTTPS://A.com", "a.COM", "https"),
+            ("https://a.com", "a.com:443", "https"),
+            ("https://a.com:443", "a.com", "https"),
+            ("https://a.com", "a.com:", "https"),
+            ("http://a.com:80", "a.com", "http"),
+            ("http://a.com:8080", "a.com:8080", "http"),
+            ("http://[::1]:3000", "[::1]:3000", "http"),
+        ] {
+            assert_eq!(on_host(origin, host).map(|on| on.0), Some(scheme), "{origin} on {host}");
+        }
+        for (origin, host) in [
+            ("https://a.com", "b.com"),
+            ("https://a.com", "a.com:80"),
+            ("http://a.com", "a.com:443"),
+            ("https://a.com:8443", "a.com"),
+            ("https://a.com:8443", "a.com:"),
+            ("https://u@a.com", "u@a.com"),
+            ("https://a.com/x", "a.com/x"),
+            ("https://a.com?q", "a.com?q"),
+            ("https://a.com#f", "a.com#f"),
+            ("https://a.com\\x", "a.com\\x"),
+            ("capacitor://a.com", "a.com"),
+            ("a.com", "a.com"),
+            ("null", "null"),
+            ("https://", ""),
+        ] {
+            assert_eq!(on_host(origin, host), None, "{origin} on {host}");
+        }
+    }
+
+    /// The hosts a browser counts as secure over plain `http`, with a port or the root's dot, and
+    /// the names that only look like them.
+    #[test]
+    fn loopback_is_localhost_the_names_under_it_and_127_0_0_0_8() {
+        for at in [
+            "localhost",
+            "LocalHost:3000",
+            "localhost.",
+            "localhost.:3000",
+            "a.localhost",
+            "a.localhost.",
+            "127.0.0.1",
+            "127.9.9.9:80",
+            "[::1]",
+            "[::1]:80",
+        ] {
+            assert!(loopback(at), "{at}");
+        }
+        for at in
+            ["", ".", ".localhost", "localhost..", "notlocalhost", "localhost.example", "128.0.0.1", "127.0.0.1.example", "[::2]"]
+        {
+            assert!(!loopback(at), "{at}");
+        }
+    }
+
     /// What the log says of a refused request: its reason, each with a line of its own, and
     /// nothing of its query or of a user in its target.
     #[test]
@@ -4640,6 +4727,18 @@ mod tests {
         assert_eq!(refused("*", &["a", "b", "c"]), None);
         assert!(refused("http://user@localhost/", &["localhost"]).is_some_and(|line| line.contains("request-target's host")));
         assert_eq!(refused("http://user@localhost/", &["localhost"]), None);
+    }
+
+    /// A name written with the root's dot is the name without it, as a request's `Host` is.
+    #[test]
+    fn a_host_set_with_the_roots_dot_is_the_name_without_it() {
+        for set in ["shop.example.", "Shop.Example.", ".shop.example."] {
+            let policy = Policy::new().host(set);
+            for host in ["shop.example", "shop.example.", "shop.example.:8080"] {
+                let req = http::Request::builder().uri("/").header(header::HOST, host).body(crate::http::Body::empty()).unwrap();
+                assert_eq!(policy.host_check().asked(&req), Asked::Here, "{set} asked for as {host}");
+            }
+        }
     }
 
     #[test]

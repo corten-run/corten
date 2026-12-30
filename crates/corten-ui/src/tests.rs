@@ -57,6 +57,8 @@ fn every_component_has_its_script_and_no_css() {
     for c in COMPONENTS {
         let script = c.script.unwrap();
         assert!(c.style.is_none(), "{} ships no CSS", c.name);
+        // What tells the runtime that its `on:connect` opens no stream.
+        assert!(script.source.ends_with("export function $opensNoStream() {}\n"), "{}", script.file);
         // The dialog, rows and ordered modules are handlers markup calls, not components that set
         // themselves up.
         let first = match script.name {

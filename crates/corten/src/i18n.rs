@@ -13,7 +13,8 @@
 //! ```
 //!
 //! Catalogs are JSON objects of strings; nested objects make dotted keys, and each key is a method
-//! (`item.listing_count` is `item_listing_count`). `{name}` in a message is an argument, so
+//! (`item.listing_count` is `item_listing_count`). A key that would be a Rust keyword or a method
+//! the type has (`default`, `number`, `for_locale`) does not compile. `{name}` in a message is an argument, so
 //! `"{count} listings"` takes one parameter, `count`, an [`Arg`]: text, an integer, or a value `t`
 //! formats (`t.number(..)`, `t.money(..)`, `t.date(..)`); `{{` is a brace. An
 //! argument may be named like a Rust keyword (`{type}` is the parameter `r#type`) or in camel
@@ -218,12 +219,15 @@
 //!   what their clock read: a form draws an instant as the input's value in a
 //!   [`crate::form::DrawZone`], which writes that zone into the form, and its post reads the
 //!   field in the zone the form sends back ([`crate::form::FormZone`], [`LocalDateTime::at`]).
+//! - A time of day with no date or zone (opening hours, `<input type="time">`) is a [`TimeOfDay`],
+//!   which `t.time` writes without a zone: `3:04 PM`.
 //! - `t.date(at, MonthStyle)`: the month and year without the day (`Short` is `Mar 2026`, `Long`
 //!   `March 2026`), in the locale's order and words, for a "Member since" line or a release
 //!   month. It has no time, so `t.date_time` does not take one.
 //! - `t.date(at, DayStyle)`: the month and day without the year (`Short` is `Mar 22`, `Long`
 //!   `March 22`; `22 mars` in `fr`), for a chart's axis, a week's row or a timeline whose year the
-//!   page says once. Neither takes a time:
+//!   page says once. `t.date(at, WeekdayStyle)`: the weekday, alone (`Sun`, `Sunday`) or with the
+//!   month and day (`Sun, Mar 22`, `Sunday, March 22`). None of them takes a time:
 //!
 //! ```compile_fail
 //! corten::i18n::messages! { struct Msg { "en" => "src/i18n/en.json" } }
@@ -335,6 +339,14 @@
 //! }
 //! ```
 //!
+//! Nor one with a key the default lacks:
+//!
+//! ```compile_fail
+//! corten::i18n::messages! {
+//!     struct Msg { "en" => "src/i18n/missing-key.json", "de" => "src/i18n/en.json" }
+//! }
+//! ```
+//!
 //! Nor one whose message takes different arguments:
 //!
 //! ```compile_fail
@@ -366,7 +378,7 @@ pub(crate) use format::civil_from_days;
 mod local;
 mod visitor;
 
-pub use local::{InvalidLocalDateTime, LocalDateTime};
+pub use local::{InvalidLocalDateTime, InvalidTimeOfDay, LocalDateTime, TimeOfDay};
 pub(crate) use visitor::Scope;
 #[cfg(feature = "zones")]
 pub use visitor::Visitor;
@@ -375,8 +387,8 @@ pub(crate) use visitor::ZoneScope;
 
 pub use format::{
     parse_timestamp, Amount, Count, Currency, DateFormat, DateOnly, DateStyle, DateValue, Datetime, Day, DayStyle, Decimal,
-    Formatted, InvalidDay, InvalidDecimal, Minor, MoneyFormat, MonthStyle, Number, NumberFormat, Offset, OnDay, PercentFormat,
-    Relative, RelativeStyle, TimeStyle, Utc, When, Zone,
+    Formatted, InvalidDay, InvalidDecimal, Minor, MoneyFormat, MonthStyle, Number, NumberFormat, Offset, OnDay, OnTime,
+    PercentFormat, Relative, RelativeStyle, TimeStyle, TimeValue, Utc, Weekday, WeekdayStyle, When, Zone,
 };
 
 /// Compiles catalogs into a messages type. See the [module docs](self).
@@ -682,6 +694,13 @@ impl Arg for OnDay {
     }
 }
 
+impl Arg for OnTime {
+    fn write_arg(&self, sink: &mut Sink<'_>) {
+        // Locale data and digits, as for `Formatted`.
+        self.render(sink.out)
+    }
+}
+
 impl Arg for Relative {
     fn write_arg(&self, sink: &mut Sink<'_>) {
         // Locale data and digits, as for `Formatted`.
@@ -932,6 +951,13 @@ impl<A: Args + ?Sized> Display for Found<'_, A> {
     }
 }
 
+/// The plain text, as `to_string()` gives it, for what takes a [`Text`] as a `String`.
+impl<A: Args + ?Sized> From<Found<'_, A>> for String {
+    fn from(found: Found<'_, A>) -> String {
+        found.to_string()
+    }
+}
+
 /// Used by the code `messages!` generates. Not a public API.
 #[doc(hidden)]
 pub mod __private {
@@ -999,6 +1025,14 @@ impl<F: Fn(&mut Sink<'_>)> Display for Text<F> {
     }
 }
 
+/// The plain text, as `to_string()` gives it, so a message with arguments goes where one without
+/// does: `errors.add(f.copies, t.copies_from_to(1, 3))` ([`Errors::add`](crate::Errors::add)).
+impl<F: Fn(&mut Sink<'_>)> From<Text<F>> for String {
+    fn from(text: Text<F>) -> String {
+        text.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1042,6 +1076,8 @@ mod tests {
         assert_eq!(day.plus(29).map(|d| d.to_string()).as_deref(), Some("2026-10-01"));
         assert_eq!(day.plus(-245).map(|d| d.to_string()).as_deref(), Some("2025-12-31"));
         assert_eq!(Day::new(9999, 12, 31).unwrap().plus(1), None);
+        assert_eq!(day.weekday(), Weekday::Wednesday);
+        assert_eq!(Day::new(2026, 3, 22).unwrap().weekday(), Weekday::Sunday);
         assert_eq!(
             Day::new(1969, 12, 31).unwrap().start(Utc),
             Some(std::time::UNIX_EPOCH - std::time::Duration::from_secs(86_400))
@@ -1051,6 +1087,10 @@ mod tests {
         assert_eq!(en.date(day, DateStyle::Medium).to_string(), "Sep 2, 2026");
         assert_eq!(en.date(day, DayStyle::Short).to_string(), "Sep 2");
         assert_eq!(en.date(day, MonthStyle::Long).to_string(), "September 2026");
+        assert_eq!(en.date(day, WeekdayStyle::Short).to_string(), "Wed");
+        assert_eq!(en.date(day, WeekdayStyle::Long).to_string(), "Wednesday");
+        assert_eq!(en.date(day, WeekdayStyle::MonthShort).to_string(), "Wed, Sep 2");
+        assert_eq!(en.date(day, WeekdayStyle::MonthLong).to_string(), "Wednesday, September 2");
         assert_eq!(en.date(day, DateStyle::Medium).datetime().to_string(), "2026-09-02");
         // An instant at the same midnight is still an instant, in the zone it is given.
         assert_eq!(en.date(day.start(Utc).unwrap(), DateStyle::Medium).zone(Offset::hours(-5)).to_string(), "Sep 1, 2026");
@@ -1186,10 +1226,11 @@ mod tests {
         }
     }
 
-    /// The month styles, by their index in the cases after the other 14, and the day styles after
-    /// them.
+    /// The month, day and weekday styles, by their index in the cases after the other 14.
     const MONTHS: [MonthStyle; 2] = [MonthStyle::Short, MonthStyle::Long];
     const DAYS: [DayStyle; 2] = [DayStyle::Short, DayStyle::Long];
+    const WEEKDAYS: [WeekdayStyle; 4] =
+        [WeekdayStyle::Short, WeekdayStyle::Long, WeekdayStyle::MonthShort, WeekdayStyle::MonthLong];
 
     crate::i18n::messages! {
         /// The test catalogs.
@@ -1479,6 +1520,9 @@ mod tests {
         let args = [("title", "<Pika>"), ("n", "2")];
         assert_eq!(en.by_key("item.image", &args).unwrap().to_html(), "&lt;Pika&gt; image 2", "escaped in a page");
         assert_eq!(fr.by_key("item.image", &args).unwrap().to_string(), "Image 2 de <Pika>");
+        let mut errors = crate::Errors::new();
+        errors.add_form(fr.by_key("item.image", &args).unwrap());
+        assert_eq!(errors.form(), Some("Image 2 de <Pika>"), "as it is, for a form's message");
         assert_eq!(en.by_key("item.listings", &[("unused", 1)]).unwrap().to_string(), "Listings", "no arguments");
         assert_eq!(en.by_key("brace", &[("x", 0)]).unwrap().to_html(), "{literal} &amp; more");
         assert!(en.by_key("item_listings", &args).is_none(), "the catalog key, not the method name");
@@ -1781,10 +1825,15 @@ mod tests {
                         4..=11 => When::date_time(data, at, styles[(style as usize - 4) / 2], times[(style as usize - 4) % 2]),
                         12..=13 => When::time(data, at, times[style as usize - 12]),
                         14..=15 => When::date(data, at, MONTHS[style as usize - 14]),
-                        _ => When::date(data, at, DAYS[style as usize - 16]),
+                        16..=17 => When::date(data, at, DAYS[style as usize - 16]),
+                        _ => When::date(data, at, WEEKDAYS[style as usize - 18]),
                     };
                     let offset = offset.first().map_or(0, |o| o.parse().unwrap());
                     when.zone(Offset::seconds(offset)).to_string()
+                }
+                ["clock", style] => {
+                    let time: TimeOfDay = input.split_once('T').unwrap().1.trim_end_matches('Z').parse().unwrap();
+                    time.time_text(data, [TimeStyle::Short, TimeStyle::Medium][style.parse::<usize>().unwrap()]).to_string()
                 }
                 ["relative", style] => {
                     let style =
@@ -1864,14 +1913,16 @@ mod tests {
                         4..=11 => DateFormat::date_time(data, styles[(style - 4) / 2], times[(style - 4) % 2]),
                         12..=13 => DateFormat::time(data, times[style - 12]),
                         14..=15 => DateFormat::date(data, MONTHS[style - 14]),
-                        _ => DateFormat::date(data, DAYS[style - 16]),
+                        16..=17 => DateFormat::date(data, DAYS[style - 16]),
+                        _ => DateFormat::date(data, WEEKDAYS[style - 18]),
                     };
                     // In UTC: scripts/format.mjs sets each case's offset (wire.json has one written).
                     Arg::<ts::DateFormat>::write_arg(&format, &ctx, &mut out);
                     format!("date {style}")
                 }
                 // Not a script's format: `corten_ui::RelativeTime` has the browser's Intl write it.
-                ["relative", _] => continue,
+                // Nor is a time of day, which has no instant for a script to pass.
+                ["relative" | "clock", _] => continue,
                 _ => panic!("{line}"),
             };
             let json = out[1..].replace("&lt;", "<").replace("&gt;", ">").replace("&#39;", "'").replace("&amp;", "&");
@@ -1970,6 +2021,7 @@ mod tests {
         let (en, fr) = (Msg::for_locale("en"), Msg::for_locale("fr"));
         let usd = Currency::new("USD");
         let at = parse_timestamp("2026-03-22T12:00:00Z").unwrap();
+        let time: TimeOfDay = "15:04:05".parse().unwrap();
         let view = crate::html! {
             <p title={fr.money(Minor(-123450), usd)}>{en.item_listing_count(1234)}</p>
             <time>{en.date_time(at, DateStyle::Medium, TimeStyle::Short)}</time>
@@ -1979,6 +2031,10 @@ mod tests {
             "<p title=\"-1\u{202f}234,50\u{a0}$US\">1,234 listings</p><time>Mar 22, 2026, 12:00 PM UTC</time>"
         );
         assert_eq!(fr.number(Decimal::parse("-1234.5").unwrap()).to_string(), "-1\u{202f}234,5");
+        assert_eq!(en.time(time, TimeStyle::Short).to_string(), "3:04 PM");
+        assert_eq!(en.time(time, TimeStyle::Medium).to_string(), "3:04:05 PM");
+        assert_eq!(fr.time(time, TimeStyle::Short).to_string(), "15:04");
+        assert_eq!(en.time(at, TimeStyle::Short).to_string(), "12:00 PM UTC");
         assert_eq!(
             en.date(std::time::UNIX_EPOCH - std::time::Duration::from_secs(1), DateStyle::Full).to_string(),
             "Wednesday, December 31, 1969"

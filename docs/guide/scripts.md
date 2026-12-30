@@ -78,7 +78,7 @@ export function showAll(rows, rest, button) {
 | `f.weight`, a `#[derive(Fields)]` field ([Form fields](#form-fields)) | its control in the handler's form, found by name when the handler runs: `HTMLInputElement`, `HTMLSelectElement`, `HTMLTextAreaElement`, or `HTMLInputElement[]` for radios or checkboxes that share the name |
 | `js::Selection { rows: row, count }` | a `@typedef` of elements: one object argument |
 | `event`, `target`, `signal`, `scope` | the event (`PointerEvent` for a click), the element with the `on:`, an `AbortSignal` that aborts when it leaves the page, the component's root element |
-| a Rust value: `&str`, a number, `bool`, a typed route, a slice, array or `Vec` of strings for `string[]`, a `corten::script::ElementId` (or a slice, array or `Vec` of them) for `ElementId` (`ElementId[]`) from `corten`, made only from a `#[derive(Id)]` type (`ElementId::of(&SalesId)`, never a string; corten-ui's `sorted(&SupplyId)` is one for a sorted table, and its `CopyButton` passes one), any `ToJson` (feature `json`) for a parameter typed `unknown` (which also takes a ref, `event`, `target`, `signal` or `scope`, but not a form field, which needs the control's type to know what to find) | the JSON value (an integer past 2^53 stops debug builds, since a JavaScript number cannot hold it exactly: pass a 64-bit id as a string; a float for a `number` is written as `Display` writes it, [Numbers in JSON](app.md#numbers-in-json)). `unknown` claims nothing the call does not check, so the script narrows it before using it. Any other JSON shape (`{ count: number }`, `number[]`, `string \| null`, `object`, `any`, a `@typedef` of plain values) has no Rust type the call is checked against, so a call to that handler does not compile, and a warning on the call says why: type the value with a generated declaration (next row). The same holds for an element or an event in a shape no call is checked against (`MouseEvent \| KeyboardEvent`, `HTMLElement \| null`, `EventTarget`, `Node`): take an interface the rows above check (several events take the one they share, `UIEvent` or `Event`, and the script narrows it) |
+| a Rust value: `&str`, a number, `bool`, a link (a typed route, `route.at(Id)`, a `&dyn Href`, a `Box<dyn Href>`, a `Local`, a `Uri` or an `Elsewhere`, itself or a reference to it; any other `Href`, as a `#[derive(Href)]` enum or a type parameter `L: Href`, itself, or `to as &dyn Href` where it is a reference, as a prop that is not `Copy` is), a slice, array or `Vec` of strings for `string[]`, a `corten::script::ElementId` (or a slice, array or `Vec` of them) for `ElementId` (`ElementId[]`) from `corten`, made only from a `#[derive(Id)]` type (`ElementId::of(&SalesId)`, never a string; corten-ui's `sorted(&SupplyId)` is one for a sorted table, and its `CopyButton` passes one), any `ToJson` (feature `json`) for a parameter typed `unknown` (which also takes a ref, `event`, `target`, `signal` or `scope`, but not a form field, which needs the control's type to know what to find) | the JSON value (an integer past 2^53 stops debug builds, since a JavaScript number cannot hold it exactly: pass a 64-bit id as a string; a float for a `number` is written as `Display` writes it, [Numbers in JSON](app.md#numbers-in-json)). `unknown` claims nothing the call does not check, so the script narrows it before using it. Any other JSON shape (`{ count: number }`, `number[]`, `string \| null`, `object`, `any`, a `@typedef` of plain values) has no Rust type the call is checked against, so a call to that handler does not compile, and a warning on the call says why: type the value with a generated declaration (next row). The same holds for an element or an event in a shape no call is checked against (`MouseEvent \| KeyboardEvent`, `HTMLElement \| null`, `EventTarget`, `Node`): take an interface the rows above check (several events take the one they share, `UIEvent` or `Event`, and the script narrows it) |
 | a value of a Rust type `corten::types` writes a declaration for (`SortBy::Price`, an enum that derives `ToJson`, collected by `Types::components`) | a parameter typed by that declaration, `@param {import("../types/app").SortBy} by` (or a `@typedef` of it, or of that): the call takes that Rust type and nothing else, so one handler serves every name and a renamed variant fails to build. The Rust type is the one of that name in the component's module, so bring it in with `use` under its declared name (the declaration is named after the Rust type, whatever `#[serde(rename)]` the type has). A declaration types a value alone: a list, an optional value or a generic around one does not compile, so declare a Rust type for the whole value. A call to a handler with a string literal anywhere in a parameter's type (`"name" \| "price"`, in a list, with `null`, optional, in a tuple or an object, through typedefs, in a typedef of plain values, or as a group's field) does not compile, since a set of names written that way would take any value; a warning on the call says why. A key is not a name: an object's (`{ "aria-label": string }`), an indexed type's (`HTMLElementTagNameMap["dialog" \| "details"]`), and the keys and members `Pick`, `Omit` and `Exclude` take after the type (`Extract<string, "a" \| "b">` is the set itself); neither is a callback's parameter name (`(Mode) => void`), nor a template literal type (a set in its `${..}` counts); such a type is still one no call is checked against, so it refuses the call as the row above says. A call does not compile either when a parameter holds a generated declaration in a shape the call is not checked against, through typedefs and in a typedef of plain values in any shape (`P`, `P \| null`, `P[]`, or inside another typedef). The script itself compiles: an export only other scripts import types its parameters as it needs. Typedefs that refer to each other are seen through as one, and each is written out once, so a recursive one (a `Json` type) costs no more than another. A generic typedef of the script's own (`@template`) is a definition, not a name for another type |
 | `on:connect={..}` | runs when the element joins the page (first load, navigation, patch, a script's insert); on the first load it runs before the page's `load`, and a navigation it starts then (a link it clicks, a form it submits) is a full page load, not a swap |
 | `on:document:keydown={..}` | runs for that event anywhere on the page while the element is on it ([below](#events-anywhere-on-the-page)) |
@@ -278,7 +278,7 @@ export function refundOf(paid, received) {
 }
 ```
 
-Declare it with `script!(pub mod refund = "refund.js");` beside that file and list
+Declare it with `corten::script::script!(pub mod refund = "refund.js");` beside that file and list
 `refund::COMPONENT` with the app's components. The component's script imports
 `{ refundOf }` from `"./refund.js"`; it may also import `keep` from `"corten"` or a view from
 `"corten/views"`. The test imports only `refund.js`, so none of those browser imports needs a
@@ -768,7 +768,8 @@ fn AccountChooser<'a>(accounts: &'a [Account]) -> impl Render {
 **Refs in a standalone part.** When a part is drawn in the page and also sent alone, the
 component that owns the script can export a ref for it. Give the ref a concrete
 `corten::script::Ref<El>` type in its `refs()` declaration. This makes a
-`ComponentNameRefs` bundle with a getter returning a typed ref for each such declaration.
+`ComponentNameRefs` bundle with a getter returning a typed ref for each such declaration. In the
+owner the name stays an ordinary ref, which a child's `Ref<El>` prop takes as it is.
 The bundle has no writable fields. A part that takes `InventoryRefs` cannot be passed or filled
 with another component's refs, even if both declare a ref of the same name and element type.
 An exported ref cannot share its name with another ref declaration in the owner or carry
@@ -815,6 +816,12 @@ A patch (with `action` from `req.action()`) removes rows as well as replacing th
 `view::Append(RowsId, rows)` (`<template id data-append>`). `RowId` is the
 `#[derive(Id)]` the row prints its id with ([typed ids](views.md#typed-links-and-messages)), so
 the two cannot drift.
+
+**A list people put in order.** The ui-gallery's [packing page](../../examples/ui-gallery/src/packing.rs)
+has one, dragged by its handles or moved with each row's button ([its script](../../examples/ui-gallery/src/tasks.js)).
+A move changes the page first, then posts the whole order with the version it was made from. The answer
+is the new version and what to say, not the list, so it redraws nothing under the next drag. A move
+made on an order someone else has changed since is refused (409), and the saved order is drawn.
 
 ## Form fields
 
@@ -891,7 +898,7 @@ none does not.
 ## Shared scripts
 
 Handlers several components use live in a module of their own:
-`script!(pub mod validity = "validity.js");` declares `validity::check(..)` and the constant
+`corten::script::script!(pub mod validity = "validity.js");` declares `validity::check(..)` and the constant
 `validity::COMPONENT` to list. A page whose handlers call a module the app does not list (a
 component's or a `script!` module's) is an error in a debug build, so a router test or
 `cargo run` finds it before a browser does; a release build logs it each time such a page
@@ -918,8 +925,10 @@ imports another as `./ui.listbox.js`; an import without the prefix does not comp
 ## Libraries
 
 A crate of components for other apps prefixes the names it puts in the page, so they never meet
-an app's own: `[package.metadata.corten] scripts = "ui"` in its `Cargo.toml` makes its scripts
-`ui.combo_box.js` and its roots `data-scope="ui-combo-box"`. `corten-ui` does this.
+an app's own: `[package.metadata.corten] scripts = "shop"` in its `Cargo.toml` makes its scripts
+`shop.combo_box.js` and its roots `data-scope="shop-combo-box"`. `corten-ui` does this with `ui`, so a
+library beside it takes another prefix. An `on:connect` of a library's counts as the app's own in
+[the document](views.md#the-document); only corten-ui's are known to open no stream.
 
 ## When handlers run
 
@@ -950,7 +959,7 @@ handler never runs and its error is in the console again at each try.
 
 A page whose scripts need only handlers says so where Corten writes its tags,
 `<Corten handlers />`, and loads a smaller build of the runtime,
-`handlers.js` (11,827 bytes, 4,910 gzipped), in place of the whole one, and its scripts from
+`handlers.js` (13,960 bytes, 5,774 gzipped), in place of the whole one, and its scripts from
 `corten-handlers/` in the assets, where Corten serves each script that imports `corten` again
 linked to that runtime:
 
@@ -983,6 +992,11 @@ as a document, which the server answers as it answers a page without JavaScript,
 page's markup wrote them or a script made them. A navigation from a page that loaded the whole
 runtime swaps such a page in as any other: the whole runtime has everything the handlers runtime
 has.
+
+Reloading such a page loads it with the handlers runtime. Back and forward from there load the page
+they go to in full; entries the page makes itself with `history.pushState` are left to its own
+script, as before. Once a write in any tab changed a cookie, or may have, Back asks the server for
+such a page drawn before it, as for any other ([The document](views.md#the-document)).
 
 What has no plain HTML to fall back to needs the whole runtime, and gets it:
 
@@ -1381,18 +1395,25 @@ The parameter's type says whose rows it holds: `Holds<Row, HTMLTableSectionEleme
 `Holds<Row, HTMLTemplateElement>` for the template). `tsc` then rejects `rows(body, Card)` and
 `rows(plainElement, Row)`, and the Rust compiler rejects passing a ref whose element the markup
 does not fill with `Row`s only: the ref must be on the element whose children are a loop of
-`<Row .. />` (or on a `<template>` holding one `<Row .. />`), with nothing else beside them. A
+`<Row .. />` (or on a `<template>` holding one `<Row .. />`), with nothing else beside them. A list
+the server draws empty, for the script to fill, keeps its loop, over an empty list:
+`for id in [0; 0] { <Row id={id} .. /> }`. It draws nothing and says whose rows the list holds. A
 component that takes such a ref as a prop names its type
 `Ref<el::HTMLTableSectionElement, RowsOf<{ view_id("Row") }>>`.
 
 | In the markup | In the view |
 |---|---|
 | `{label}`, the only child of an element | `label`: reads and writes that element's text |
-| `data-selected={selected}`, an attribute's whole value | `selected`: the attribute (a `bool` adds or removes it) |
+| `data-selected={selected}`, an attribute's whole value | `selected`: the attribute (a `bool` adds or removes it, but in `value` it is the word `true` or `false`) |
 | `class={selected.then_some(Selected)}` or `class={selected.then_some("danger")}` | `selected`: a boolean that reads and switches just that class |
 | `value={qty}` or `checked={on}` on an `<input>` | `qty`, `on`: what the input shows now (the user's edit), and its default |
 | `key={id}` on the root | `Row.key(el)` and `Row.keyOf(data)`, what `rows()` keys by; when `id` is also used outside holes (a child's prop, an element id), only `Row.key(el)`: the server makes the rows, and `rows()` has no `push` or `replace`. Without a key, `rows()` has no `get` either: rows a script reads, removes or reorders need none |
 | a parameter used any other way (`"Label: "{label}`, inside a loop, in a computed class list or in `style`), or a `Ref` | nothing: a script could not write it alone |
+
+A parameter shown in several of these places is one property, which writes all of them and reads the
+first in the markup (an element's attributes in the order they are written, then what is inside it).
+So the property of `<input type="checkbox" value={flag} checked={flag}>` reads the word in `value`,
+which ticking the box does not change; write `checked={flag}` first to read what the user ticks.
 
 In the example above, `fill` writes `selected` like any other hole, so each row's data has to say
 whether it is selected (`{ id, label, selected: false }`). A property that is screen state rather
@@ -1446,7 +1467,7 @@ imports it (or imports a module that does, or a static file in `scripts/` it imp
 and no other page does.
 
 A view's class reaches `corten/views` from the component list the types test gives
-`Types::components`, so keep one list per feature (`pub const COMPONENTS: &[Component]`) and give
+`Types::components`, so keep one list per feature (`pub const COMPONENTS: &[corten::Component]`) and give
 it to both `App::components` and the types test. A view has a constant of its own even when it
 shares its owner's stylesheet (`#[component(view, css = Owner)]`), and a debug build (a router test,
 `corten dev`) names a rendered component that is not listed. `corten check` runs the tests before `tsc`, so a new view

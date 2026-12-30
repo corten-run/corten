@@ -1,5 +1,178 @@
 use super::*;
 
+/// Which bodies a route answers a tool's call with say their bytes are JSON Corten wrote whole,
+/// which the call then sends without parsing it: a derived type's, a std type's and `Raw`'s, and
+/// neither one an app's own `ToJson` wrote any of nor bytes a handler made. None does once the bytes
+/// may be changed or are read from it, and a middleware's body around one does not, nor one made on
+/// another thread. An answer to any other request is the body its bytes alone make, and its type is not asked.
+#[cfg(feature = "agent")]
+#[tokio::test]
+async fn only_json_corten_wrote_whole_is_known_well_formed() {
+    use crate::json::{Raw, ToJson};
+    #[derive(ToJson)]
+    struct Derived {
+        n: u8,
+    }
+    struct Hand;
+    impl ToJson for Hand {
+        fn write_json(&self, out: &mut Vec<u8>) {
+            out.extend_from_slice(b"{\"a\":}");
+        }
+    }
+    #[derive(ToJson)]
+    struct Holds {
+        hand: Hand,
+    }
+    fn sent(answer: impl IntoResponse) -> Body {
+        in_a_tool_s_call(|| answer.into_response().into_body())
+    }
+    let derived = || sent(crate::Json(Derived { n: 1 }));
+    let elsewhere =
+        in_a_tool_s_call(|| std::thread::spawn(|| crate::Json(Derived { n: 1 }).into_response().into_body()).join().unwrap());
+    for (name, body, known) in [
+        ("derived", derived(), true),
+        ("a list of them", sent(crate::Json(vec![Derived { n: 1 }])), true),
+        ("Raw", sent(crate::Json(Raw::new("[1]").unwrap())), true),
+        ("Ok of one", sent(Ok::<_, crate::JsonError>(crate::Json(Derived { n: 1 }))), true),
+        ("written by hand", sent(crate::Json(Hand)), false),
+        ("holds one written by hand", sent(crate::Json(Holds { hand: Hand })), false),
+        ("bytes", sent(r#"{"n":1}"#), false),
+        ("nothing", Body::empty(), false),
+        ("wrapped", Body::from_stream(derived().into_data_stream()), false),
+        ("made on another thread", elsewhere, false),
+    ] {
+        assert_eq!(body.json_well_formed(), known, "{name}");
+    }
+    struct Asked;
+    impl ToJson for Asked {
+        fn write_json(&self, out: &mut Vec<u8>) {
+            out.push(b'1');
+        }
+        fn __well_formed() -> bool {
+            panic!("asked for an answer no tool sends")
+        }
+    }
+    let other = crate::Json(Asked).into_response().into_body();
+    assert_eq!((other.boxed_size(), other.json_well_formed()), (Body::from("1").boxed_size(), false));
+    assert_eq!(other.collect().await.unwrap().to_bytes(), "1");
+    let mut changed = derived();
+    changed.held_mut().unwrap().truncate(1);
+    assert!(!changed.json_well_formed(), "its bytes were handed out to change");
+    let mut read = derived();
+    assert_eq!(read.frame().await.unwrap().unwrap().into_data().unwrap(), r#"{"n":1}"#);
+    assert!(!read.json_well_formed(), "nothing is left of it");
+}
+
+/// The answer to a form the runtime sent says when it changed a cookie the browser sends, whatever
+/// kind of answer it is, since the browser lets no script see a `Set-Cookie`: not for a cookie set
+/// to what it was (a session renewed until later), one removed that was not there, or a notice, and
+/// to no other request.
+#[tokio::test]
+async fn a_form_s_answer_says_when_it_changed_a_cookie() {
+    use crate::security::cookie::SetCookie;
+
+    async fn write(req: Req) -> crate::Result<Response> {
+        let raw = match req.path().trim_start_matches('/') {
+            "in" | "failed" => SetCookie::new("session", "bob").header(),
+            "out" => SetCookie::remove("session").header(),
+            "same" => SetCookie::new("session", "ada").header(),
+            "absent" => SetCookie::remove("theme").header(),
+            "negative" => HeaderValue::from_static("session=ada; Path=/; Max-Age=-1"),
+            "expired" => HeaderValue::from_static("session=ada; Path=/; expires=Thu, 01 Jan 1970 00:00:00 GMT"),
+            "renewed" => HeaderValue::from_static("session=ada; Path=/; Expires=Fri, 31 Dec 9999 23:59:59 GMT"),
+            "aged" => HeaderValue::from_static("session=ada; Max-Age=60; Expires=Thu, 01 Jan 1970 00:00:00 GMT"),
+            "plus" => HeaderValue::from_static("session=ada; Max-Age=+0"),
+            "dashed" => HeaderValue::from_static("session=ada; Expires=Thu, 01-Jan-1970 00:00:00 GMT"),
+            "last" => HeaderValue::from_static("session=ada; Max-Age=0; Max-Age=60"),
+            "malformed" => HeaderValue::from_static("session=ada; Max-Age=soon"),
+            "too-long" => HeaderValue::from_static("session=ada; Max-Age=-99999999999999999999"),
+            "undated" => HeaderValue::from_static("session=ada; Expires=whenever"),
+            "not-ascii" => HeaderValue::from_bytes(b"session=\xe9").unwrap(),
+            "no-name" => HeaderValue::from_static("ada; Path=/"),
+            "plain-notice" => HeaderValue::from_static("corten-notice=p=%2F&m=Saved; Path=/"),
+            "cleared" | "cache" => {
+                let what = if req.path() == "/cache" { r#""cache", "storage""# } else { r#""cache", "cookies""# };
+                let mut res = req.redirect::<ForOne>(&Done)?.into_response();
+                res.headers_mut().insert("clear-site-data", HeaderValue::from_static(what));
+                return Ok(res);
+            }
+            "all" => {
+                let mut res = StatusCode::NO_CONTENT.into_response();
+                res.headers_mut().insert("clear-site-data", HeaderValue::from_static(r#""*""#));
+                return Ok(res);
+            }
+            _ => return req.redirect_with_notice(&Done, "Saved").map(IntoResponse::into_response),
+        };
+        let mut res = if req.path() == "/failed" {
+            Error::status(StatusCode::CONFLICT).into_response()
+        } else {
+            req.redirect::<ForOne>(&Done)?.into_response()
+        };
+        res.headers_mut().append("set-cookie", raw);
+        Ok(res)
+    }
+
+    let cases = [
+        ("/in", "theme=dark; session=ada", true),
+        ("/in", "theme=dark", true),
+        ("/out", "theme=dark; session=ada", true),
+        ("/out", "theme=dark", false),
+        ("/same", "session=ada; theme=dark", false),
+        ("/absent", "session=ada", false),
+        ("/notice", "session=ada", false),
+        ("/failed", "session=ada", true),
+        ("/negative", "session=ada", true),
+        ("/expired", "session=ada", true),
+        ("/renewed", "session=ada", false),
+        ("/aged", "session=ada", false),
+        ("/plus", "session=ada", true),
+        ("/dashed", "session=ada", true),
+        ("/dashed", "theme=dark", false),
+        ("/last", "session=ada", false),
+        ("/malformed", "session=ada", true),
+        ("/malformed", "theme=dark", true),
+        ("/too-long", "session=ada", true),
+        ("/undated", "session=ada", true),
+        ("/undated", "theme=dark", true),
+        ("/not-ascii", "session=ada", true),
+        ("/no-name", "session=ada", true),
+        ("/plain-notice", "session=ada", false),
+        ("/cleared", "session=ada", true),
+        ("/all", "session=ada", true),
+        ("/cache", "session=ada", false),
+    ];
+    let mut table = Table::new();
+    for path in cases.iter().map(|(path, ..)| *path).collect::<std::collections::BTreeSet<_>>() {
+        table = table.route(path, crate::router::post(write));
+    }
+    let router = App::new(Routes::from(table)).error_page(test_error_page, ()).router();
+    let ask = |path: &'static str, mode: Option<&'static str>, cookie: &'static str| {
+        let router = router.clone();
+        async move {
+            let mut req = Request::builder().method("POST").uri(path).header("cookie", cookie);
+            if let Some(mode) = mode {
+                req = req.header("corten", mode);
+            }
+            router.oneshot(req.body(Body::empty()).unwrap()).await.unwrap()
+        }
+    };
+    for (path, cookie, says) in cases {
+        let res = ask(path, Some("action"), cookie).await;
+        let sets = ["set-cookie", "clear-site-data"].iter().any(|name| res.headers().contains_key(*name));
+        assert!(sets, "{path}: {:?}", res.headers());
+        assert_eq!(res.headers().contains_key("corten-cookies"), says, "{path} with {cookie}: {:?}", res.headers());
+        let plain = ask(path, None, cookie).await;
+        assert!(!plain.headers().contains_key("corten-cookies"), "{path}, a browser's own: {:?}", plain.headers());
+    }
+    // A browser may send its cookies on several lines (HTTP/2): each is read.
+    for (path, says) in [("/same", false), ("/in", true)] {
+        let req = Request::builder().method("POST").uri(path).header("corten", "action");
+        let req = req.header("cookie", "theme=dark").header("cookie", "session=ada").body(Body::empty()).unwrap();
+        let res = router.clone().oneshot(req).await.unwrap();
+        assert_eq!(res.headers().contains_key("corten-cookies"), says, "{path}: {:?}", res.headers());
+    }
+}
+
 /// Each `with_cookie` adds one `Set-Cookie`, in order, with the safe flags.
 #[tokio::test]
 async fn with_cookie_sets_each_cookie_in_order() {
@@ -369,9 +542,15 @@ async fn told(request: Request<Body>) -> String {
 #[tokio::test]
 async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunked_one_has_not() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    // Refuse the tunnel so the handler can report the request body's properties in HTTP.
-    async fn refused(request: Request<Body>) -> (StatusCode, String) {
-        (StatusCode::FORBIDDEN, told(request).await)
+    /// Refuses a tunnel to report its request body's properties in HTTP: its handler has no body.
+    struct Refused;
+    impl crate::Middleware for Refused {
+        async fn call(&self, request: Request<Body>, next: impl crate::Next) -> Response {
+            if request.method() == http::Method::CONNECT {
+                return (StatusCode::FORBIDDEN, told(request).await).into_response();
+            }
+            next.run(request).await
+        }
     }
     async fn within_none(request: Request<Body>) -> Result<String, Error> {
         Ok(format!("{:?}", crate::extract::bytes_up_to(request.into_body(), 0).await?.map(|bytes| bytes.len())))
@@ -383,7 +562,9 @@ async fn a_request_without_a_body_has_ended_when_its_handler_has_it_and_a_chunke
     let listeners = crate::app::bind(Some("127.0.0.1"), 0).await.unwrap();
     let addr = listeners[0].local_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let app = App::new(Routes::from(routes)).connect(refused);
+    let app = App::new(Routes::from(routes))
+        .connect(|_: crate::upgrade::Connect| async { StatusCode::NOT_FOUND }, ())
+        .middleware(Refused);
     let server = tokio::spawn(crate::app::run(listeners, crate::app::plain, app, async {
         let _ = stopped.await;
     }));

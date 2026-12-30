@@ -13,8 +13,6 @@ import { sourceRoots } from "../bench/client-heavy/contract.mjs";
 import { catalogScopeInputs, eventPaths, mainPushBase, selectEvidence, selectKernel, selectRequestCost } from "./benchmark-scope.mjs";
 import { selectCatalog } from "./catalog-scope.mjs";
 import { LIMIT, LIST, run as checkBenchSize } from "./bench-size.mjs";
-import { canReuseRust, catalogReuseFiles, reusedSteps } from "./ci-rust-scope.mjs";
-import { runExampleSmoke } from "./ci-example-scope.mjs";
 import { fixtureGitEnv } from "./fixture-git.mjs";
 import { selectApparatusTools, selectLeptosTools } from "./ci-apparatus-tools.mjs";
 
@@ -280,7 +278,7 @@ test("only the Catalog locks for Leptos and Topcoat select their Catalog adapter
   const refresh = ["Cargo.lock", "bench/catalog/corten/Cargo.lock", "bench/fullstack/apps/axum-maud/Cargo.lock",
     "bench/fullstack/apps/leptos/Cargo.lock", "bench/fullstack/apps/topcoat/Cargo.lock",
     "bench/fullstack/server-refresh.md", "bench/live/apps/corten/Cargo.lock", ...liveLocks,
-    "bench/marketplace/corten/Cargo.lock", "bench/nodelay/app/Cargo.lock",
+    "bench/marketplace/corten/Cargo.lock",
     "changelog.d/branch-pin-project-lock-refresh-1.md"];
   assert.deepEqual(selectScope(allApps, refresh),
     { apps: ["corten", "leptos", "topcoat", "axum-maud"], json: true });
@@ -511,11 +509,11 @@ test("a first direct main push or manual CI dispatch checks admission before hea
   assert.equal(ci["main-tip"].steps[0].if, "github.event_name == 'push'");
   const admit = "(needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')";
   for (const [name, job] of Object.entries(ci)) {
-    if (name === "main-tip" || name === "patch-preflight" || name === "rust-pr-scope") continue;
+    if (name === "main-tip" || name === "patch-preflight" || name === "scope") continue;
     assert.ok([job.needs].flat().includes("main-tip"), name);
     const expected = (name === "rust" || name === "browser" ? "always()" : "!cancelled()") + " && " + admit;
     if (name === "rust-checks" || name === "rust-release") {
-      assert.equal(job.if.split(" && !(")[0], expected, name);
+      assert.ok(job.if.startsWith(`${expected} && `), name);
     } else if (name === "smoke") {
       assert.equal(job.if, `${expected} && ${notDraft}`, name);
     } else {
@@ -553,36 +551,22 @@ function rustWorkflow() {
   return parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8")).jobs;
 }
 
-test("required rust includes the long release gate unless verified scope accounts for it", () => {
-  const { rust, "rust-release": release } = rustWorkflow();
-  assert.ok(rust.needs.includes("rust-release"));
-  assert.ok(rust.needs.includes("rust-pr-scope"));
+test("required rust includes the long release gate unless the scope skipped both Rust jobs", () => {
+  const { scope, rust, "rust-checks": checks, "rust-release": release } = rustWorkflow();
+  assert.deepEqual(rust.needs, ["main-tip", "scope", "rust-checks", "rust-release"]);
+  assert.equal(rust.steps[0].env.CHECKS, "${{ needs.rust-checks.result }}");
   assert.equal(rust.steps[0].env.RELEASE, "${{ needs.rust-release.result }}");
-  assert.equal(rust.steps[0].env.SCOPE, "${{ needs.rust-pr-scope.result }}");
-  assert.equal(rust.steps[0].env.DECISION, "${{ needs.rust-pr-scope.outputs.rust }}");
-  const jobs = rustWorkflow();
-  assert.equal(jobs["rust-pr-scope"].if, "github.event_name == 'pull_request' && " +
-    "(startsWith(github.head_ref, 'codex/prose-') || startsWith(github.head_ref, 'codex/bench-input-') " +
-    "|| startsWith(github.head_ref, 'codex/request-cost-') || startsWith(github.head_ref, 'codex/catalog-scope-')) && " +
-    "github.workflow_ref == format('{0}/.github/workflows/ci.yml@{1}', github.repository, github.ref)");
-  const scope = jobs["rust-pr-scope"].steps;
-  assert.equal(scope[2].if, "steps.base.outputs.ready == 'true'");
-  assert.equal(scope[2].with["node-version-file"], "${{ runner.temp }}/corten-rust-node-version");
-  assert.equal(scope[3].if, "steps.base.outputs.ready == 'true'");
-  assert.match(scope[3].run, /node "\$RUNNER_TEMP\/corten-rust-scope\.mjs"/);
-  for (const lane of [jobs["rust-checks"], release]) {
-    assert.ok(lane.needs.includes("rust-pr-scope"));
-    assert.match(lane.if, /!\(github.event_name == 'pull_request' && needs.rust-pr-scope.result == 'success' && \(needs.rust-pr-scope.outputs.rust == 'prose-only' \|\| needs.rust-pr-scope.outputs.rust == 'bench-inputs-only'/);
+  assert.equal(rust.steps[0].env.BENCH_ONLY, "${{ needs.scope.outputs.bench_only }}");
+  assert.equal(scope.if, "github.event_name == 'pull_request' && github.base_ref == 'main'");
+  assert.equal(scope.outputs.bench_only, "${{ steps.diff.outputs.bench_only }}");
+  for (const job of [checks, release]) {
+    assert.deepEqual(job.needs, ["main-tip", "scope"]);
+    assert.ok(job.if.endsWith(" && needs.scope.outputs.bench_only != 'true'"), job.if);
   }
-  assert.match(scope[3].run, /request-cost-only\)\s+echo "rust=\$decision" >> "\$GITHUB_OUTPUT"/);
-  assert.match(scope[3].run, /prose-only\|bench-inputs-only\|catalog-scope-only\)\s+echo "rust=\$decision" >> "\$GITHUB_OUTPUT"/);
-  assert.match(release.if, /\|\| needs\.rust-pr-scope\.outputs\.rust == 'request-cost-only' \|\| needs\.rust-pr-scope\.outputs\.rust == 'catalog-scope-only'\)\)$/);
-  assert.match(jobs["rust-checks"].if, /\|\| needs\.rust-pr-scope\.outputs\.rust == 'catalog-scope-only'\)\)$/);
-  assert.doesNotMatch(jobs["rust-checks"].if, /request-cost-only/);
   assert.equal(release["continue-on-error"], undefined);
   const index = release.steps.findIndex(step => step.name === longGateName);
   assert.ok(index > 0);
-  assert.equal(release.steps[index - 1].run, "cargo test --locked --release --workspace --all-features");
+  assert.equal(release.steps[index - 1].run, "cargo test --locked --release --workspace --all-features --all-targets");
   const step = release.steps[index];
   assert.equal(step.if, undefined);
   assert.equal(step["continue-on-error"], undefined);
@@ -592,36 +576,87 @@ test("required rust includes the long release gate unless verified scope account
   }
 });
 
-test("the required Rust check accepts only the skipped lanes accounted for by verified PR reuse", {
+test("only files no Rust job reads make a pull request bench-only", {
+  skip: process.platform === "win32" && "requires Linux Bash",
+}, t => {
+  const { cwd, env, git, write, commit, rename, merge } = fixture(t, { cumulative: false });
+  const step = rustWorkflow().scope.steps.find(step => step.id === "diff");
+  const out = join(cwd, "..", `${posix.basename(cwd)}-out`);
+  t.after(() => rmSync(out, { force: true }));
+  const decide = () => {
+    writeFileSync(out, "");
+    const run = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run],
+      { cwd, env: { ...env, GITHUB_OUTPUT: out }, encoding: "utf8", timeout: 10_000 });
+    return { status: run.status, output: readFileSync(out, "utf8") };
+  };
+  for (const file of ["bench/catalog/run.mjs", "bench/live/apps/gin/main.go", "crates/corten/src/lib.rs", "scripts/smoke.mjs"]) write(file);
+  const base = commit();
+  /** @param {() => void} change */
+  const pullRequest = change => {
+    git("switch", "--quiet", "--detach", base);
+    change();
+    const head = commit();
+    // main moves on under the pull request, which is no change of the pull request's.
+    git("switch", "--quiet", "-C", "main", base);
+    write("crates/corten/src/lib.rs", "main's own change\n");
+    commit();
+    merge(head);
+    return decide();
+  };
+  const skip = { status: 0, output: "bench_only=true\n" }, all = { status: 0, output: "" };
+  const own = "bench/catalog/run.mjs", note = "changelog.d/pr-1-1.md";
+  for (const paths of [[own], [own, note], [note], ["bench/live/apps/gin/go.sum", "bench/live/README.md"],
+    ["bench/request-cost/probe/Cargo.toml"], ["bench/resultset.mjs"]]) {
+    assert.deepEqual(pullRequest(() => paths.forEach(path => write(path, "changed\n"))), skip, paths.join(" "));
+  }
+  for (const path of ["crates/corten/src/view.rs", "Cargo.lock", "scripts/smoke.mjs", ".github/workflows/ci.yml", "README.md",
+    "benchmark.md", "examples/listings-feed/bench/run.mjs", "bench/catalog/corten/src/main.rs", "bench/live/rustfmt.toml",
+    "bench/live/.rustfmt.toml", "bench/results/README.md", "bench/results/catalog-page/report.md"]) {
+    assert.deepEqual(pullRequest(() => { write(own, "changed\n"); write(path, "changed\n"); }), all, path);
+  }
+  assert.deepEqual(pullRequest(() => rename("scripts/smoke.mjs", "bench/smoke.mjs")), all, "a move into bench/");
+  assert.deepEqual(pullRequest(() => rename(own, "examples/run.mjs")), all, "a move out of bench/");
+  assert.deepEqual(pullRequest(() => symlinkSync("missing", join(cwd, "bench/link"))), all, "a link corten fmt would follow");
+  git("switch", "--quiet", "--detach", base);
+  const alone = decide();
+  assert.notEqual(alone.status, 0, "a checkout that is no merge");
+  assert.equal(alone.output, "");
+});
+
+test("no Rust job and no example browser test reads the bench/ files that skip them", async () => {
+  const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
+  const commands = ["rust-checks", "rust-release"].flatMap(name => jobs[name].steps.flatMap(step => step.run ?? []));
+  assert.deepEqual(commands.filter(run => /\bbench\b/.test(run)), ["cargo run -q -p corten-cli -- fmt --check crates examples bench"]);
+  // A path in quotes, however it is reached. A path put together from pieces would need review.
+  const files = execFileSync("git", ["ls-files", "-z", "--", "*.rs", "*Cargo.toml", "jsconfig.json", "scripts/package-versions.mjs",
+    "scripts/smoke*", "examples/*.mjs", ":!bench", ":!examples/listings-feed/bench"],
+  { cwd: fileURLToPath(root), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean);
+  assert.ok(files.length > 100 && files.includes("examples/corten-site/src/cert.rs") && files.includes("scripts/smoke.mjs"));
+  for (const file of files) {
+    const named = readFileSync(new URL(file, root), "utf8").match(/["'`](?:\.{0,2}\/)*bench\/(?!results\b)[^"'`\n]*["']/g);
+    assert.equal(named, null, file);
+  }
+  const drivers = ["scripts/smoke.mjs", "scripts/smoke-dev.mjs", "examples/*/smoke.mjs", "examples/*/preview-smoke.mjs"];
+  assert.deepEqual((await localImports(drivers)).filter(path => path.startsWith("bench/")), []);
+});
+
+test("the required Rust check accepts skipped Rust jobs only from a bench-only pull request", {
   skip: process.platform === "win32" && "requires Linux Bash",
 }, () => {
   const { rust } = rustWorkflow();
-  for (const [EVENT, SCOPE, DECISION, CHECKS, RELEASE, status] of [
-    ["pull_request", "success", "bench-inputs-only", "skipped", "skipped", 0],
-    ["pull_request", "success", "prose-only", "skipped", "skipped", 0],
-    ["pull_request", "success", "bench-inputs-only", "skipped", "failure", 1],
-    ["pull_request", "success", "bench-inputs-only", "success", "skipped", 1],
-    ["pull_request", "failure", "bench-inputs-only", "skipped", "skipped", 1],
-    ["pull_request", "success", "run", "skipped", "skipped", 1],
-    ["pull_request", "success", "run", "success", "success", 0],
-    ["push", "success", "bench-inputs-only", "skipped", "skipped", 1],
-    ["pull_request", "success", "catalog-scope-only", "skipped", "skipped", 0],
-    ["pull_request", "success", "catalog-scope-only", "success", "skipped", 1],
-    ["pull_request", "success", "catalog-scope-only", "skipped", "failure", 1],
-    ["pull_request", "failure", "catalog-scope-only", "skipped", "skipped", 1],
-    ["push", "success", "catalog-scope-only", "skipped", "skipped", 1],
-    ["pull_request", "success", "request-cost-only", "success", "skipped", 0],
-    ["pull_request", "success", "request-cost-only", "skipped", "skipped", 1],
-    ["pull_request", "success", "request-cost-only", "success", "failure", 1],
-    ["pull_request", "success", "request-cost-only", "success", "cancelled", 1],
-    ["pull_request", "failure", "request-cost-only", "success", "skipped", 1],
-    ["push", "success", "request-cost-only", "success", "skipped", 1],
-    ["workflow_dispatch", "success", "request-cost-only", "success", "skipped", 1],
-  ]) {
-    const run = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", rust.steps[0].run], {
-      env: { ...process.env, EVENT, SCOPE, DECISION, CHECKS, RELEASE }, encoding: "utf8", timeout: 10_000,
-    });
-    assert.equal(run.status, status, run.error ?? `${EVENT}:${SCOPE}:${DECISION}:${CHECKS}:${RELEASE}: ${run.stdout}${run.stderr}`);
+  for (const EVENT of ["pull_request", "push", "workflow_dispatch"]) {
+    for (const BENCH_ONLY of ["", "true"]) {
+      for (const CHECKS of ["success", "skipped", "failure", "cancelled"]) {
+        for (const RELEASE of ["success", "skipped", "failure", "cancelled"]) {
+          const env = { EVENT, BENCH_ONLY, CHECKS, RELEASE };
+          const want = EVENT === "pull_request" && BENCH_ONLY ? "skipped" : "success";
+          const run = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", rust.steps[0].run], {
+            env: { ...process.env, ...env }, encoding: "utf8", timeout: 10_000,
+          });
+          assert.equal(run.status, CHECKS === want && RELEASE === want ? 0 : 1, JSON.stringify(env));
+        }
+      }
+    }
   }
 });
 
@@ -647,7 +682,7 @@ fi
 printf '%s\\n' "$SUMMARY" "$REPORT"
 exit "$STATUS"
 `, { mode: 0o755 });
-  const { rust, "rust-release": release } = rustWorkflow();
+  const { "rust-release": release } = rustWorkflow();
   const gate = release.steps.find(step => step.name === longGateName);
   const run = (/** @type {string} */ script, /** @type {NodeJS.ProcessEnv} */ env) =>
     spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
@@ -699,19 +734,6 @@ exit "$STATUS"
       DEFAULT_SUMMARY, DEFAULT_REPORT, DEFAULT_STATUS,
     });
     assert.equal(result.status, want, result.error ?? `${DEFAULT_SUMMARY} ${DEFAULT_REPORT}: ${result.stdout}${result.stderr}`);
-  }
-  for (const EVENT of ["pull_request", "push", "workflow_dispatch"]) {
-    for (const SCOPE of ["success", "failure", "cancelled", "skipped"]) {
-      for (const [CHECKS, RELEASE] of [["success", "success"], ["success", "failure"], ["skipped", "skipped"],
-        ["skipped", "success"], ["cancelled", "skipped"]]) {
-        for (const DECISION of ["", "prose-only"]) {
-          const env = { EVENT, SCOPE, DECISION, CHECKS, RELEASE };
-          const reuse = EVENT === "pull_request" && SCOPE === "success" && DECISION === "prose-only";
-          const expected = reuse ? CHECKS === "skipped" && RELEASE === "skipped" : CHECKS === "success" && RELEASE === "success";
-          assert.equal(run(rust.steps[0].run, env).status, expected ? 0 : 1, JSON.stringify(env));
-        }
-      }
-    }
   }
   // The gate at more seeds, behind the long one, requires one report for each of its nine seeds,
   // each seed once and of the streams the test sends at each, as h1_fuzz.rs declares them.
@@ -928,6 +950,8 @@ async function localImports(entries, cwd = fileURLToPath(root)) {
       assert.ok(files.length > 0, "no entry points for " + pattern);
       return files;
     }), bundle: true, platform: "node", format: "esm", packages: "external", write: false,
+    // Modules a smoke imports inside the page, from the app under test.
+    external: ["/corten/corten.js", "/smoke-views.js"],
     // Keep the install path used by the checkout even when it links to a shared install.
     preserveSymlinks: true, outdir: "unused", metafile: true, logLevel: "silent",
   });
@@ -1266,195 +1290,6 @@ function fixture(t, { cumulative = true } = {}) {
 
 const prEvent = GITHUB_SHA => ({ GITHUB_EVENT_NAME: "pull_request", GITHUB_SHA });
 
-test("Rust CI's actual scope steps do not execute a candidate's selector or read its Node pin", {
-  skip: process.platform === "win32" && "requires Linux Bash",
-}, t => {
-  const { cwd, env, git, write, commit, merge } = fixture(t);
-  const selector = "scripts/ci-rust-scope.mjs";
-  const nodeVersion = readFileSync(new URL(".node-version", root), "utf8");
-  write(".node-version", nodeVersion);
-  const missingTool = commit();
-  write(selector, readFileSync(new URL("./ci-rust-scope.mjs", import.meta.url), "utf8"));
-  const base = commit();
-  git("switch", "--quiet", "--detach", base);
-  write("bench/workloads/multicore/README.md");
-  write(selector, 'console.log("prose-only");\n');
-  write(".node-version", "different\n");
-  const head = commit();
-  const merged = merge(head);
-  const [, prepare, , decide] = rustWorkflow()["rust-pr-scope"].steps;
-  const out = join(cwd, "out");
-  const run = (script, PR_BASE) => {
-    const result = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", script], {
-      cwd, env: { ...env, ...prEvent(merged), GITHUB_HEAD_REF: "codex/prose-fixture", PR_BASE, PR_HEAD: head, PR_BASE_REF: "main", GITHUB_TOKEN: "fixture",
-        RUNNER_TEMP: cwd, GITHUB_OUTPUT: out },
-      encoding: "utf8", timeout: 10_000,
-    });
-    assert.equal(result.status, 0, result.error ?? result.stdout + result.stderr);
-  };
-  write("out", "");
-  run(prepare.run, missingTool);
-  assert.equal(readFileSync(out, "utf8"), "");
-  run(prepare.run, base);
-  assert.equal(readFileSync(out, "utf8"), "ready=true\n");
-  assert.equal(readFileSync(join(cwd, "corten-rust-node-version"), "utf8"), nodeVersion.replace(/\r\n/g, "\n"));
-  write("out", "");
-  run(decide.run, base);
-  assert.equal(readFileSync(out, "utf8"), "");
-});
-
-test("Rust CI reuses only a green exact main base for an audited prose diff", async t => {
-  const { cwd, git, write, commit, rename, merge } = fixture(t);
-  const guide = "bench/workloads/multicore/README.md";
-  const note = "changelog.d/pr-123-1.md";
-  const code = "crates/corten/src/lib.rs";
-  write(code);
-  const base = commit();
-  const plan = change => {
-    git("switch", "--quiet", "--detach", base);
-    write(guide);
-    change();
-    const head = commit();
-    const merged = merge(head);
-    git("switch", "--quiet", "--detach", merged);
-    git("branch", "-f", "main", base);
-    return fixtureGitEnv({
-      ...prEvent(merged), GITHUB_HEAD_REF: "codex/prose-fixture", PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main",
-      GITHUB_API_URL: "https://api.example.invalid", GITHUB_REPOSITORY: "example/project",
-      GITHUB_TOKEN: "fixture-token",
-    });
-  };
-  const pure = plan(() => write(note));
-  const verified = { head_sha: base, head_branch: "main", event: "push", status: "completed", conclusion: "success" };
-  const answer = runs => (/** @type {URL} */ url) => {
-    assert.equal(url.pathname, "/repos/example/project/actions/workflows/ci.yml/runs");
-    assert.deepEqual(Object.fromEntries(url.searchParams), { branch: "main", event: "push", head_sha: base, status: "success" });
-    return Promise.resolve(Response.json({ workflow_runs: runs }));
-  };
-  assert.equal(await canReuseRust(pure, cwd, answer([verified])), true);
-  for (const unproved of [{ ...verified, head_sha: pure.PR_HEAD }, { ...verified, event: "pull_request" },
-    { ...verified, head_branch: "topic" }, { ...verified, conclusion: "failure" }, { ...verified, status: "in_progress" }]) {
-    assert.equal(await canReuseRust(pure, cwd, answer([unproved])), false);
-  }
-  assert.equal(await canReuseRust(pure, cwd, async () => Response.json({ workflow_runs: {} })), false);
-  assert.equal(await canReuseRust(pure, cwd, async () => new Response("", { status: 503 })), false);
-  for (const overrides of [{ PR_BASE: pure.PR_HEAD }, { PR_HEAD: base }, { GITHUB_SHA: base },
-    { PR_BASE_REF: "other" }, { GITHUB_EVENT_NAME: "workflow_dispatch" }, { GITHUB_TOKEN: "" }]) {
-    let called = false;
-    assert.equal(await canReuseRust({ ...pure, ...overrides }, cwd, async () => {
-      called = true;
-      return Response.json({});
-    }), false);
-    assert.equal(called, false);
-  }
-  for (const change of [() => write(code, "changed\n"), () => write(".github/workflows/ci.yml", "changed\n"),
-    () => rename(code, note), () => write("README.md")]) {
-    const mixed = plan(change);
-    let called = false;
-    assert.equal(await canReuseRust(mixed, cwd, async () => {
-      called = true;
-      return Response.json({});
-    }), false);
-    assert.equal(called, false);
-  }
-});
-
-test("Rust reuse for standalone adapter pins requires an audited app group and a verified base", async t => {
-  const { cwd, git, write, commit, merge } = fixture(t);
-  const astro = "bench/fullstack/apps/astro/";
-  const nuxt = "bench/fullstack/apps/nuxt/";
-  const svelte = "bench/fullstack/apps/sveltekit/";
-  const react = "bench/fullstack/apps/react-router/";
-  const tanstack = "bench/fullstack/apps/tanstack-start/";
-  const fastapi = "bench/fullstack/apps/fastapi/";
-  const django = "bench/fullstack/apps/django/";
-  const gin = "bench/fullstack/apps/gin/";
-  const python = [fastapi + "requirements.txt", django + "requirements.txt", django + "requirements-matched.txt"];
-  const go = [gin + "go.mod", gin + "go.sum"];
-  const fastapiReadme = fastapi + "README.md";
-  const djangoGuide = django + "production.md";
-  const liveGin = "bench/live/apps/gin/go.sum";
-  const manifest = astro + "package.json";
-  const lock = astro + "package-lock.json";
-  const guide = "bench/fullstack/README.md";
-  const refresh = "bench/fullstack/server-refresh.md";
-  const pair = [react + "package.json", react + "package-lock.json", tanstack + "package.json", tanstack + "package-lock.json"];
-  const route = tanstack + "src/routes/index.tsx";
-  for (const app of [astro, nuxt, svelte, react, tanstack]) for (const name of ["package.json", "package-lock.json"]) write(app + name);
-  for (const path of [...python, ...go, fastapiReadme, djangoGuide, liveGin]) write(path);
-  for (const path of [guide, refresh, route, "package.json", "package-lock.json", "bench/browser/package-lock.json", "Cargo.lock", ".node-version"]) write(path);
-  const base = commit();
-  const plan = (paths, applyMode, branch = "codex/bench-input-fixture") => {
-    git("switch", "--quiet", "--detach", base);
-    for (const path of paths) write(path, "changed\n");
-    git("add", ".");
-    if (applyMode) applyMode();
-    git("commit", "-qm", "candidate");
-    const head = git("rev-parse", "HEAD");
-    const merged = merge(head);
-    git("switch", "--quiet", "--detach", merged);
-    git("branch", "-f", "main", base);
-    return fixtureGitEnv({ ...prEvent(merged), GITHUB_HEAD_REF: branch, PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main",
-      GITHUB_API_URL: "https://api.example.invalid", GITHUB_REPOSITORY: "example/project", GITHUB_TOKEN: "fixture-token" });
-  };
-  const makeExecutable = path => {
-    chmodSync(join(cwd, path), 0o755);
-    git("update-index", "--chmod=+x", path);
-    assert.match(git("ls-files", "--stage", "--", path), /^100755 /);
-  };
-  const verified = { head_sha: base, head_branch: "main", event: "push", status: "completed", conclusion: "success" };
-  const green = async (/** @type {URL} */ url) => {
-    assert.equal(url.searchParams.get("head_sha"), base);
-    return Response.json({ workflow_runs: [verified] });
-  };
-  for (const paths of [[manifest, lock, refresh, "changelog.d/pr-123-1.md"], [nuxt + "package-lock.json", refresh],
-    [svelte + "package.json", svelte + "package-lock.json", guide],
-    [react + "package-lock.json", refresh], [tanstack + "package.json", refresh],
-    [...pair, refresh, "changelog.d/pr-123-1.md"],
-    [python[0], fastapiReadme, refresh, "changelog.d/pr-123-1.md"],
-    [python[1]], [python[2], djangoGuide, refresh, "changelog.d/pr-123-1.md"], python.slice(1),
-    [go[0]], [...go, refresh, "changelog.d/pr-123-1.md"]]) {
-    assert.equal(await canReuseRust(plan(paths), cwd, green), true, paths.join(", "));
-  }
-  const pure = plan(pair);
-  assert.equal(await canReuseRust(pure, cwd, async () => Response.json({ workflow_runs: [] })), false);
-  const pythonOnly = plan([python[0], fastapiReadme, refresh]);
-  assert.equal(await canReuseRust(pythonOnly, cwd, async () => Response.json({
-    workflow_runs: [{ ...verified, head_sha: "a".repeat(40) }],
-  })), false);
-  for (const [paths, change, branch] of [
-    [[manifest, nuxt + "package-lock.json"]], [[refresh]], [[manifest, "bench/fullstack/other.md"]],
-    [[manifest, "bench/workloads/multicore/README.md"]], [[manifest, astro + "src/App.astro"]], [[manifest, guide]],
-    [[manifest, "bench/fullstack/apps/nextjs/package.json"]],
-    [[python[0], python[2]]], [[python[2], go[0]]], [[go[1], manifest]], [[...pair, python[0]]],
-    [[fastapiReadme, refresh]], [[djangoGuide]], [[python[0], djangoGuide]], [[python[2], fastapiReadme]],
-    [[python[0], guide]], [[go[0], djangoGuide]], [[liveGin]], [[go[1], liveGin]],
-    [[python[0], fastapi + "app/main.py"]], [[python[2], django + "Dockerfile"]],
-    [[...go, gin + "unused/go.sum"]], [[go[0]], () => makeExecutable(go[0])],
-    [[...pair, manifest]], [[...pair, guide]], [[...pair, route]],
-    [[...pair, ".node-version"]],
-    [pair, () => makeExecutable(react + "package-lock.json")],
-    ...["package.json", "package-lock.json", "bench/browser/package-lock.json", "Cargo.lock", ".node-version",
-      ".github/workflows/ci.yml", "crates/corten/src/lib.rs", "scripts/build-js.mjs"].map(path => [[manifest, path]]),
-    [[lock], () => makeExecutable(lock)],
-    [[lock], () => {
-      if (process.platform === "win32") git("update-index", "--cacheinfo", `120000,${git("rev-parse", `:${lock}`)},${lock}`);
-      else {
-        rmSync(join(cwd, lock));
-        symlinkSync("package.json", join(cwd, lock));
-        git("add", lock);
-      }
-    }],
-    [[lock], () => { rmSync(join(cwd, lock)); git("update-index", "--force-remove", lock); }],
-    [[manifest], undefined, "codex/prose-fixture"], [[manifest], undefined, "codex/ordinary-fixture"],
-  ]) {
-    const env = plan(paths, change, branch);
-    let called = false;
-    assert.equal(await canReuseRust(env, cwd, async url => { called = true; return green(url); }), false, paths.join(", "));
-    assert.equal(called, false, paths.join(", "));
-  }
-});
-
 test("standalone Python and Gin pins retain their own Catalog parity and Evidence", () => {
   const notes = ["bench/fullstack/server-refresh.md", "changelog.d/pr-123-1.md"];
   for (const [app, inputs, guide] of [
@@ -1491,179 +1326,6 @@ test("React Router and TanStack package edits retain their own Catalog parity an
     assert.equal(selectEvidence(inputs), true);
     assert.equal(selectKernel(inputs), true);
   }
-});
-
-test("Request Cost reuse needs an audited collector diff and the exact base's completed release steps", async t => {
-  const { cwd, git, write, commit } = fixture(t);
-  const files = ["allocations.mjs", "allocations.test.mjs", "compare.mjs", "compare.test.mjs",
-    "count.mjs", "probe.mjs", "probe.test.mjs", "requests.mjs", "requests.test.mjs", "run.test.mjs",
-    "test-answer.mjs"].map(name => `bench/request-cost/${name}`);
-  for (const p of files) write(p);
-  const base = commit();
-  const plan = (paths, edit = () => {}) => {
-    git("switch", "--quiet", "--detach", base);
-    for (const p of paths) write(p, "changed\n");
-    edit();
-    const head = commit();
-    const merged = git("commit-tree", `${head}^{tree}`, "-p", base, "-p", head, "-m", "fixture merge");
-    git("switch", "--quiet", "--detach", merged);
-    return fixtureGitEnv({ ...prEvent(merged), GITHUB_HEAD_REF: "codex/request-cost-fixture",
-      PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main", GITHUB_API_URL: "https://api.example.invalid",
-      GITHUB_REPOSITORY: "example/project", GITHUB_TOKEN: "fixture-token" });
-  };
-  const passed = { status: "completed", conclusion: "success" };
-  const run = { ...passed, id: 123, run_attempt: 2, head_sha: base, head_branch: "main", event: "push" };
-  const steps = ["Run cargo test --locked --release --workspace --all-features", longGateName, seedsGateName]
-    .map(name => ({ ...passed, name }));
-  const job = { ...passed, name: "rust-release", head_sha: base, run_id: 123, run_attempt: 2, steps };
-  const note = "changelog.d/pr-123-1.md";
-  const candidate = plan([...files, note]);
-  const jobs = (entries = [job], total_count = entries.length, recorded = run) => async (/** @type {URL} */ url) => {
-    if (url.pathname.endsWith("/workflows/ci.yml/runs")) {
-      assert.equal(url.searchParams.get("head_sha"), base);
-      return Response.json({ workflow_runs: [recorded] });
-    }
-    assert.equal(url.pathname, "/repos/example/project/actions/runs/123/attempts/2/jobs");
-    assert.equal(url.searchParams.get("per_page"), "100");
-    return Response.json({ total_count, jobs: entries });
-  };
-  assert.ok(files.every(path => selectRequestCost([path])));
-  assert.equal(await canReuseRust(candidate, cwd, jobs()), true);
-  for (const unproved of [jobs([]), jobs([job], 101), jobs([job, job]), jobs([job], 1, { ...run, id: "123" }),
-    jobs([{ ...job, run_attempt: 1 }]), jobs([{ ...job, conclusion: "skipped" }]),
-    jobs([{ ...job, head_sha: candidate.PR_HEAD }]), jobs([{ ...job, steps: steps.slice(1) }]),
-    jobs([{ ...job, steps: [steps[0], { ...steps[1], conclusion: "skipped" }, steps[2]] }])]) {
-    assert.equal(await canReuseRust(candidate, cwd, unproved), false);
-  }
-  for (const env of [{ ...candidate, GITHUB_EVENT_NAME: "push" },
-    { ...candidate, GITHUB_EVENT_NAME: "workflow_dispatch" }, { ...candidate, GITHUB_HEAD_REF: "codex/ordinary" },
-    plan([note]), ...["docs/design.md", "bench/request-cost/README.md", "bench/request-cost/unknown.mjs",
-      "bench/request-cost/probe/src/main.rs", "bench/request-cost/job.sh", "Cargo.lock", ".github/workflows/ci.yml",
-      "crates/corten/src/lib.rs"].map(path => plan([files[0], path])),
-    plan([files[0]], () => renameSync(join(cwd, files[1]), join(cwd, "bench/request-cost/moved.mjs")))]) {
-    git("switch", "--quiet", "--detach", env.GITHUB_SHA);
-    let called = false;
-    assert.equal(await canReuseRust(env, cwd, async () => { called = true; return Response.json({}); }), false);
-    assert.equal(called, false);
-  }
-});
-
-test("Catalog selector reuse needs an audited selector diff and both Rust jobs' steps on the exact base", async t => {
-  const { cwd, git, write, commit } = fixture(t);
-  const files = ["scripts/catalog-scope.mjs", "scripts/benchmark-scope.mjs", "scripts/benchmark-scope.test.mjs",
-    "bench/catalog/README.md"];
-  for (const p of [...files, "scripts/ci-rust-scope.mjs", "scripts/ci-example-scope.mjs"]) write(p);
-  const base = commit();
-  const plan = (paths, edit = () => {}) => {
-    git("switch", "--quiet", "--detach", base);
-    for (const p of paths) write(p, "changed\n");
-    edit();
-    const head = commit();
-    const merged = git("commit-tree", `${head}^{tree}`, "-p", base, "-p", head, "-m", "fixture merge");
-    git("switch", "--quiet", "--detach", merged);
-    return fixtureGitEnv({ ...prEvent(merged), GITHUB_HEAD_REF: "codex/catalog-scope-fixture",
-      PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main", GITHUB_API_URL: "https://api.example.invalid",
-      GITHUB_REPOSITORY: "example/project", GITHUB_TOKEN: "fixture-token" });
-  };
-  const passed = { status: "completed", conclusion: "success" };
-  const run = { ...passed, id: 321, run_attempt: 1, head_sha: base, head_branch: "main", event: "push" };
-  const job = (name, stepNames) => ({ ...passed, name, head_sha: base, run_id: 321, run_attempt: 1,
-    steps: ["Set up job", ...stepNames, "Complete job"].map(step => ({ ...passed, name: step })) });
-  // Every step that runs a command, as GitHub names it, except the toolchain install and the
-  // release size report, which the job's own conclusion covers, as it does `uses:` steps.
-  // A new or renamed step forces a choice.
-  const workflow = rustWorkflow();
-  const clippy = "cargo clippy --workspace --all-features --all-targets -- -D warnings";
-  assert.equal(workflow["rust-checks"].steps.find(step => step.run === clippy)?.env?.CARGO_BUILD_WARNINGS, "deny");
-  const install = "Run rustup toolchain install stable --profile minimal --component clippy,rustfmt,llvm-tools && rustup default stable";
-  const excluded = { "rust-checks": [install], "rust-release": [install, "Report staged request future sizes"] };
-  const all = jobName => workflow[jobName].steps.filter(step => step.run).map(step => step.name ?? `Run ${step.run.trim()}`);
-  for (const [jobName, names] of Object.entries(excluded)) {
-    assert.deepEqual(names.filter(name => all(jobName).includes(name)), names, jobName);
-  }
-  const named = jobName => all(jobName).filter(name => !excluded[jobName].includes(name));
-  // A reused step must run, and fail its job, on every base push.
-  for (const jobName of Object.keys(excluded)) {
-    for (const step of workflow[jobName].steps) {
-      assert.equal(step.if, undefined, `${jobName}: ${step.name ?? step.run}`);
-      assert.equal(step["continue-on-error"], undefined, `${jobName}: ${step.name ?? step.run}`);
-    }
-  }
-  assert.deepEqual(reusedSteps, { "rust-checks": named("rust-checks"), "rust-release": named("rust-release") });
-  const checks = job("rust-checks", named("rust-checks"));
-  const release = job("rust-release", named("rust-release"));
-  const respond = (entries = [checks, release]) => async (/** @type {URL} */ url) => {
-    if (url.pathname.endsWith("/workflows/ci.yml/runs")) {
-      assert.equal(url.searchParams.get("head_sha"), base);
-      return Response.json({ workflow_runs: [run] });
-    }
-    assert.equal(url.pathname, "/repos/example/project/actions/runs/321/attempts/1/jobs");
-    return Response.json({ total_count: entries.length, jobs: entries });
-  };
-  const note = "changelog.d/branch-catalog-scope-fixture-1.md";
-  for (const paths of [[files[0], note], [files[1]], [files[3]], [...files, note]]) {
-    assert.equal(await canReuseRust(plan(paths), cwd, respond()), true, paths.join(","));
-  }
-  const candidate = plan([...files, note]);
-  const without = (entry, name) => ({ ...entry, steps: entry.steps.filter(step => step.name !== name) });
-  const skipped = (entry, name) => ({ ...entry,
-    steps: entry.steps.map(step => step.name === name ? { ...step, conclusion: "skipped" } : step) });
-  for (const unproved of [respond([release]), respond([checks]),
-    respond([without(checks, `Run ${clippy}`), release]),
-    respond([without(checks, "Build public Rust documentation without warnings"), release]),
-    respond([skipped(checks, "Verify the matching workspace crates from their package tarballs"), release]),
-    respond([checks, without(release, "Run the HTTP/1.1 differential gate at more seeds")]),
-    respond([{ ...checks, conclusion: "failure" }, release]), respond([checks, { ...release, run_attempt: 2 }])]) {
-    assert.equal(await canReuseRust(candidate, cwd, unproved), false);
-  }
-  // A mixed change, a scope tool, a new file, a move, a note alone or another lane's branch runs both jobs.
-  for (const env of [{ ...candidate, GITHUB_HEAD_REF: "codex/ordinary" }, { ...candidate, GITHUB_EVENT_NAME: "push" },
-    plan([note]), ...["crates/corten/src/lib.rs", "Cargo.lock", ".github/workflows/ci.yml", "scripts/ci-rust-scope.mjs",
-      "scripts/ci-example-scope.mjs", "bench/catalog/run.mjs", "docs/design.md", "jsconfig.json"]
-      .map(path => plan([files[0], path])),
-    plan([files[0]], () => renameSync(join(cwd, files[2]), join(cwd, "scripts/moved.test.mjs")))]) {
-    git("switch", "--quiet", "--detach", env.GITHUB_SHA);
-    let called = false;
-    assert.equal(await canReuseRust(env, cwd, async () => { called = true; return Response.json({}); }), false);
-    assert.equal(called, false);
-  }
-});
-
-test("no Rust job input reads a file the Catalog selector lane may change", () => {
-  const files = execFileSync("git", ["ls-files", "-z", "--", "*.rs", "*Cargo.toml", "jsconfig.json"],
-    { cwd: fileURLToPath(root), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean);
-  assert.ok(files.length > 100 && files.includes("jsconfig.json"));
-  // A name check, not a proof: each path's last two parts, so a relative reach such as
-  // ../../catalog/README.md is caught too. A path assembled from pieces would need review.
-  const names = catalogReuseFiles.map(path => path.split("/").slice(-2).join("/"));
-  for (const file of files) {
-    const text = readFileSync(new URL(file, root), "utf8");
-    for (const name of names) assert.ok(!text.includes(name), `${file} names ${name}`);
-  }
-  const { include } = JSON.parse(readFileSync(new URL("jsconfig.json", root), "utf8"));
-  assert.deepEqual(include.filter(glob => /^(scripts|bench)\//.test(glob)), ["scripts/typecheck-fixture.js"]);
-});
-
-test("Rust reuse refuses a tracked tree with no audited file change beneath it", async t => {
-  const { cwd, env, git, write, commit } = fixture(t);
-  const lock = "bench/fullstack/apps/astro/package-lock.json";
-  write(lock);
-  const base = commit();
-  git("switch", "--quiet", "--detach", base);
-  write(lock, "changed\n");
-  const files = commit();
-  const treeWith = input => execFileSync("git", ["mktree"], { cwd, env, input, encoding: "utf8" }).trim();
-  const empty = treeWith("");
-  const tree = treeWith(`${git("ls-tree", files)}\n040000 tree ${empty}\tfixture-empty\n`);
-  const head = git("commit-tree", tree, "-p", base, "-m", "head with an additional tree");
-  const merged = git("commit-tree", tree, "-p", base, "-p", head, "-m", "fixture two-parent merge");
-  git("switch", "--quiet", "--detach", merged);
-  assert.match(git("diff-tree", "-r", "-t", "--raw", base, merged), / A\s+fixture-empty/);
-  const event = { ...env, ...prEvent(merged), GITHUB_HEAD_REF: "codex/bench-input-fixture", PR_BASE: base, PR_HEAD: head, PR_BASE_REF: "main",
-    GITHUB_API_URL: "https://api.example.invalid", GITHUB_REPOSITORY: "example/project", GITHUB_TOKEN: "fixture-token" };
-  let queried = false;
-  assert.equal(await canReuseRust(event, cwd, async () => { queried = true; return new Response(); }), false);
-  assert.equal(queried, false);
 });
 
 test("Browser workload fixtures and apparatus skip only exact test drivers in a verified PR merge", t => {
@@ -1762,94 +1424,16 @@ test("Browser CI scopes the workload suite, retaining its Python requirement and
   }
 });
 
-test("example browser groups omit only audited placement changes in the verified PR merge", async t => {
-  const { cwd, env, git, write, commit, rename, merge } = fixture(t);
-  const audited = ["bench/placement/model.mjs", "bench/placement/pilot.mjs", "bench/placement/stats.test.mjs", "bench/placement/README.md",
-    "bench/placement/run.sh", "bench/placement/trend.test.mjs", "bench/placement/turn-tools.mjs", "bench/placement/turns.sh",
-    "bench/placement/verify.test.mjs"];
-  // The header-mask PR has this complete placement-only diff, not just a guide or test change.
-  const headerMask = ["bench/placement/README.md", "bench/placement/answers.mjs",
-    "bench/placement/answers.test.mjs", "bench/placement/mask.mjs", "changelog.d/branch-i2199-placement-mask-fields-1.md"];
-  const note = "changelog.d/branch-placement-1.md";
-  const current = () => ({ ...env, ...prEvent(git("rev-parse", "HEAD")),
-    EXAMPLE_PR_BASE: git("rev-parse", "HEAD^1"), EXAMPLE_PR_HEAD: git("rev-parse", "HEAD^2") });
-  for (const file of audited) write(file);
-  const fork = commit();
-  write("examples/watchlist/src/main.rs");
-  commit();
-  git("switch", "--quiet", "--detach", fork);
-  for (const file of [...audited, note]) write(file, "topic\n");
-  const topic = commit();
-  merge(topic);
-  const event = current();
-  assert.equal(await runExampleSmoke(event, cwd), false, "base-only example change is not the PR diff");
-  const script = fileURLToPath(new URL("./ci-example-scope.mjs", import.meta.url));
-  assert.equal(execFileSync(process.execPath, [script], { cwd, env: event, encoding: "utf8" }).trim(), "skip");
-
-  const clone = mkdtempSync(join(tmpdir(), "corten-example-checkout-"));
-  t.after(() => rmSync(clone, { recursive: true, force: true }));
-  for (const depth of ["1", "2"]) {
-    execFileSync("git", ["clone", "--quiet", "--depth", depth, pathToFileURL(cwd).href, depth], { cwd: clone, env });
-    assert.equal(await runExampleSmoke(event, join(clone, depth)), depth === "1", `fetch depth ${depth}`);
-  }
-  for (const overrides of [
-    { EXAMPLE_PR_BASE: topic }, { EXAMPLE_PR_HEAD: event.EXAMPLE_PR_BASE }, { EXAMPLE_PR_HEAD: undefined }, { GITHUB_SHA: topic },
-    { GITHUB_EVENT_NAME: "workflow_dispatch" }, { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/tags/v1.0.0" },
-    { GITHUB_EVENT_NAME: "push", GITHUB_REF: "refs/heads/main" },
-  ]) assert.equal(await runExampleSmoke({ ...event, ...overrides }, cwd), true);
-
-  git("switch", "--quiet", "--detach", "main");
-  for (const path of headerMask) write(path, "header-mask change\n");
-  merge(commit());
-  assert.equal(await runExampleSmoke(current(), cwd), false, "the complete header-mask change is placement-only");
-
-  git("switch", "--quiet", "--detach", "main");
-  for (const path of headerMask) write(path, "header-mask change\n");
-  write("examples/watchlist/src/main.rs", "same PR also changes an example\n");
-  merge(commit());
-  assert.equal(await runExampleSmoke(current(), cwd), true, "the same placement change does not hide an example edit");
-
-  git("switch", "--quiet", "--detach", "main");
-  rename("bench/placement/turn-tools.mjs", "scripts/smoke/placement.mjs");
-  merge(commit());
-  assert.equal(await runExampleSmoke(current(), cwd), true, "rename out of the allowlist");
-
-  git("switch", "--quiet", "--detach", "main");
-  rename("scripts/smoke/placement.mjs", "bench/placement/turn-tools.mjs");
-  merge(commit());
-  assert.equal(await runExampleSmoke(current(), cwd), true, "rename into the allowlist still removes a shared path");
-
-  for (const path of ["examples/watchlist/src/main.rs", "scripts/smoke.mjs", "crates/corten/src/lib.rs",
-    ".github/workflows/ci.yml", ".node-version", "package-lock.json", "bench/placement/serve.mjs", "bench/placement/turn-tools.mjs.bak",
-    "changelog.d/not-a-fragment.md"]) {
-    git("switch", "--quiet", "--detach", "main");
-    write(path, "mixed change\n");
-    write(audited[0], "audited change\n");
-    merge(commit());
-    assert.equal(await runExampleSmoke(current(), cwd), true, path);
-  }
-  git("switch", "--quiet", "--detach", "main");
-  write(note);
-  merge(commit());
-  assert.equal(await runExampleSmoke(current(), cwd), true, "changelog without an audited placement edit");
-});
-
-test("the workflow wires example omission only to the example jobs and accounts for omitted checks", () => {
+test("a bench-only pull request skips the example groups' steps and none of the benchmark groups'", () => {
   const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
   const { steps } = jobs.smoke;
-  const example = steps.find(step => step.id === "example-scope");
-  assert.equal(example.if, undefined, "preflight is not a conditional smoke part");
-  assert.equal(example.env.EXAMPLE_GROUP, "${{ matrix.group }}");
-  assert.equal(example.env.EXAMPLE_PR_BASE, "${{ github.event.pull_request.base.sha }}");
-  assert.equal(example.env.EXAMPLE_PR_HEAD, "${{ github.event.pull_request.head.sha }}");
-  assert.equal(example.env.EXAMPLE_PR_BASE_REF, "${{ github.event.pull_request.base.ref }}");
-  assert.equal(example.env.GITHUB_TOKEN, "${{ github.event_name == 'pull_request' && github.token || '' }}");
+  assert.deepEqual(jobs.smoke.needs, ["main-tip", "scope"]);
+  assert.equal(jobs.smoke.env.EXAMPLES,
+    "${{ needs.scope.outputs.bench_only == 'true' && !startsWith(matrix.group, 'benchmark-') && 'skip' || 'run' }}");
   assert.deepEqual(jobs.smoke.permissions, { contents: "read", actions: "read" });
-  assert.match(example.run, /tooling=\(\.github\/workflows\/ci\.yml scripts\/ci-example-scope\.mjs scripts\/benchmark-scope\.mjs scripts\/ci-rust-scope\.mjs\)/);
-  assert.match(example.run, /decision=\$\(node scripts\/ci-example-scope\.mjs\) \|\| decision=run/);
   const guarded = ["Keep new container interfaces IPv4-only", "Playwright's image", "watchlist", "watchlist under corten dev",
-    "card-market", "ui-gallery", "corten-site", "seller-desk", "deck-builder", "auction-room", "listings-feed"];
-  assert.deepEqual(steps.filter(step => step.if?.includes("steps.example-scope.outputs.decision != 'skip'")).map(step => step.name), guarded);
+    "card-market", "ui-gallery", "corten-site", "seller-desk", "deck-builder", "auction-room", "Listings Feed resource fixtures", "listings-feed"];
+  assert.deepEqual(steps.filter(step => step.if?.includes("env.EXAMPLES != 'skip'")).map(step => step.name), guarded);
   const ignored = readFileSync(new URL(".dockerignore", root), "utf8").trim().split(/\r?\n/);
   assert.ok(ignored.includes("bench") && !ignored.some(line => line.trimStart().startsWith("!")), "root example builds exclude bench");
   const recipes = new Set();
@@ -1861,16 +1445,11 @@ test("the workflow wires example omission only to the example jobs and accounts 
   }
   assert.deepEqual([...recipes].sort(), ["auction-room", "card-market", "corten-site", "deck-builder", "listings-feed",
     "seller-desk", "ui-gallery", "watchlist"].map(app => `examples/${app}/Dockerfile`));
-  const verdict = steps.at(-1);
-  assert.equal(verdict.env.EXAMPLE_DECISION, "${{ steps.example-scope.outputs.decision }}");
-  const firefox = jobs.smoke.strategy.matrix.include.find(group => group.group === "firefox-feeds");
-  assert.equal(firefox.parts, "watchlist-firefox auction-room listings-feed listings-resources");
-  const resourceTest = "node --test examples/listings-feed/bench/resources.test.mjs";
-  const resource = steps.find(step => step.run?.includes(resourceTest));
-  assert.equal(resource.if, "contains(env.PARTS, ' listings-resources ')");
-  assert.equal(resource.run.trim(), `${resourceTest}\necho listings-resources >> "$RUNNER_TEMP/ran"`);
-  assert.match(verdict.run, /if \[ "\$EXAMPLE_DECISION" = skip \]; then[^]*chromium-examples\|webkit-gallery\) test ! -e "\$RUNNER_TEMP\/ran" ;;/);
-  assert.match(verdict.run, /firefox-feeds\) test "\$\(cat "\$RUNNER_TEMP\/ran"\)" = listings-resources ;;/);
+  // Every part of an example group is one of those steps, and the group's verdict needs none to have run.
+  const parts = jobs.smoke.strategy.matrix.include.filter(group => !group.group.startsWith("benchmark-")).flatMap(group => group.parts.split(" "));
+  const skipping = steps.filter(step => guarded.includes(step.name)).map(step => step.if).join("\n");
+  assert.deepEqual(parts.filter(part => !skipping.includes(`' ${part} '`)), []);
+  assert.match(steps.at(-1).run, /^if \[ "\$EXAMPLES" = skip \]; then\n  test ! -e "\$RUNNER_TEMP\/ran"\n/);
 });
 
 test("the hosted Gallery shares only the app network and records success after cleanup", {
@@ -1930,169 +1509,6 @@ esac`);
   }
 });
 
-test("Gin-only example smoke reuse requires every example step on the exact main base attempt", async t => {
-  const { cwd, env, git, write, commit, rename, merge } = fixture(t, { cumulative: false });
-  const gin = "bench/fullstack/apps/gin/go.sum";
-  const note = "bench/fullstack/server-refresh.md";
-  const nuxt = "bench/fullstack/apps/nuxt/package-lock.json";
-  for (const path of [gin, note, nuxt]) write(path);
-  const base = commit();
-  const topic = () => git("switch", "--quiet", "--detach", base);
-  topic();
-  write(gin, "one new dependency\n");
-  write(note, "the dependency refresh\n");
-  write("changelog.d/branch-gin-refresh-1.md");
-  const head = commit();
-  const candidate = merge(head);
-  const event = {
-    ...env, ...prEvent(candidate), EXAMPLE_PR_BASE: base, EXAMPLE_PR_HEAD: head, EXAMPLE_PR_BASE_REF: "main",
-    GITHUB_HEAD_REF: "codex/bench-input-gin-refresh", GITHUB_API_URL: "https://api.example.invalid",
-    GITHUB_REPOSITORY: "corten-run/corten", GITHUB_TOKEN: "test-token",
-  };
-  const success = { status: "completed", conclusion: "success" };
-  const run = { ...success, id: 7, run_attempt: 2, event: "push", head_branch: "main", head_sha: base };
-  const job = (group, names) => ({
-    ...success, name: `smoke (${group})`, run_id: run.id, run_attempt: run.run_attempt, head_sha: base,
-    steps: [...names, "The group accounted for each of its parts"].map(name => ({ ...success, name })),
-  });
-  const jobs = [
-    job("chromium-examples", ["watchlist", "card-market", "seller-desk", "deck-builder"]),
-    job("firefox-feeds", ["watchlist", "auction-room", "listings-feed", "Listings Feed resource fixtures"]),
-    job("webkit-gallery", ["watchlist", "watchlist under corten dev", "ui-gallery", "corten-site"]),
-  ];
-  let calls = 0;
-  const api = ({ getRun = run, getJobs = jobs, count = getJobs.length } = {}) => async (url, options) => {
-    calls++;
-    assert.equal(options.redirect, "error");
-    if (url.pathname.endsWith("/workflows/ci.yml/runs")) {
-      assert.equal(url.searchParams.get("head_sha"), base);
-      return Response.json({ workflow_runs: [getRun] });
-    }
-    assert.match(url.pathname, /\/actions\/runs\/7\/attempts\/2\/jobs$/);
-    return Response.json({ jobs: getJobs, total_count: count });
-  };
-  assert.equal(await runExampleSmoke(event, cwd, api()), false);
-  assert.equal(calls, 2);
-  const [chromium, firefox, webkit] = jobs;
-  const missingStep = { ...firefox, steps: firefox.steps.slice(1) };
-  const skippedStep = { ...firefox,
-    steps: firefox.steps.map(step => step.name === "auction-room" ? { ...step, conclusion: "skipped" } : step) };
-  for (const proof of [
-    { getRun: { ...run, head_sha: head } },
-    { getJobs: [chromium, missingStep, webkit] },
-    { getJobs: [chromium, skippedStep, webkit] },
-    { getJobs: [chromium, firefox, { ...webkit, run_attempt: 1 }] },
-    { getJobs: [chromium, firefox, { ...webkit, head_sha: head }] },
-    { getJobs: [chromium, firefox, webkit, webkit] },
-    { count: 4 },
-  ]) assert.equal(await runExampleSmoke(event, cwd, api(proof)), true);
-  assert.equal(await runExampleSmoke(event, cwd, async () => Response.error()), true);
-  calls = 0;
-  for (const override of [{ EXAMPLE_PR_BASE_REF: "patch/0.3.1" }, { GITHUB_TOKEN: "" },
-    { GITHUB_HEAD_REF: "codex/gin-refresh" }, { EXAMPLE_PR_HEAD: base }]) {
-    assert.equal(await runExampleSmoke({ ...event, ...override }, cwd, api()), true);
-  }
-  for (const [paths, change] of [
-    [[nuxt]], [[gin, nuxt]], [[note]], [[gin, "scripts/smoke.mjs"]],
-    [[], () => {
-      chmodSync(join(cwd, gin), 0o755);
-      git("update-index", "--chmod=+x", gin);
-      assert.match(git("diff", "--cached", "--summary"), /^mode change 100644 => 100755 /);
-    }],
-    [[gin], () => {
-      rename(gin, "bench/fullstack/apps/gin/go.mod");
-      git("add", ".");
-    }],
-  ]) {
-    topic();
-    git("branch", "-f", "main", base);
-    for (const path of paths) write(path, "different content\n");
-    git("add", ".");
-    change?.();
-    git("commit", "-qm", "out-of-scope input");
-    assert.equal(git("status", "--porcelain"), "", "the committed fixture must match its worktree");
-    const otherHead = git("rev-parse", "HEAD");
-    assert.equal(await runExampleSmoke({
-      ...event, ...prEvent(merge(otherHead)), EXAMPLE_PR_HEAD: otherHead,
-    }, cwd, api()), true);
-  }
-  assert.equal(calls, 0, "out-of-scope candidates never ask for API proof");
-});
-
-test("the example scope step trusts only unchanged tooling and never omits another group", {
-  skip: process.platform === "win32" && "requires Linux Bash",
-}, t => {
-  const { cwd, env, git, write, commit, merge } = fixture(t, { cumulative: false });
-  const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
-  const { run } = jobs.smoke.steps.find(step => step.id === "example-scope");
-  const files = ["ci-example-scope.mjs", "benchmark-scope.mjs", "ci-rust-scope.mjs"];
-  write("bench/placement/pilot.mjs");
-  const noTooling = commit();
-  for (const file of files) write(`scripts/${file}`, readFileSync(new URL(file, import.meta.url), "utf8"));
-  commit();
-  const topic = () => git("switch", "--quiet", "--detach", "main");
-  const output = join(cwd, "output");
-  const invoke = (head, overrides = {}) => {
-    const shell = spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", `
-      node() { printf 'executed\\n' >&2; "$FIXTURE_NODE" "$@"; }
-      ${run}`], {
-      cwd, env: { ...env, ...prEvent(git("rev-parse", "HEAD")), EXAMPLE_PR_BASE: git("rev-parse", "HEAD^1"), EXAMPLE_PR_HEAD: head,
-        EXAMPLE_GROUP: "chromium-examples", GITHUB_OUTPUT: output, FIXTURE_NODE: process.execPath, ...overrides },
-      encoding: "utf8", timeout: 10_000,
-    });
-    assert.equal(shell.status, 0, shell.error ?? shell.stderr);
-    return { executed: shell.stderr.includes("executed\n"), decision: readFileSync(output, "utf8").trim() };
-  };
-  const check = (head, overrides, decision, executed = false) => {
-    write("output", "");
-    assert.deepEqual(invoke(head, overrides), { executed, decision });
-    rmSync(output);
-  };
-
-  topic();
-  for (const file of ["README.md", "run.sh", "trend.test.mjs", "turn-tools.mjs", "turns.sh", "verify.test.mjs"]) {
-    write(`bench/placement/${file}`, "placement-only\n");
-  }
-  write("changelog.d/branch-turn-deadlines-1.md", "- Reviewed standalone placement change.\n");
-  const positive = commit();
-  merge(positive);
-  for (const group of ["chromium-examples", "firefox-feeds", "webkit-gallery"]) {
-    check(positive, { EXAMPLE_GROUP: group }, "decision=skip", true);
-  }
-  check(positive, { EXAMPLE_GROUP: "benchmark-apparatus" }, "");
-  check(positive, { EXAMPLE_PR_BASE: noTooling }, "decision=run");
-  const resource = jobs.smoke.steps.find(step => step.name === "Listings Feed resource fixtures");
-  const verdict = jobs.smoke.steps.at(-1);
-  const verifyFirefox = run => spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", run], {
-    cwd: fileURLToPath(root), env: { ...env, RUNNER_TEMP: cwd, EXAMPLE_DECISION: "skip", SMOKE_GROUP: "firefox-feeds",
-      FIXTURE_NODE: process.execPath }, encoding: "utf8", timeout: 10_000,
-  });
-  const missing = verifyFirefox(verdict.run);
-  assert.equal(missing.status, 1, missing.error ?? missing.stdout + missing.stderr);
-  const retained = verifyFirefox(`node() { "$FIXTURE_NODE" "$@"; }\n${resource.run}\n${verdict.run}`);
-  assert.equal(retained.status, 0, retained.error ?? retained.stdout + retained.stderr);
-  assert.equal(readFileSync(join(cwd, "ran"), "utf8"), "listings-resources\n");
-  assert.match(retained.stdout, /Skipped firefox-feeds browser tests/);
-  write("ran", "listings-resources\nlistings-feed\n");
-  const extra = verifyFirefox(verdict.run);
-  assert.equal(extra.status, 1, extra.error ?? extra.stdout + extra.stderr);
-  rmSync(join(cwd, "ran"));
-  for (const file of files) {
-    const path = `scripts/${file}`;
-    write(path, 'console.log("skip");\n');
-    check(positive, {}, "decision=run");
-    git("restore", "--", path); // Restore only the file written above in this private Git fixture.
-  }
-  for (const file of files) {
-    topic();
-    const path = `scripts/${file}`;
-    write(path, 'console.log("skip");\n');
-    const changed = commit();
-    merge(changed);
-    check(changed, {}, "decision=run");
-  }
-});
-
 test("Browser CI accounts for a scoped apparatus omission without marking skipped parts as run", () => {
   const { jobs } = parse(readFileSync(new URL(".github/workflows/ci.yml", root), "utf8"));
   const { steps, strategy } = jobs.smoke;
@@ -2109,8 +1525,7 @@ test("Browser CI accounts for a scoped apparatus omission without marking skippe
   assert.ok(steps.indexOf(install) > steps.indexOf(gate));
   assert.equal(install.if, undefined);
   assert.equal(install.env.APPARATUS_DECISION, "${{ steps.apparatus-scope.outputs.decision }}");
-  assert.equal(install.env.EXAMPLE_DECISION, "${{ steps.example-scope.outputs.decision }}");
-  assert.equal(install.run.trim(), 'if [ "$APPARATUS_DECISION" != skip ] && [ "$EXAMPLE_DECISION" != skip ]; then\n  npm ci\nfi');
+  assert.equal(install.run.trim(), 'if [ "$APPARATUS_DECISION" != skip ] && [ "$EXAMPLES" != skip ]; then\n  npm ci\nfi');
   const omitted = ["Playwright's image", "Marketplace browser oracle", "Native workload group apparatus"];
   for (const name of omitted) {
     const step = steps.find(step => (step.name ?? step.run) === name);
@@ -2487,11 +1902,11 @@ test("the hosted browser aggregate shell rejects an unnamed conditional step", {
   };
   const good = invoke(text);
   assert.equal(good.status, 0, good.error ?? good.stdout + good.stderr);
-  const marker = "        id: example-scope\n";
+  const marker = "      - name: Install the browser check dependencies\n";
   assert.ok(text.includes(marker));
   const bad = invoke(text.replace(marker, `${marker}        if: matrix.group == 'chromium-examples'\n`));
   assert.equal(bad.status, 1, bad.error ?? bad.stdout + bad.stderr);
-  assert.match(bad.stdout, /steps with a condition that names no part: Scope the example browser tests/);
+  assert.match(bad.stdout, /steps with a condition that names no part: Install the browser check dependencies/);
 });
 
 test("PR diff excludes base-only changes and includes both sides of an app rename without an API lookup", async t => {
@@ -2683,7 +2098,7 @@ test("Request Cost pairs two disjoint reads and requires one verdict, even when 
   assert.match(buildStep.run, /^bash bench\/request-cost\/job\.sh build "\$RUNNER_TEMP\/request-cost"$/m);
   assert.deepEqual([read.needs, read.if, read.strategy],
     ["prepare", "needs.prepare.outputs.run == 'true'", { "fail-fast": false, matrix: { part: ["kept", "turnover"] } }]);
-  assert.match(read.steps[0].run, /^echo "STOP_AT=\$\(\(\$\(date \+%s\) \+ 2160\)\)" >> "\$GITHUB_ENV"$/);
+  assert.match(read.steps[0].run, /^echo "STOP_AT=\$\(\(\$\(date \+%s\) \+ 2700\)\)" >> "\$GITHUB_ENV"$/);
   assert.deepEqual(read.steps.at(-2).env, { PART: "${{ matrix.part }}" });
   const collect = read.steps.at(-2).run;
   assert.match(collect, /^node bench\/request-cost\/shards\.mjs restore "\$builds"$/m);
@@ -3249,7 +2664,7 @@ test("a draft pull request skips the heavy jobs, and marking it ready runs them"
   const skipping = Object.entries(ci.jobs).filter(([, job]) => job.if?.includes(notDraft)).map(([name]) => name);
   assert.deepEqual(skipping.sort(), ["rust-release", "smoke"]);
   const admit = "!cancelled() && (needs.main-tip.result == 'success' || needs.main-tip.result == 'skipped')";
-  assert.ok(ci.jobs["rust-release"].if.startsWith(`${admit} && ${notDraft} && !(`));
+  assert.ok(ci.jobs["rust-release"].if.startsWith(`${admit} && ${notDraft} && `));
   assert.equal(ci.jobs.smoke.if, `${admit} && ${notDraft}`);
   for (const name of ["rust-checks", "msrv", "rust", "browser"]) assert.doesNotMatch(ci.jobs[name].if, /draft/, name);
   // The other workflows skip their first job, and every later job needs it.
@@ -3279,7 +2694,7 @@ test("the required verdicts fail on a draft's run instead of passing on its skip
     ["pull_request", "false", "success", "skipped", 1],
     ["push", "", "success", "success", 0],
   ]) {
-    const run = bash(rust.run, { EVENT, DRAFT, SCOPE: "skipped", DECISION: "", CHECKS, RELEASE });
+    const run = bash(rust.run, { EVENT, DRAFT, BENCH_ONLY: "", CHECKS, RELEASE });
     assert.equal(run.status, status, `${EVENT}:${DRAFT}:${CHECKS}:${RELEASE}: ${run.stdout}${run.stderr}`);
     if (DRAFT === "true") assert.match(run.stdout, /::error::Draft pull request: rust-release runs when it is marked ready for review\./);
   }

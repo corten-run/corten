@@ -1,0 +1,1 @@
+- Buttons that open or close a dialog or popover with `command` and `commandfor` now also work in browsers without Invoker Commands (before Chrome and Edge 135, Firefox 144 and Safari 26.2). [#3677 A dialog button with command="show-modal" does nothing in a browser without Invoker Commands, and the runtime has no fallback](https://github.com/corten-run/corten/issues/3677)

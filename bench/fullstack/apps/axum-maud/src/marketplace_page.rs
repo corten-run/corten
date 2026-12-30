@@ -5,7 +5,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use maud::{DOCTYPE, Markup, html};
+use maud::{DOCTYPE, Html, html};
 
 pub async fn get(Path((tag, id)): Path<(String, String)>, QueryParam(query): QueryParam<Query>) -> Response {
     page(&tag, &id, query, None).await
@@ -38,7 +38,7 @@ pub async fn json(id: Result<Path<String>, PathRejection>) -> Response {
         Err(_) => crate::record_http::problem(StatusCode::BAD_GATEWAY),
     }
 }
-pub fn render(record: &Record, locale: Locale, query: &Query, message: &str) -> Markup {
+pub fn render(record: &Record, locale: Locale, query: &Query, message: &str) -> Html {
     let at = locale.href(&record.id);
     let shown = record.offers(query);
     html! {

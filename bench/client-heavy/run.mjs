@@ -7,7 +7,7 @@ import { pathToFileURL } from "node:url";
 import { cpus, platform, release } from "node:os";
 import { selectedApps, definition } from "../workloads/registry.mjs";
 import { clientCaptureSchema, validateClientCapture } from "../workloads/client.mjs";
-import { buildApps, readLatestStable, root, sha256 } from "./build.mjs";
+import { buildApps, readClientDependencies, root, sha256 } from "./build.mjs";
 import { installObserver } from "./observer.mjs";
 import { Evidence, closeObserved, clock, json, failure } from "./evidence.mjs";
 import { options, comparisonBlocks } from "./contract.mjs";
@@ -15,6 +15,7 @@ import { launchBrowser, browserIdentity, nodeIdentity } from "./launch.mjs";
 export { options } from "./contract.mjs";
 
 export const comparisonSchema = "client-heavy-native/v4";
+export const exitCode = ({ passed }) => passed ? 0 : 1;
 
 export async function serve(directory) {
   const base = resolve(directory);
@@ -283,7 +284,7 @@ export async function run(args) {
     effectiveWorkload: config.workload, settings: config.settings, timeoutMs: config.timeoutMs, provenance,
     measurementOrder: order, selectedApps: apps, definition: definition("client-heavy"),
     builds: Object.fromEntries(apps.map((app) => [app, { outcome: "not-run", reason: "runner-failed-before-build" }])),
-    cells: {}, passed: false, readyForLoad: false, collection: { rankingEligible: false } };
+    cells: {}, passed: false };
   let server, browser, closeBrowser, interrupted = false, interruptCleanup;
   const signals = [], abort = new AbortController();
   const interrupt = (signal) => {
@@ -297,15 +298,12 @@ export async function run(args) {
   process.on("SIGINT", onInt); process.on("SIGTERM", onTerm);
   try {
     provenance.commit = evidence.source();
-    const policy = readLatestStable();
-    output.latestStable = policy.candidates.map(({ app, status, latestStableEligible, blockers }) => ({ app, status, latestStableEligible, blockers }));
-    for (const row of policy.candidates.filter((row) => row.status === "unsupported")) output.cells[row.app] = {
-      outcome: "unsupported", reason: row.reason, qualification: null, measurements: [], readyForMeasurement: false };
+    const candidates = readClientDependencies();
     const cargo = await evidence.tool("cargo", ["--version", "--verbose"], "cargo-version");
     assert.equal(cargo.receipt.status, 0, "native-cargo-unavailable");
     provenance.cargo = cargo.stdout.toString().split(/\r?\n/)[0];
     const nativeDirectory = join(config.out, "native");
-    await buildApps(config.workload, nativeDirectory, "cargo", evidence, output.builds, policy);
+    await buildApps(config.workload, nativeDirectory, "cargo", evidence, output.builds, candidates);
     assert.ok(!interrupted, "native-runner-interrupted");
     // Keep build failures even when no browser can be launched for the other apps.
     for (const app of output.selectedApps) if (output.builds[app].outcome === "failed") output.cells[app] = {
@@ -332,6 +330,6 @@ export async function run(args) {
   return output;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  try { const result = await run(process.argv.slice(2)); process.exitCode = result.passed ? 2 : 1; }
+  try { process.exitCode = exitCode(await run(process.argv.slice(2))); }
   catch (error) { console.error(error.message); process.exitCode = 1; }
 }

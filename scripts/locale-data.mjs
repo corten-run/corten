@@ -20,7 +20,8 @@ const REGIONS = `en-GB en-AU en-CA en-IN en-IE en-NZ en-ZA en-SG en-PH es-MX es-
 
 // The styles, in the order of LocaleData::dates: four dates, each date with each time, two times,
 // then the month and year without the day, short and long, then the month and day without the
-// year, short and long (each after the others, so their indices stay as they were).
+// year, short and long, then the weekday, short and long, alone and with the month and day, then
+// the two times without the zone (each after the others, so their indices stay as they were).
 const DATE = [
   { year: "numeric", month: "numeric", day: "numeric" },
   { year: "numeric", month: "short", day: "numeric" },
@@ -39,13 +40,23 @@ const DAY = [
   { month: "short", day: "numeric" },
   { month: "long", day: "numeric" },
 ];
+const WEEKDAY = [
+  { weekday: "short" },
+  { weekday: "long" },
+  { weekday: "short", month: "short", day: "numeric" },
+  { weekday: "long", month: "long", day: "numeric" },
+];
+// A clock's reading. Its own patterns, not TIME's with the zone cut off: zh writes the zone first,
+// and ko, th and fr-BE write the time itself another way without one.
+const CLOCK = TIME.map(({ timeZoneName, ...time }) => time);
 // Plural categories, in the order of LocaleData::relative's templates.
 const PLURALS = ["zero", "one", "two", "few", "many", "other"];
 // A time relative to now: the styles, and the units with their seconds (`RelativeStyle` order).
 const RELATIVE_STYLES = ["long", "short", "narrow"];
 const RELATIVE_UNITS = ["second", "minute", "hour", "day"];
 const RELATIVE_SECONDS = [1, 60, 3600, 86400];
-const BAGS = [...DATE, ...DATE.flatMap((d) => TIME.map((t) => ({ ...d, ...t }))), ...TIME, ...MONTH, ...DAY];
+const BAGS = [...DATE, ...DATE.flatMap((d) => TIME.map((t) => ({ ...d, ...t }))), ...TIME, ...MONTH, ...DAY, ...WEEKDAY, ...CLOCK];
+const CLOCKS = BAGS.length - CLOCK.length;
 
 const at = (y, mo, d, h = 0, mi = 0, s = 0) => new Date(Date.UTC(y, mo - 1, d, h, mi, s));
 const SAMPLE = at(2026, 3, 22, 15, 4, 5); // a Sunday
@@ -502,7 +513,8 @@ for (const tag of [...LANGUAGES, ...REGIONS]) {
       const intl = dtf(tag, bag).format(date);
       expect(tag, `date ${style}`, date.toISOString(), formatDate(d, style, date, 0), intl);
       const hour = INSTANTS.indexOf(date) - 16;
-      if (date === SAMPLE || date === INSTANTS[1] || (style === 12 && [0, 5, 11, 12, 13, 17, 20, 23].includes(hour))) forCases.push([`date ${style}`, date.toISOString(), intl]);
+      const kind = style < CLOCKS ? `date ${style}` : `clock ${style - CLOCKS}`;
+      if (date === SAMPLE || date === INSTANTS[1] || ((style === 12 || style === CLOCKS) && [0, 5, 11, 12, 13, 17, 20, 23].includes(hour))) forCases.push([kind, date.toISOString(), intl]);
     }
     if (bag.timeZoneName) {
       for (const [zone, offset] of OFFSETS) {

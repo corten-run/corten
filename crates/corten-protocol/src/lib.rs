@@ -14,9 +14,12 @@
 
 #![forbid(unsafe_code)]
 
-use std::{collections::BTreeMap, fmt};
+use std::{collections::BTreeMap, fmt, marker::PhantomData};
 
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{
+    de::{DeserializeOwned, Error as _, IgnoredAny, MapAccess, Visitor},
+    Deserialize, Deserializer, Serialize,
+};
 
 /// A row a feed can hold: serializable, with a stable id. In a crate that depends on `corten`
 /// with its `feed` feature, `#[derive(Row)]` (`corten::feed::Row`) writes this impl from the field marked `#[row(id)]`; a
@@ -40,18 +43,89 @@ struct PatchRef<'a, T> {
     changes: &'a [Change<'a, T>],
 }
 
-/// The JSON for patch `seq`. A writer that keeps its log elsewhere (an outbox row) stores this
-/// string, and every follower and client receives it byte for byte.
+/// The JSON for patch `seq`, in one line, so it fits one SSE `data:`. A writer that keeps its log
+/// elsewhere (an outbox row) stores this string, and every follower and client receives it byte
+/// for byte.
 pub fn patch_json<T: Serialize>(seq: u64, changes: &[Change<'_, T>]) -> String {
-    serde_json::to_string(&PatchRef { seq, changes }).expect("feed rows serialize to JSON")
+    let mut json = serde_json::to_string(&PatchRef { seq, changes }).expect("feed rows serialize to JSON");
+    // serde_json writes no line break of its own, but a row's raw JSON (`RawValue`) goes out as its
+    // author wrote it. JSON has one only between tokens, so the value is the same without it. The
+    // least byte tells most patches have none: one pass, many bytes at a time.
+    if json.bytes().fold(u8::MAX, u8::min) < b' ' {
+        json.retain(|c| !matches!(c, '\n' | '\r'));
+    }
+    json
 }
 
 /// One row change as read from the wire (the owned form of [`Change`]).
-#[derive(Clone, Debug, PartialEq, Deserialize)]
-#[serde(tag = "op", rename_all = "lowercase")]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Op<T> {
     Upsert { id: String, value: T },
     Remove { id: String },
+}
+
+/// By hand, so `value` goes straight to the row's own reader. serde's derive reads a tagged enum
+/// into a buffer first, and a row with raw JSON, a map with number keys or a `u128` cannot be read
+/// back out of it, though [`patch_json`] writes one and a [`Snapshot`] reads it.
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Op<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_map(OpVisitor(PhantomData))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(field_identifier, rename_all = "lowercase")]
+enum Member {
+    Op,
+    Id,
+    Value,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(variant_identifier, rename_all = "lowercase")]
+enum Kind {
+    Upsert,
+    Remove,
+}
+
+struct OpVisitor<T>(PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> Visitor<'de> for OpVisitor<T> {
+    type Value = Op<T>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a row change: an object with `op` and `id`")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Op<T>, A::Error> {
+        let (mut op, mut id, mut value) = (None, None, None);
+        while let Some(member) = map.next_key()? {
+            match member {
+                Member::Op if op.is_some() => return Err(A::Error::duplicate_field("op")),
+                Member::Op => op = Some(map.next_value()?),
+                Member::Id if id.is_some() => return Err(A::Error::duplicate_field("id")),
+                Member::Id => id = Some(map.next_value()?),
+                // A removal has no row to read. (One that comes before `op` must read as a row.)
+                Member::Value if op != Some(Kind::Remove) => {
+                    if value.is_some() {
+                        return Err(A::Error::duplicate_field("value"));
+                    }
+                    value = Some(map.next_value()?);
+                }
+                Member::Value | Member::Other => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+            }
+        }
+        let op = op.ok_or_else(|| A::Error::missing_field("op"))?;
+        let id = id.ok_or_else(|| A::Error::missing_field("id"))?;
+        Ok(match op {
+            Kind::Upsert => Op::Upsert { id, value: value.ok_or_else(|| A::Error::missing_field("value"))? },
+            Kind::Remove => Op::Remove { id },
+        })
+    }
 }
 
 /// One write: every row it touched, with its final value or as a removal.
@@ -64,7 +138,7 @@ pub struct Patch<T> {
 impl<T: DeserializeOwned> Patch<T> {
     /// Parses a patch as [`patch_json`] wrote it. It must be one line, so it fits one SSE `data:`.
     pub fn parse(json: &str) -> Result<Self, ApplyError> {
-        if json.contains('\n') {
+        if json.contains('\n') || json.contains('\r') {
             return Err(ApplyError::Invalid("patch JSON must be one line".into()));
         }
         serde_json::from_str(json).map_err(|e| ApplyError::Invalid(e.to_string()))
@@ -265,6 +339,96 @@ mod tests {
         assert!(Patch::<Item>::parse("{\"seq\":1,\n\"changes\":[]}").is_err(), "one line only");
     }
 
+    /// A row's `RawValue` keeps the white space its sender put between tokens; a patch leaves the
+    /// line breaks out, whatever they are, and nothing else.
+    #[test]
+    fn a_patch_is_one_line_whatever_a_rows_raw_json_holds() {
+        #[derive(Serialize)]
+        struct Doc {
+            id: String,
+            body: Box<serde_json::value::RawValue>,
+        }
+
+        for gap in ["\n", "\r", "\r\n", "\n\n\r"] {
+            let body = format!("{{{gap}\"note\": \"a\\nb\",{gap}\"n\":{gap}[1,{gap} 2]{gap}}}");
+            let doc = Doc { id: "a".into(), body: serde_json::from_str(&body).unwrap() };
+            let json = patch_json(1, &[Change::Upsert { id: "a", value: &doc }]);
+            assert_eq!(
+                json, r#"{"seq":1,"changes":[{"op":"upsert","id":"a","value":{"id":"a","body":{"note": "a\nb","n":[1, 2]}}}]}"#,
+                "{gap:?}"
+            );
+        }
+        for end in ["\n", "\r"] {
+            let two = format!(r#"{{"seq":1,{end}"changes":[]}}"#);
+            assert_eq!(Patch::<Item>::parse(&two), Err(ApplyError::Invalid("patch JSON must be one line".into())), "{end:?}");
+        }
+    }
+
+    /// What the server writes of a row, this side reads: a change's value goes to the row's own
+    /// reader, so a row that reads from a snapshot reads from a patch.
+    #[test]
+    fn a_replica_reads_every_row_a_patch_can_hold() {
+        use serde_json::value::RawValue;
+
+        #[derive(Clone, Debug, Serialize, Deserialize)]
+        struct Doc {
+            id: String,
+            body: Box<RawValue>,
+            by_year: BTreeMap<u16, i32>,
+            units: u128,
+        }
+
+        impl Row for Doc {
+            fn id(&self) -> &str {
+                &self.id
+            }
+        }
+
+        for gap in ["", "\n", "\r\n"] {
+            let body = RawValue::from_string(format!(r#"{{"n": 1.0,{gap} "note":"a\nb"}}"#)).unwrap();
+            let doc = Doc { id: "d1".into(), body, by_year: BTreeMap::from([(2026, 3)]), units: u128::MAX };
+            let mut replica = Replica::<Doc>::new(Snapshot { epoch: "g1".into(), seq: 0, rows: Vec::new() });
+            assert_eq!(replica.apply_json(&patch_json(1, &[Change::Upsert { id: "d1", value: &doc }])), Ok(Applied::Applied));
+            let read = &replica.rows()["d1"];
+            assert_eq!(read.body.get(), r#"{"n": 1.0, "note":"a\nb"}"#, "{gap:?}");
+            assert_eq!((&read.by_year, read.units), (&doc.by_year, doc.units));
+        }
+    }
+
+    /// The order of a change's members says nothing, and one this version does not know is skipped.
+    #[test]
+    fn a_change_reads_in_any_order_and_says_what_is_wrong_with_it() {
+        let read = |change: &str| {
+            Patch::<Item>::parse(&format!(r#"{{"seq":1,"changes":[{change}]}}"#))
+                .map(|mut patch| patch.changes.remove(0))
+                .map_err(|e| e.to_string())
+        };
+        let upsert = || Ok(Op::Upsert { id: "a".to_string(), value: item("a", 1) });
+        assert_eq!(read(r#"{"op":"upsert","id":"a","value":{"id":"a","n":1}}"#), upsert());
+        assert_eq!(read(r#"{"value":{"id":"a","n":1},"id":"\u0061","op":"upsert"}"#), upsert());
+        assert_eq!(read(r#"{"at":[{}],"op":"upsert","value":{"id":"a","n":1},"id":"a"}"#), upsert());
+        assert_eq!(read(r#"{"op":"remove","id":"a"}"#), Ok(Op::Remove { id: "a".into() }));
+        assert_eq!(read(r#"{"op":"remove","value":{"old":true},"id":"a"}"#), Ok(Op::Remove { id: "a".into() }), "no row to read");
+        for (change, wrong) in [
+            (r#"{"id":"a","value":{"id":"a","n":1}}"#, "missing field `op`"),
+            (r#"{"op":"upsert","value":{"id":"a","n":1}}"#, "missing field `id`"),
+            (r#"{"op":"upsert","id":"a"}"#, "missing field `value`"),
+            (r#"{"op":"remove"}"#, "missing field `id`"),
+            (r#"{"op":"move","id":"a"}"#, "unknown variant `move`"),
+            (r#"{"op":"remove","op":"remove","id":"a"}"#, "duplicate field `op`"),
+            (r#"{"op":"remove","id":"a","id":"b"}"#, "duplicate field `id`"),
+            (r#"{"op":"upsert","id":"a","value":{"id":"a","n":1},"value":{"id":"a","n":2}}"#, "duplicate field `value`"),
+            (r#"{"op":"upsert","id":"a","value":null}"#, "invalid type: null"),
+            // Read before `op` says there is no row, so it has to be one. No writer sends either.
+            (r#"{"value":null,"op":"remove","id":"a"}"#, "invalid type: null"),
+            (r#"["remove","a"]"#, "invalid type: sequence"),
+            (r#"{"op":"upsert","id":"a","value":{"id":"a","n":"1"}}"#, "invalid type: string"),
+        ] {
+            let error = read(change).unwrap_err();
+            assert!(error.contains(wrong), "{change}: {error}");
+        }
+    }
+
     #[test]
     fn cursor_parses_and_prints_epoch_dash_seq() {
         assert_eq!(Cursor::parse("g7-12"), Some(Cursor::new("g7", 12)));
@@ -281,6 +445,7 @@ mod tests {
         let up = |seq, n| patch_json(seq, &[Change::Upsert { id: "a", value: &item("a", n) }]);
         assert_eq!(replica.apply_json(&up(11, 5)), Ok(Applied::Applied));
         assert_eq!(replica.apply_json(&up(11, 99)), Ok(Applied::Duplicate));
+        assert_eq!(replica.apply_json(&up(9, 99)), Ok(Applied::Duplicate), "older than the snapshot");
         assert_eq!(replica.apply_json(&patch_json::<Item>(12, &[Change::Remove { id: "b" }])), Ok(Applied::Applied));
         assert_eq!(replica.apply_json(&up(14, 99)), Err(ApplyError::Gap { have: 12, got: 14 }));
         assert_eq!(replica.rows().values().cloned().collect::<Vec<_>>(), vec![item("a", 5)]);

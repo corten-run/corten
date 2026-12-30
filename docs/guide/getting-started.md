@@ -204,9 +204,10 @@ table](../architecture.md#what-belongs-in-the-framework) for the boundaries arou
 An app that has routes with no screen can use `App::api` with a
 `#[corten::routes(api = ApiRoot)]` module and handlers returning `JsonResult<T>`. Every failure
 under that prefix, including an unknown URL, is JSON. See the app guide's
-[JSON-only routes](app.md#json-only-routes). It also documents the existing
-transport-only [`Server::default().serve_on`](app.md#serve-without-an-app) path, which does not
-provide an `App`'s production defaults. The remaining question of building those defaults from
+[JSON-only routes](app.md#json-only-routes). It also documents
+[`Server::default().serve_on`](app.md#serve-without-an-app), which given a tower service is
+transport only and does not provide an `App`'s production defaults, and given an `App` serves
+it as `serve` does with a stop of your own. The remaining question of building those defaults from
 public primitives is tracked in
 [#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030).
 
@@ -343,4 +344,6 @@ module checks both when the app compiles, and `App` adds everything a production
 handler from where the module is declared (`home` beside `mod url`), so a `use` that brings a
 handler in goes above the module; one inside it is a compile error that says so.
 
-Next: [the app's defaults](app.md), then [views](views.md).
+Next: [Start here](../start/README.md) has a short page for each kind of app (a form, a sign-in, an
+API, a live page) and says which guide answers what. The guides are for looking things up; you do
+not need to read them first.

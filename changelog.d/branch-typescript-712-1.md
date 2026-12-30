@@ -1,1 +1,0 @@
-- Framework CI now checks scripts with TypeScript 7.1.2 through its released parser API; apps still need TypeScript 6.0 or later ([#3537 Check scripts with TypeScript 7.1.2 through its released parser API](https://github.com/corten-run/corten/pull/3537)).

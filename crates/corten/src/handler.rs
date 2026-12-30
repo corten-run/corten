@@ -6,7 +6,9 @@
 //!
 //! A handler is an async function whose arguments implement [`FromRequestParts`], the last one
 //! [`FromRequest`] (it may take the body), and whose result is any
-//! [`IntoResponse`](crate::http::IntoResponse). The router boxes its future once.
+//! [`IntoResponse`](crate::http::IntoResponse). A second form, in `crate::relay`, has a
+//! [`RelayRequest`](crate::RelayRequest) last, which is neither, and a [`Relay`](crate::Relay) or a
+//! `Result` of one as its result. The router boxes its future once.
 
 use std::{convert::Infallible, future::Future};
 
@@ -26,11 +28,17 @@ pub type Request<T = crate::body::Body> = http::Request<T>;
 /// app's own for one of Corten's types (`State<T>` of a state of the app's) does not let a page
 /// that reads a header be kept for everyone (#2031). An app cannot name the type, so it cannot
 /// claim Corten's.
-pub struct Filled(bool);
+///
+/// The second says that filling it can read the visitor's address ([`crate::ClientIp`]), which an
+/// error page's request is given only where one of its extractors can or the app has a layout read
+/// ([`crate::page::Asked`]).
+pub struct Filled(bool, pub(crate) bool);
 
 impl Filled {
-    pub(crate) const BY_CORTEN: Self = Self(true);
-    const BY_APP: Self = Self(false);
+    pub(crate) const BY_CORTEN: Self = Self(true, false);
+    /// Corten's, which reads the address or has the app's code read the request's head.
+    pub(crate) const BY_CORTEN_WITH_ADDRESS: Self = Self(true, true);
+    const BY_APP: Self = Self(false, true);
 }
 
 type ReadUrl<T> = fn(&crate::router::MatchedPath) -> Result<T, crate::route::ParamsRejection>;

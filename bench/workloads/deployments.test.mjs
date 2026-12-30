@@ -9,7 +9,7 @@ test("deployment digests order object keys and reject non-JSON values", () => {
 });
 
 test("both Laravel recipes pin the PHP 8.6 base, the PEAR installer and mbstring", () => {
-  const base = "dunglas/frankenphp:1.14.1-php8.6-trixie@sha256:73beb7cdadacdd8bfd1872de5c73ae8c7511a75fd07d98127ec1ac1a4560e9fe";
+  const base = "dunglas/frankenphp:1.14.3-php8.6-trixie@sha256:277a8773f66749cf56f64d645ac9277797dd9c7c7cc728f4c66eee5bc860143e";
   const pear = [];
   for (const suite of ["fullstack", "live"]) {
     const recipe = readFileSync(new URL(`../${suite}/apps/laravel/Dockerfile`, import.meta.url), "utf8");
@@ -33,16 +33,25 @@ test("both Laravel recipes pin the PHP 8.6 base, the PEAR installer and mbstring
   assert.deepEqual(pear[1], pear[0], "both recipes pin the same PEAR installer");
 });
 
+test("the Fullstack Laravel recipe rebuilds the Livewire release its lock installs", () => {
+  const app = new URL("../fullstack/apps/laravel/", import.meta.url);
+  const recipe = readFileSync(new URL("Dockerfile", app), "utf8");
+  const lock = JSON.parse(readFileSync(new URL("composer.lock", app), "utf8"));
+  const { reference } = lock.packages.find(({ name }) => name === "livewire/livewire").source;
+  assert.ok(recipe.includes(`https://github.com/livewire/livewire.git ${reference} `), "fetched commit");
+  assert.ok(recipe.includes(`test "$(git rev-parse HEAD)" = ${reference} `), "checked commit");
+});
+
 test("Live Rails uses the reviewed Ruby image", () => {
   const recipe = readFileSync(new URL("../live/apps/rails/Dockerfile", import.meta.url), "utf8");
-  assert.ok(recipe.includes("ruby:4.0.10-slim@sha256:"));
+  assert.ok(recipe.includes("ruby:4.1.0-slim@sha256:"));
 });
 
 test("both Phoenix recipes pin the images for the advertised OTP patch and release OS", () => {
   // The Elixir tag names only the OTP major; the digest distinguishes patch releases.
   const expected = [
-    "FROM elixir:1.20.5-otp-29@sha256:d1bb8fde23a55a659c2059417ce4ad099e3efc95e8b444315f5874877fccd02e AS tools",
-    "FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0",
+    "FROM elixir:1.20.5-otp-29@sha256:236299437b11381a951b01fb245507e3cd183e387b06096184aef3ded823b854 AS tools",
+    "FROM debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979",
   ];
   for (const suite of ["fullstack", "live"]) {
     const recipe = readFileSync(new URL(`../${suite}/apps/phoenix/Dockerfile`, import.meta.url), "utf8");
@@ -50,14 +59,12 @@ test("both Phoenix recipes pin the images for the advertised OTP patch and relea
   }
 });
 
-test("both Gin recipes and modules use the reviewed Go builder and x/net version", () => {
-  const builder = "golang:1.27.5-alpine3.25@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1";
-  for (const [suite, stage] of [["fullstack", "tools"], ["live", "build"]]) {
-    const app = new URL(`../${suite}/apps/gin/`, import.meta.url);
-    const recipe = readFileSync(new URL("Dockerfile", app), "utf8");
-    assert.equal(recipe.split(/\r?\n/).find((line) => line.startsWith("FROM ")), `FROM ${builder} AS ${stage}`, suite);
-    const mod = readFileSync(new URL("go.mod", app), "utf8");
-    assert.match(mod, /^go 1\.27\.5\r?$/m, suite);
-    assert.match(mod, /^\s*golang\.org\/x\/net v0\.65\.0(?: \/\/ indirect)?\r?$/m, suite);
-  }
+test("the Gin recipe and module use the reviewed Go builder and x/net version", () => {
+  const builder = "golang:1.27.5-alpine3.25@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa";
+  const app = new URL("../fullstack/apps/gin/", import.meta.url);
+  const recipe = readFileSync(new URL("Dockerfile", app), "utf8");
+  assert.equal(recipe.split(/\r?\n/).find((line) => line.startsWith("FROM ")), `FROM ${builder} AS tools`);
+  const mod = readFileSync(new URL("go.mod", app), "utf8");
+  assert.match(mod, /^go 1\.27\.5\r?$/m);
+  assert.match(mod, /^\s*golang\.org\/x\/net v0\.65\.0(?: \/\/ indirect)?\r?$/m);
 });

@@ -1,5 +1,5 @@
 # The root context supplies the same local framework as the other Corten benchmarks.
-FROM rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS build
+FROM rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS build
 RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libzstd-dev && rm -rf /var/lib/apt/lists/*
 ENV ZSTD_SYS_USE_PKG_CONFIG=1
 WORKDIR /src
@@ -11,7 +11,7 @@ RUN --mount=type=cache,target=/var/cache/cargo \
     && cargo build --manifest-path bench/marketplace/corten/Cargo.toml --release --locked \
     && cp bench/marketplace/corten/target/release/marketplace-corten /server
 
-FROM debian:trixie-20261123-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
+FROM debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
 RUN apt-get update && apt-get install -y --no-install-recommends libzstd1 ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=build /server /server
 ENV PORT=8080 HOST=0.0.0.0

@@ -183,6 +183,7 @@ const PAGE = /^<!DOCTYPE html>.*<td>119<\/td><td>A row of the page, about as lon
 // Same URL, without Accept. Used only before recording the screen's answer, never counted.
 export const screenDocument = get("/listing");
 const LISTING = /^<!DOCTYPE html><html\b[^>]*><head>.*<title>Listing<\/title>.*<\/head><body><main>Ashen<\/main><\/body><\/html>$/s;
+const ERROR_PAGE = /^<!DOCTYPE html><html lang="[a-zA-Z0-9-]+"><head><meta charset="utf-8"><title>Error<\/title>.*<\/head><body><main><p>error<\/p><\/main><\/body><\/html>$/s;
 
 // This probe renders a literal body/main/label. Only complete double-quoted attributes
 // may vary in its generated head tags; the two setup scripts contain no literal '<'.
@@ -205,15 +206,17 @@ const descriptions = [
 export const PROSE_MAIN = "<h1>Items</h1>" + descriptions.map(text =>
   `<p>${text.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}</p>`).join("");
 const PROSE_START = /^<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>Items<\/title>/;
-const PROSE_PAGE = new RegExp(PROSE_START.source + GENERATED_HEAD.source +
-  PROSE_MAIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "</main></body></html>$");
+const PROSE_END = PROSE_MAIN.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "</main></body></html>$";
+const PROSE_PAGE = new RegExp(PROSE_START.source + GENERATED_HEAD.source + PROSE_END);
+/** The same items under a layout that names whom its read found and draws the count it gave them. */
+const LAYOUT_PAGE = new RegExp('^<!DOCTYPE html>.*<meta name="corten-callers" content="[0-9a-f]{16}">.*<header>Count 7</header><main>' + PROSE_END, "s");
 
 /**
  * Each case: the probe's configuration that answers it, its request for a port, and the answer
  * it must get: the body (as Latin-1 text, the whole of it or what it matches) and the
  * `Content-Encoding`, none unless given. A body sent with an encoding is the case's once decoded.
  * `status` overrides the ordinary 200; `allow` is the method list on the bodyless 204.
- * `setCookie` and `location` require the exact UTF-8 bytes of one field value.
+ * `cache`, `setCookie`, `cookies` (`corten-cookies`) and `location` require the exact UTF-8 bytes of one field value.
  * `hosts` is the `HOSTS` the probe is started with (`*`: it answers to any host); without it
  * the probe answers to its own, `localhost` and IP addresses. `own` starts the probe with
  * `App::own_http1(true)` (`PROBE_OWN_HTTP1=1`); otherwise the probe selects hyper.
@@ -229,10 +232,11 @@ const PROSE_PAGE = new RegExp(PROSE_START.source + GENERATED_HEAD.source +
  * `afterPost` requires the kept `post` answer before the closing answer, on each connection.
  * `parkedFin` holds FIN after a standalone refusal until the server enters its reactor turn.
  * `keep10` sends one request at a time on a kept HTTP/1.0 connection and requires that mode in the answer.
+ * `wideCache` counts it with a larger thread cache in the allocator, which steadies its count (README.md, The allocator).
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
  * `hsts` requires one `Strict-Transport-Security` with that value, as an app whose policy says `hsts`
  * (`api-hsts`) sends it; `null` requires none.
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "caller-page" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-pages", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 501 | 503, allow?: string, setCookie?: string, location?: string, hsts?: string | null }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "caller-page" | "cost-patch" | "cost-layout" | "relay" | "error-pages" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-write" | "words-pages" | "server-tower" | "server-router" | "server-app" | "api-layer" | "api-middleware" | "tunnel", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "tunnel" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, wideCache?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 500 | 501 | 503, cache?: string, allow?: string, setCookie?: string, cookies?: string, location?: string, hsts?: string | null }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
@@ -254,6 +258,9 @@ const off = {
   page: { configuration: "pages", request: get("/page"), body: PAGE },
   "page-prose": { configuration: "prose", request: get("/prose"), type: "text/html; charset=utf-8", body: PROSE_PAGE },
   "page-public": { configuration: "public-page", request: get("/page"), body: PAGE },
+  "error-page": { configuration: "error-pages", request: get("/failure"), status: 500, type: "text/html; charset=utf-8", cache: "private, no-cache", body: ERROR_PAGE },
+  "error-page-private": { configuration: "error-pages", request: get("/private-failure"), status: 500, type: "text/html; charset=utf-8", cache: "private, no-cache", body: ERROR_PAGE },
+  "error-page-relayed": { configuration: "error-pages", request: get("/relayed-failure"), status: 500, type: "text/html; charset=utf-8", cache: "private, no-cache", body: ERROR_PAGE },
   "prefill-f32": {
     configuration: "prefills", request: get("/prefill-f32"), type: "text/html; charset=utf-8",
     body: prefill(/<input type="number" name="gauge" value="335545\.10" min="0" max="1000000" step="0\.05">/),
@@ -274,6 +281,18 @@ const off = {
   // has it: `*` matches whatever tag the page has, which is keyed to the process.
   "page-caller-browser": { configuration: "caller-page", request: get("/page", [...BROWSER, "Cookie: session=1"]), body: PAGE, encoding: "zstd" },
   "page-304-browser": { configuration: "pages", request: get("/page", [...BROWSER, "If-None-Match: *"]), status: 304, body: "" },
+  // The signed-in page with a `Set-Cookie`, to a client that offers no coding: compression would
+  // hide what the head costs.
+  "page-caller-cookie": {
+    configuration: "caller-page", request: get("/page/cookie", ["Cookie: session=1"]), body: PAGE,
+    setCookie: "session=1; Path=/; SameSite=Lax; HttpOnly; Secure",
+  },
+  "patch-cookie": {
+    configuration: "cost-patch", request: post("/patch", "text/plain", "", false, ["Cookie: theme=dark", "Corten: action"]),
+    body: /^<p id="[^"]+">saved<\/p>$/,
+    setCookie: "session=1; Path=/; SameSite=Lax; HttpOnly; Secure", cookies: "changed",
+  },
+  "page-layout": { configuration: "cost-layout", request: get("/page", ["Cookie: session=1"]), body: LAYOUT_PAGE },
   // `get` and `unstaged` to an app that answers to any host, which reads a `Host` by itself and
   // not against names: with `Host` first, and last of a browser's eight lines.
   "get-any": { configuration: "api", hosts: "*", request: get("/baseline11?a=1&b=2"), body: "3" },
@@ -368,9 +387,11 @@ const off = {
     "Sec-Fetch-Mode: cors", "Sec-Fetch-Site: same-origin", "Priority: u=0",
   ]) },
   // A JSON body of no fixed shape, read whole as a `Value` (`Json<serde_json::Value>`) by a
-  // handler that takes nothing else, which answers how many records the document holds.
+  // handler that takes nothing else, which answers how many records the document holds. With
+  // jemalloc's default thread cache its count steps with what startup allocated (README.md, The
+  // allocator).
   "json-value": {
-    configuration: "json-value", type: "application/json", body: String(VALUE_RECORDS),
+    configuration: "json-value", type: "application/json", body: String(VALUE_RECORDS), wideCache: true,
     request: post("/value/count", "application/json", VALUE_WIRE),
   },
   // `post` from a traced service client, with `FIELDS` after `Host`: a `String` write whose
@@ -514,6 +535,11 @@ const historicalCases = {
     configuration: "switch", own: true, turnover: "close", closingDrain: true, body: "ok",
     request: (port) => { const { head, tail } = closingPipeline(port); return Buffer.from(head + tail); },
   },
+  // One admitted `CONNECT` a connection, whose tunnel writes four bytes and drops the stream.
+  "tunnel-own": {
+    configuration: "tunnel", own: true, turnover: "tunnel", body: "open",
+    request: (port) => Buffer.from(`CONNECT localhost:${port} HTTP/1.1\r\nHost: localhost:${port}\r\n\r\n`),
+  },
   "body-reset-own": {
     configuration: "api", own: true, turnover: "close", bodyReset: true, body: "",
     request: (port) => { const { head, first } = resetUpload(port); return Buffer.concat([head, first]); },
@@ -524,15 +550,40 @@ const historicalCases = {
   },
   "text-planned": { configuration: "planned-text", request: get("/baseline11?a=1&b=2"), body: "3" },
   "text-planned-cookie": { configuration: "planned-text", request: get("/baseline11?a=1&b=2", ["Cookie: probe=1"]), body: "3" },
-  // A route that names one stage it goes without (docs/router-layers.md, step 5), each counted
+  // A route that names one stage it goes without (docs/router-layers.md, steps 5 and 6), each counted
   // against the same route keeping it on a commit without words (probe/src/words.rs): an API
   // handler that waits once, without the deadline; a short answer to a browser's coding offer,
-  // without compression; the `get` request to an API that names an allowed origin, without it;
-  // and the `text` request outside an API, without the error page.
+  // without compression; the `get` and `post` requests to an API that names an allowed origin,
+  // without it; and the `text` request outside an API, without the error page.
   "words-deadline": { configuration: "words-api", request: get("/wait?a=1&b=2"), body: "3" },
   "words-compression": { configuration: "words-api", request: get("/coded?a=1&b=2", [`Accept-Encoding: ${browserEncoding}`]), body: "3" },
   "words-origins": { configuration: "words-cors", request: get("/baseline11?a=1&b=2"), body: "3" },
+  "words-write": { configuration: "words-write", request: post("/baseline11?a=1&b=2", "text/plain", "20"), body: "23" },
   "words-error-pages": { configuration: "words-pages", request: get("/text"), body: "ok" },
+  // A page route that reads the visitor's address with `ClientIp` and answers a `Relay`
+  // (probe/src/relay.rs), whose body is the address, so an answer made without it is refused. The
+  // address makes the answer the visitor's own.
+  "relay-client": { configuration: "relay", request: get("/old"), type: "text/plain; charset=utf-8", cache: "private, no-cache", body: "127.0.0.1" },
+  // A relay of every path under a prefix, with the visitor's cookie, which says `unchecked_origin`
+  // where the commit has it: the path is read as another server may. Its body is the cookie, which is
+  // held from the app's code until the handler has it where the request is a write.
+  "relay-unchecked": { configuration: "relay", request: get("/left/account/orders", ["Cookie: session=1"]), type: "text/plain; charset=utf-8", cache: "private, no-cache", body: "session=1" },
+  "relay-unchecked-post": { configuration: "relay", request: post("/left/account/orders", "text/plain", "20", false, ["Cookie: session=1"]), type: "text/plain; charset=utf-8", cache: "private, no-cache", body: "session=1" },
+  // Corten's connection with no `App` around it (`Server::serve_on`), where the commit's Corten
+  // has `Server`: a tower service of the probe's own, which reads nothing of the request and
+  // answers `ok`, so the count is the connection's; and the `get` request to the `api`
+  // configuration's router, taken out of its app with `App::router`, so it is counted against
+  // `get`, the same routes served as an app. A `Server` has no `App::own_http1` to turn.
+  "server-tower-get": { configuration: "server-tower", request: get("/pipeline"), body: "ok" },
+  "server-router-get": { configuration: "server-router", request: get("/baseline11?a=1&b=2"), body: "3" },
+  // The same app on the server it gives (`app.server().serve_on(listeners, app, stop)`), where the
+  // commit's Corten has `App::server`, and on `serve_on` where it has not: counted against `get`.
+  "server-app-get": { configuration: "server-app", request: get("/baseline11?a=1&b=2"), body: "3" },
+  // The same app inside a tower layer that does nothing (`App::layer`): what the layer's place
+  // around the router costs a request.
+  "layer-get": { configuration: "api-layer", request: get("/baseline11?a=1&b=2"), body: "3" },
+  // The same app, whose API has one middleware that passes the request on (`Api::middleware`).
+  "middleware-get": { configuration: "api-middleware", request: get("/baseline11?a=1&b=2"), body: "3" },
 };
 
 /** Keep every reading slot, with the native request oracle and trace controls for each row. */
@@ -619,9 +670,9 @@ function isImfFixdate(value) {
   return date.length === 29 && new Date(date).toUTCString() === date;
 }
 
-/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "allow" | "setCookie" | "location" | "hsts"> & { status?: number, fileTag?: string }} expected @param {Buffer} answer
+/** @param {string} name @param {Pick<Case, "body" | "encoding" | "type" | "keep10" | "turnover" | "quiet" | "replyAfterFin" | "closingDrain" | "discardUpload" | "cache" | "allow" | "setCookie" | "cookies" | "location" | "hsts"> & { status?: number, fileTag?: string }} expected @param {Buffer} answer
  * @param {{ kept?: boolean, saved?: boolean }} [options] */
-function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, allow, setCookie, location, hsts, fileTag }, answer, { kept = false, saved = false } = {}) {
+function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, replyAfterFin, closingDrain, discardUpload, status = turnover === "switch" ? 101 : 200, cache, allow, setCookie, cookies, location, hsts, fileTag }, answer, { kept = false, saved = false } = {}) {
   if (turnover === "no-answer") return answer.length === 0 ? null : "expected no answer bytes";
   const end = answer.indexOf("\r\n\r\n");
   if (end === -1) return "not a whole answer head";
@@ -656,6 +707,7 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
   const closes = () => fieldValues(head, "connection:").some((value) =>
     value.split(",").some((token) => token.trim().toLowerCase() === "close"));
   if (setCookie !== undefined && !one("set-cookie:", Buffer.from(setCookie).toString("latin1"))) return "wrong or duplicate Set-Cookie";
+  if (cookies !== undefined && !one("corten-cookies:", cookies)) return "the answer does not say it changed a cookie";
   if (location !== undefined && !one("location:", Buffer.from(location).toString("latin1"))) return "wrong or duplicate Location";
   if (hsts === null && fieldValues(head, "strict-transport-security:").length) return "unexpected Strict-Transport-Security";
   if (typeof hsts === "string" && !one("strict-transport-security:", hsts)) return "wrong or duplicate Strict-Transport-Security";
@@ -666,6 +718,10 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     if (fieldValues(head, "sec-websocket-protocol:").length) return "unsolicited Sec-WebSocket-Protocol";
     if (fieldValues(head, "sec-websocket-extensions:").length) return "unsolicited Sec-WebSocket-Extensions";
     if (hasFraming(head)) return "a 101 cannot frame HTTP content";
+  } else if (turnover === "tunnel") {
+    // RFC 9110 9.3.6: the bytes behind a 2xx to CONNECT are the tunnel's, not its content.
+    if (hasFraming(head)) return "a 2xx to CONNECT cannot frame HTTP content";
+    if (fieldValues(head, "connection:").length) return "unexpected Connection field on an open tunnel";
   } else if (status === 204) {
     if (hasFraming(head) || answer.length !== end + 4) return "a 204 cannot frame or carry HTTP content";
     const methods = fieldValues(head, "allow:");
@@ -686,6 +742,7 @@ function checkAnswer(name, { body, encoding, type, keep10, turnover, quiet, repl
     if (!one("content-length:", String(answer.length - end - 4)) || fieldValues(head, "transfer-encoding:").length) return "not one whole Content-Length answer and no more";
   }
   if ((quiet || discardUpload) && !one("cache-control:", "private, no-store")) return "not the quiet timeout's Cache-Control";
+  if (cache !== undefined && !one("cache-control:", cache)) return "wrong Cache-Control";
   if (compressedJson && !one("vary:", "accept-encoding", true)) return "wrong compressed JSON Vary";
   if (type !== undefined) {
     const types = fieldValues(head, "content-type:");
@@ -780,7 +837,7 @@ export function recorded(name, bytes, expected = cases[name], { live = false } =
   }
   if (expected?.turnover === "no-answer") return { bytes, why: checkAnswer(name, expected, bytes) };
   if (expected?.bodyReset) return { bytes, why: bytes.equals(Buffer.from(CONTINUE)) ? null : "not one exact 100 Continue before the reset" };
-  if (expected?.turnover === "switch") {
+  if (expected?.turnover === "switch" || expected?.turnover === "tunnel") {
     const why = unexpected(name, bytes, expected);
     return { why, bytes: why ? bytes : masked(bytes) };
   }

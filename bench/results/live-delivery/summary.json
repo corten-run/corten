@@ -2,294 +2,1399 @@
   "schema": "benchmark-publication/v1",
   "run": {
     "group": "live-delivery",
-    "commit": "34825cb7196f4c886d426909c1ec77b7bf6dce64",
+    "commit": "624716246774c24120480134d0a3080a0d399079",
     "size": "c-8",
     "region": "sfo2",
-    "startedAt": "2026-12-21T05:05:01Z",
+    "startedAt": "2026-12-29T05:05:23Z",
     "exitCode": 0,
     "cpuModel": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
     "architecture": "x86_64"
   },
   "data": {
-    "readyForLoad": true,
+    "rate": 10,
+    "seconds": 20,
+    "clients": [
+      1000,
+      10000
+    ],
     "rows": [
       {
         "app": "corten",
-        "parity": "passed",
-        "measurement": "complete",
-        "journeys": "2/2",
-        "levels": [
+        "passes": [
           {
-            "clients": 1,
-            "outcome": "measured",
-            "deliveredEffects": 60,
-            "expectedEffects": 60,
-            "visibleLatencyP95Ms": 29.60009765625,
-            "serverCpuUs": 47695,
-            "serverMemoryCurrentBytes": 9535488
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.386148993452,
+                "delayMs": {
+                  "p50": 6.628314018249512,
+                  "p99": 15.020065307617188
+                },
+                "cpuPercent": 12.49675288474549,
+                "cpuUsPerDelivery": 12.49877,
+                "memory": 10682368,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.05786913132847443
+              },
+              {
+                "clients": 10000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 99871.2766068903,
+                "delayMs": {
+                  "p50": 104.74039459228516,
+                  "p99": 233.37905883789062
+                },
+                "cpuPercent": 99.9791927799966,
+                "cpuUsPerDelivery": 10.01080552655105,
+                "memory": 95678464,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.2235469306337202
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1072.7940673828125,
+              "allMs": 1980.90771484375,
+              "missed": 0
+            }
           },
           {
-            "clients": 2,
-            "outcome": "measured",
-            "deliveredEffects": 120,
-            "expectedEffects": 120,
-            "visibleLatencyP95Ms": 26.5,
-            "serverCpuUs": 49491,
-            "serverMemoryCurrentBytes": 9744384
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.313215572194,
+                "delayMs": {
+                  "p50": 8.632275581359863,
+                  "p99": 17.614818572998047
+                },
+                "cpuPercent": 16.1429765684664,
+                "cpuUsPerDelivery": 16.1457,
+                "memory": 10555392,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.06676395878181932
+              },
+              {
+                "clients": 10000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 99860.71963675767,
+                "delayMs": {
+                  "p50": 96.64234161376953,
+                  "p99": 238.3893585205078
+                },
+                "cpuPercent": 99.98407359702654,
+                "cpuUsPerDelivery": 10.012352600774115,
+                "memory": 95543296,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.25102596165174285
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1165.1148681640625,
+              "allMs": 2082.6650390625,
+              "missed": 0
+            }
           },
           {
-            "clients": 4,
-            "outcome": "measured",
-            "deliveredEffects": 240,
-            "expectedEffects": 240,
-            "visibleLatencyP95Ms": 26,
-            "serverCpuUs": 52168,
-            "serverMemoryCurrentBytes": 9805824
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.333805166829,
+                "delayMs": {
+                  "p50": 6.741339206695557,
+                  "p99": 14.850334167480469
+                },
+                "cpuPercent": 12.645002745066346,
+                "cpuUsPerDelivery": 12.64711,
+                "memory": 10551296,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.05831052298834661
+              },
+              {
+                "clients": 10000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 100027.99312014128,
+                "delayMs": {
+                  "p50": 109.82113647460938,
+                  "p99": 234.08958435058594
+                },
+                "cpuPercent": 99.96529545550635,
+                "cpuUsPerDelivery": 9.993731988148594,
+                "memory": 95551488,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.21820521663289652
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1053.1253662109375,
+              "allMs": 2042.83740234375,
+              "missed": 0
+            }
+          },
+          {
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.218891291392,
+                "delayMs": {
+                  "p50": 6.6054558753967285,
+                  "p99": 15.18551254272461
+                },
+                "cpuPercent": 12.468188884414912,
+                "cpuUsPerDelivery": 12.470410000000003,
+                "memory": 10547200,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.059286036882783645
+              },
+              {
+                "clients": 10000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 99893.58992102827,
+                "delayMs": {
+                  "p50": 94.64632415771484,
+                  "p99": 226.65127563476562
+                },
+                "cpuPercent": 99.9868638047329,
+                "cpuUsPerDelivery": 10.009337324224544,
+                "memory": 95559680,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.22957897402968666
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1162.1524658203125,
+              "allMs": 2003.2093505859375,
+              "missed": 0
+            }
+          },
+          {
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.739006030459,
+                "delayMs": {
+                  "p50": 7.379240036010742,
+                  "p99": 17.38312530517578
+                },
+                "cpuPercent": 13.830030821513695,
+                "cpuUsPerDelivery": 13.831775,
+                "memory": 10563584,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.0650997294232677
+              },
+              {
+                "clients": 10000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 100053.14634529347,
+                "delayMs": {
+                  "p50": 96.20909118652344,
+                  "p99": 238.13739013671875
+                },
+                "cpuPercent": 99.98413934872347,
+                "cpuUsPerDelivery": 9.993102965864578,
+                "memory": 95834112,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.259718122600774
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1155.7962646484375,
+              "allMs": 2069.955078125,
+              "missed": 0
+            }
           }
         ]
       },
       {
         "app": "aspnet",
-        "parity": "passed",
-        "measurement": "complete",
-        "journeys": "2/2",
-        "levels": [
+        "passes": [
           {
-            "clients": 1,
-            "outcome": "measured",
-            "deliveredEffects": 60,
-            "expectedEffects": 60,
-            "visibleLatencyP95Ms": 29.400146484375,
-            "serverCpuUs": 367196,
-            "serverMemoryCurrentBytes": 42315776
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.348253871683,
+                "delayMs": {
+                  "p50": 10.036399841308594,
+                  "p99": 21.673885345458984
+                },
+                "cpuPercent": 20.716612576241015,
+                "cpuUsPerDelivery": 20.720035,
+                "memory": 72261632,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.05131437729341236
+              },
+              {
+                "clients": 10000,
+                "published": 106,
+                "publishErrors": 0,
+                "deliveredPerSecond": 52923.01025876758,
+                "delayMs": {
+                  "p50": 4691.228515625,
+                  "p99": 9572.212890625
+                },
+                "cpuPercent": 99.96589415828502,
+                "cpuUsPerDelivery": 18.88892821279455,
+                "memory": 299466752,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.14430568235358637
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 3894.569091796875,
+              "allMs": 5573.8828125,
+              "missed": 47471
+            }
           },
           {
-            "clients": 2,
-            "outcome": "measured",
-            "deliveredEffects": 120,
-            "expectedEffects": 120,
-            "visibleLatencyP95Ms": 26.300048828125,
-            "serverCpuUs": 264300,
-            "serverMemoryCurrentBytes": 42700800
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.184738577327,
+                "delayMs": {
+                  "p50": 12.900169372558594,
+                  "p99": 31.06673240661621
+                },
+                "cpuPercent": 26.442324155424686,
+                "cpuUsPerDelivery": 26.447125,
+                "memory": 72282112,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.05791167131249263
+              },
+              {
+                "clients": 10000,
+                "published": 111,
+                "publishErrors": 0,
+                "deliveredPerSecond": 54885.09813025619,
+                "delayMs": {
+                  "p50": 4892.96728515625,
+                  "p99": 9236.8486328125
+                },
+                "cpuPercent": 99.96707035325458,
+                "cpuUsPerDelivery": 18.213882047911714,
+                "memory": 299368448,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.16907867069396296
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 3972.10791015625,
+              "allMs": 4550.689453125,
+              "missed": 43120
+            }
           },
           {
-            "clients": 4,
-            "outcome": "measured",
-            "deliveredEffects": 240,
-            "expectedEffects": 240,
-            "visibleLatencyP95Ms": 36.5,
-            "serverCpuUs": 320398,
-            "serverMemoryCurrentBytes": 43274240
-          }
-        ]
-      },
-      {
-        "app": "express",
-        "parity": "passed",
-        "measurement": "complete",
-        "journeys": "2/2",
-        "levels": [
-          {
-            "clients": 1,
-            "outcome": "measured",
-            "deliveredEffects": 60,
-            "expectedEffects": 60,
-            "visibleLatencyP95Ms": 27.400146484375,
-            "serverCpuUs": 85378,
-            "serverMemoryCurrentBytes": 35491840
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.712367820981,
+                "delayMs": {
+                  "p50": 11.058612823486328,
+                  "p99": 26.075632095336914
+                },
+                "cpuPercent": 22.514080641197765,
+                "cpuUsPerDelivery": 22.51698,
+                "memory": 72261632,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.052427933970465385
+              },
+              {
+                "clients": 10000,
+                "published": 103,
+                "publishErrors": 0,
+                "deliveredPerSecond": 51333.14866643218,
+                "delayMs": {
+                  "p50": 4325.19970703125,
+                  "p99": 9896.76171875
+                },
+                "cpuPercent": 99.96446056566141,
+                "cpuUsPerDelivery": 19.473666268796453,
+                "memory": 299589632,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.15204485018746258
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 3949.26171875,
+              "allMs": 4845.306640625,
+              "missed": 31465
+            }
           },
           {
-            "clients": 2,
-            "outcome": "measured",
-            "deliveredEffects": 120,
-            "expectedEffects": 120,
-            "visibleLatencyP95Ms": 36.699951171875,
-            "serverCpuUs": 83242,
-            "serverMemoryCurrentBytes": 34480128
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.142225696796,
+                "delayMs": {
+                  "p50": 9.632691383361816,
+                  "p99": 21.17561912536621
+                },
+                "cpuPercent": 19.645329662987184,
+                "cpuUsPerDelivery": 19.64898,
+                "memory": 72282112,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.05165061604723728
+              },
+              {
+                "clients": 10000,
+                "published": 113,
+                "publishErrors": 0,
+                "deliveredPerSecond": 56106.11049269039,
+                "delayMs": {
+                  "p50": 4860.7421875,
+                  "p99": 8855.8916015625
+                },
+                "cpuPercent": 99.95243348478576,
+                "cpuUsPerDelivery": 17.814892639511655,
+                "memory": 299716608,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.14190995992298622
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 3801.20068359375,
+              "allMs": 4061.0322265625,
+              "missed": 27369
+            }
           },
           {
-            "clients": 4,
-            "outcome": "measured",
-            "deliveredEffects": 240,
-            "expectedEffects": 240,
-            "visibleLatencyP95Ms": 27.199951171875,
-            "serverCpuUs": 88929,
-            "serverMemoryCurrentBytes": 34521088
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.654639523815,
+                "delayMs": {
+                  "p50": 13.5475435256958,
+                  "p99": 28.297269821166992
+                },
+                "cpuPercent": 25.167178651668575,
+                "cpuUsPerDelivery": 25.170565,
+                "memory": 72183808,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.05322384542824877
+              },
+              {
+                "clients": 10000,
+                "published": 92,
+                "publishErrors": 0,
+                "deliveredPerSecond": 45267.68587906982,
+                "delayMs": {
+                  "p50": 5797.83447265625,
+                  "p99": 11152.2734375
+                },
+                "cpuPercent": 99.9544166973745,
+                "cpuUsPerDelivery": 22.080743637834136,
+                "memory": 303505408,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.14764318565627435
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 4052.385009765625,
+              "allMs": 4546.5576171875,
+              "missed": 27692
+            }
           }
         ]
       },
       {
         "app": "phoenix",
-        "parity": "passed",
-        "measurement": "complete",
-        "journeys": "2/2",
-        "levels": [
+        "passes": [
           {
-            "clients": 1,
-            "outcome": "measured",
-            "deliveredEffects": 60,
-            "expectedEffects": 60,
-            "visibleLatencyP95Ms": 30.2001953125,
-            "serverCpuUs": 162268,
-            "serverMemoryCurrentBytes": 145719296
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.58023810101,
+                "delayMs": {
+                  "p50": 10.288003921508789,
+                  "p99": 26.244348526000977
+                },
+                "cpuPercent": 21.069078267788115,
+                "cpuUsPerDelivery": 21.07207,
+                "memory": 238034944,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.05804203855927869
+              },
+              {
+                "clients": 10000,
+                "published": 69,
+                "publishErrors": 0,
+                "deliveredPerSecond": 34090.53431736121,
+                "delayMs": {
+                  "p50": 5569.26025390625,
+                  "p99": 13256.302734375
+                },
+                "cpuPercent": 99.87510261811603,
+                "cpuUsPerDelivery": 29.297018840579703,
+                "memory": 716697600,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.12219088481724161
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 16246.55859375,
+              "allMs": 34155.44921875,
+              "missed": 358495
+            }
           },
           {
-            "clients": 2,
-            "outcome": "measured",
-            "deliveredEffects": 120,
-            "expectedEffects": 120,
-            "visibleLatencyP95Ms": 30.60009765625,
-            "serverCpuUs": 219371,
-            "serverMemoryCurrentBytes": 130625536
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.376371159922,
+                "delayMs": {
+                  "p50": 12.301453590393066,
+                  "p99": 30.088926315307617
+                },
+                "cpuPercent": 25.246035315259814,
+                "cpuUsPerDelivery": 25.250135,
+                "memory": 236773376,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.06593934427718155
+              },
+              {
+                "clients": 10000,
+                "published": 71,
+                "publishErrors": 0,
+                "deliveredPerSecond": 35492.5984941846,
+                "delayMs": {
+                  "p50": 6734.5458984375,
+                  "p99": 12784.099609375
+                },
+                "cpuPercent": 99.78951023481923,
+                "cpuUsPerDelivery": 28.11558309859155,
+                "memory": 714833920,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.13867038215334285
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 12544.482421875,
+              "allMs": 24685.79296875,
+              "missed": 301860
+            }
           },
           {
-            "clients": 4,
-            "outcome": "measured",
-            "deliveredEffects": 240,
-            "expectedEffects": 240,
-            "visibleLatencyP95Ms": 31,
-            "serverCpuUs": 248224,
-            "serverMemoryCurrentBytes": 130363392
-          }
-        ]
-      },
-      {
-        "app": "rails",
-        "parity": "passed",
-        "measurement": "complete",
-        "journeys": "2/2",
-        "levels": [
-          {
-            "clients": 1,
-            "outcome": "measured",
-            "deliveredEffects": 60,
-            "expectedEffects": 60,
-            "visibleLatencyP95Ms": 51.099853515625,
-            "serverCpuUs": 171278,
-            "serverMemoryCurrentBytes": 102006784
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.112210442247,
+                "delayMs": {
+                  "p50": 13.868192672729492,
+                  "p99": 30.685699462890625
+                },
+                "cpuPercent": 28.105393291407886,
+                "cpuUsPerDelivery": 28.1107,
+                "memory": 236187648,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.06948271492628633
+              },
+              {
+                "clients": 10000,
+                "published": 71,
+                "publishErrors": 0,
+                "deliveredPerSecond": 35098.352730573875,
+                "delayMs": {
+                  "p50": 6339.34716796875,
+                  "p99": 13035.12890625
+                },
+                "cpuPercent": 99.86141794091199,
+                "cpuUsPerDelivery": 28.45188169014085,
+                "memory": 715104256,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.13408013805273247
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 16134.3583984375,
+              "allMs": 20712.25390625,
+              "missed": 306056
+            }
           },
           {
-            "clients": 2,
-            "outcome": "measured",
-            "deliveredEffects": 120,
-            "expectedEffects": 120,
-            "visibleLatencyP95Ms": 49.800048828125,
-            "serverCpuUs": 236241,
-            "serverMemoryCurrentBytes": 101449728
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.562693114818,
+                "delayMs": {
+                  "p50": 11.725455284118652,
+                  "p99": 27.714956283569336
+                },
+                "cpuPercent": 24.304271228200214,
+                "cpuUsPerDelivery": 24.307765,
+                "memory": 236433408,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.052018924467321315
+              },
+              {
+                "clients": 10000,
+                "published": 76,
+                "publishErrors": 0,
+                "deliveredPerSecond": 37595.11552355315,
+                "delayMs": {
+                  "p50": 6035.115234375,
+                  "p99": 12509.025390625
+                },
+                "cpuPercent": 99.87583686766722,
+                "cpuUsPerDelivery": 26.566173684210522,
+                "memory": 715698176,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.12516513841792157
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 15741.66015625,
+              "allMs": 22102.94921875,
+              "missed": 579056
+            }
           },
           {
-            "clients": 4,
-            "outcome": "measured",
-            "deliveredEffects": 240,
-            "expectedEffects": 240,
-            "visibleLatencyP95Ms": 44.300048828125,
-            "serverCpuUs": 316390,
-            "serverMemoryCurrentBytes": 103931904
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.610646557068,
+                "delayMs": {
+                  "p50": 14.646595001220703,
+                  "p99": 31.730262756347656
+                },
+                "cpuPercent": 30.247731936995237,
+                "cpuUsPerDelivery": 30.251935,
+                "memory": 236429312,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.0685719568744907
+              },
+              {
+                "clients": 10000,
+                "published": 68,
+                "publishErrors": 0,
+                "deliveredPerSecond": 33974.170788422845,
+                "delayMs": {
+                  "p50": 5742.3818359375,
+                  "p99": 13119.0087890625
+                },
+                "cpuPercent": 99.87549862844386,
+                "cpuUsPerDelivery": 29.39747941176471,
+                "memory": 711487488,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.11811235943052169
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 16874.720703125,
+              "allMs": 37010.30078125,
+              "missed": 599695
+            }
           }
         ]
       },
       {
         "app": "gin",
-        "parity": "passed",
-        "measurement": "complete",
-        "journeys": "2/2",
-        "levels": [
+        "passes": [
           {
-            "clients": 1,
-            "outcome": "measured",
-            "deliveredEffects": 60,
-            "expectedEffects": 60,
-            "visibleLatencyP95Ms": 29.599853515625,
-            "serverCpuUs": 62922,
-            "serverMemoryCurrentBytes": 8642560
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.034533881591,
+                "delayMs": {
+                  "p50": 8.48039722442627,
+                  "p99": 19.40359878540039
+                },
+                "cpuPercent": 15.661346210339817,
+                "cpuUsPerDelivery": 15.664425,
+                "memory": 51134464,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.053887744686712556
+              },
+              {
+                "clients": 10000,
+                "published": 199,
+                "publishErrors": 0,
+                "deliveredPerSecond": 99086.08254439502,
+                "delayMs": {
+                  "p50": 243.1763153076172,
+                  "p99": 531.8016967773438
+                },
+                "cpuPercent": 99.98503811656006,
+                "cpuUsPerDelivery": 10.090724706142488,
+                "memory": 488886272,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.16625233723139277
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1983.7008056640625,
+              "allMs": 3714.47021484375,
+              "missed": 134089
+            }
           },
           {
-            "clients": 2,
-            "outcome": "measured",
-            "deliveredEffects": 120,
-            "expectedEffects": 120,
-            "visibleLatencyP95Ms": 22,
-            "serverCpuUs": 63312,
-            "serverMemoryCurrentBytes": 8982528
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.57429729161,
+                "delayMs": {
+                  "p50": 8.679058074951172,
+                  "p99": 19.20530128479004
+                },
+                "cpuPercent": 16.03013925282555,
+                "cpuUsPerDelivery": 16.032425000000003,
+                "memory": 52477952,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.05255087774275718
+              },
+              {
+                "clients": 10000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 99584.76267048426,
+                "delayMs": {
+                  "p50": 231.29612731933594,
+                  "p99": 461.8021545410156
+                },
+                "cpuPercent": 99.97830784364092,
+                "cpuUsPerDelivery": 10.039518613350404,
+                "memory": 483876864,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.16508201681698173
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1917.33447265625,
+              "allMs": 3153.069091796875,
+              "missed": 98859
+            }
           },
           {
-            "clients": 4,
-            "outcome": "measured",
-            "deliveredEffects": 240,
-            "expectedEffects": 240,
-            "visibleLatencyP95Ms": 31.300048828125,
-            "serverCpuUs": 66556,
-            "serverMemoryCurrentBytes": 7266304
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.034913732228,
+                "delayMs": {
+                  "p50": 11.986849784851074,
+                  "p99": 25.650997161865234
+                },
+                "cpuPercent": 21.516640963389253,
+                "cpuUsPerDelivery": 21.52087,
+                "memory": 51826688,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.06026380128992139
+              },
+              {
+                "clients": 10000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 99654.37630195514,
+                "delayMs": {
+                  "p50": 260.97479248046875,
+                  "p99": 565.4329223632812
+                },
+                "cpuPercent": 99.97384740488907,
+                "cpuUsPerDelivery": 10.032057910027547,
+                "memory": 489119744,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.16976489861266664
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1894.8515625,
+              "allMs": 2837.8779296875,
+              "missed": 102308
+            }
+          },
+          {
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.614597460617,
+                "delayMs": {
+                  "p50": 8.926795959472656,
+                  "p99": 22.2899227142334
+                },
+                "cpuPercent": 16.672709838494775,
+                "cpuUsPerDelivery": 16.675020000000004,
+                "memory": 52670464,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.056759752813652545
+              },
+              {
+                "clients": 10000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 99669.5859030555,
+                "delayMs": {
+                  "p50": 267.639892578125,
+                  "p99": 553.8460083007812
+                },
+                "cpuPercent": 99.98553147935398,
+                "cpuUsPerDelivery": 10.031699296574361,
+                "memory": 489508864,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.17029985115919832
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1892.93994140625,
+              "allMs": 2667.85546875,
+              "missed": 105754
+            }
+          },
+          {
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.58074895588,
+                "delayMs": {
+                  "p50": 12.745085716247559,
+                  "p99": 24.30991554260254
+                },
+                "cpuPercent": 23.030840881533212,
+                "cpuUsPerDelivery": 23.03411,
+                "memory": 52056064,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.06517980942841234
+              },
+              {
+                "clients": 10000,
+                "published": 199,
+                "publishErrors": 0,
+                "deliveredPerSecond": 99719.17851533061,
+                "delayMs": {
+                  "p50": 257.85601806640625,
+                  "p99": 562.90283203125
+                },
+                "cpuPercent": 99.9710943557379,
+                "cpuUsPerDelivery": 10.025262526643113,
+                "memory": 492666880,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.15935620762666813
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1892.9959716796875,
+              "allMs": 3065.7587890625,
+              "missed": 130229
+            }
           }
         ]
       },
       {
         "app": "drogon",
-        "parity": "passed",
-        "measurement": "complete",
-        "journeys": "2/2",
-        "levels": [
+        "passes": [
           {
-            "clients": 1,
-            "outcome": "measured",
-            "deliveredEffects": 60,
-            "expectedEffects": 60,
-            "visibleLatencyP95Ms": 35.800048828125,
-            "serverCpuUs": 61569,
-            "serverMemoryCurrentBytes": 16769024
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.04524318216,
+                "delayMs": {
+                  "p50": 6.689048767089844,
+                  "p99": 14.563186645507812
+                },
+                "cpuPercent": 12.934451135014275,
+                "cpuUsPerDelivery": 12.93698,
+                "memory": 13348864,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.05205378035410093
+              },
+              {
+                "clients": 10000,
+                "published": 144,
+                "publishErrors": 0,
+                "deliveredPerSecond": 71593.37617373603,
+                "delayMs": {
+                  "p50": 3249.510009765625,
+                  "p99": 5734.2705078125
+                },
+                "cpuPercent": 99.56924362148301,
+                "cpuUsPerDelivery": 13.907605555555556,
+                "memory": 103706624,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.43878874999791917
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 2377.670166015625,
+              "allMs": 41740.8046875,
+              "missed": 747167
+            }
           },
           {
-            "clients": 2,
-            "outcome": "measured",
-            "deliveredEffects": 120,
-            "expectedEffects": 120,
-            "visibleLatencyP95Ms": 34.7998046875,
-            "serverCpuUs": 67843,
-            "serverMemoryCurrentBytes": 14409728
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.432871127803,
+                "delayMs": {
+                  "p50": 7.654469966888428,
+                  "p99": 17.028669357299805
+                },
+                "cpuPercent": 14.734640530016687,
+                "cpuUsPerDelivery": 14.73695,
+                "memory": 13053952,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.05487386249108982
+              },
+              {
+                "clients": 10000,
+                "published": 108,
+                "publishErrors": 0,
+                "deliveredPerSecond": 53655.15601584539,
+                "delayMs": {
+                  "p50": 4099.85498046875,
+                  "p99": 9322.2265625
+                },
+                "cpuPercent": 99.64916057996828,
+                "cpuUsPerDelivery": 18.57215,
+                "memory": 103374848,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.21107185457606437
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 2184.517333984375,
+              "allMs": 20346.546875,
+              "missed": 423547
+            }
           },
           {
-            "clients": 4,
-            "outcome": "measured",
-            "deliveredEffects": 240,
-            "expectedEffects": 240,
-            "visibleLatencyP95Ms": 28.000244140625,
-            "serverCpuUs": 84398,
-            "serverMemoryCurrentBytes": 14942208
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.301258621237,
+                "delayMs": {
+                  "p50": 6.502098083496094,
+                  "p99": 14.821999549865723
+                },
+                "cpuPercent": 12.54434867752662,
+                "cpuUsPerDelivery": 12.546480000000003,
+                "memory": 13049856,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.05402459208908538
+              },
+              {
+                "clients": 10000,
+                "published": 127,
+                "publishErrors": 0,
+                "deliveredPerSecond": 63271.96849622293,
+                "delayMs": {
+                  "p50": 3780.087158203125,
+                  "p99": 7330.98388671875
+                },
+                "cpuPercent": 99.61678715503191,
+                "cpuUsPerDelivery": 15.74422125984252,
+                "memory": 103391232,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.3654181981497208
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1962.0018310546875,
+              "allMs": 32876.50390625,
+              "missed": 609313
+            }
+          },
+          {
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9997.969613330662,
+                "delayMs": {
+                  "p50": 6.341283798217773,
+                  "p99": 14.4652099609375
+                },
+                "cpuPercent": 12.298767367552802,
+                "cpuUsPerDelivery": 12.301265,
+                "memory": 13045760,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.052345999493038996
+              },
+              {
+                "clients": 10000,
+                "published": 138,
+                "publishErrors": 0,
+                "deliveredPerSecond": 68691.8754350427,
+                "delayMs": {
+                  "p50": 3338.659423828125,
+                  "p99": 6292.654296875
+                },
+                "cpuPercent": 99.58959549218397,
+                "cpuUsPerDelivery": 14.49801666666667,
+                "memory": 103391232,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.38390260691377454
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1889.2930908203125,
+              "allMs": 21598.265625,
+              "missed": 442589
+            }
+          },
+          {
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.976658733272,
+                "delayMs": {
+                  "p50": 7.22844123840332,
+                  "p99": 14.882061958312988
+                },
+                "cpuPercent": 13.87667479726829,
+                "cpuUsPerDelivery": 13.878094999999998,
+                "memory": 13049856,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.05241506895779494
+              },
+              {
+                "clients": 10000,
+                "published": 107,
+                "publishErrors": 0,
+                "deliveredPerSecond": 53481.17734241994,
+                "delayMs": {
+                  "p50": 5061.75146484375,
+                  "p99": 9236.2939453125
+                },
+                "cpuPercent": 99.65795546230264,
+                "cpuUsPerDelivery": 18.63421121495327,
+                "memory": 103374848,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.19419155665953095
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1801.333740234375,
+              "allMs": 21014.72265625,
+              "missed": 338714
+            }
           }
         ]
       },
       {
         "app": "leptos",
-        "parity": "passed",
-        "measurement": "complete",
-        "journeys": "2/2",
-        "levels": [
+        "passes": [
           {
-            "clients": 1,
-            "outcome": "measured",
-            "deliveredEffects": 60,
-            "expectedEffects": 60,
-            "visibleLatencyP95Ms": 30.39990234375,
-            "serverCpuUs": 48151,
-            "serverMemoryCurrentBytes": 10149888
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.331153551317,
+                "delayMs": {
+                  "p50": 7.629971027374268,
+                  "p99": 17.8930606842041
+                },
+                "cpuPercent": 14.652839257967331,
+                "cpuUsPerDelivery": 14.655285,
+                "memory": 20963328,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.05390601127494737
+              },
+              {
+                "clients": 10000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 99959.57494958145,
+                "delayMs": {
+                  "p50": 115.07882690429688,
+                  "p99": 268.67413330078125
+                },
+                "cpuPercent": 99.98823478154311,
+                "cpuUsPerDelivery": 10.002867142239861,
+                "memory": 200769536,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.19349287165504303
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1425.255859375,
+              "allMs": 2308.396728515625,
+              "missed": 140715
+            }
           },
           {
-            "clients": 2,
-            "outcome": "measured",
-            "deliveredEffects": 120,
-            "expectedEffects": 120,
-            "visibleLatencyP95Ms": 25.60009765625,
-            "serverCpuUs": 49956,
-            "serverMemoryCurrentBytes": 10133504
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.10163894606,
+                "delayMs": {
+                  "p50": 8.862401008605957,
+                  "p99": 19.909664154052734
+                },
+                "cpuPercent": 16.78362825641843,
+                "cpuUsPerDelivery": 16.786815,
+                "memory": 20942848,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.059740200802319336
+              },
+              {
+                "clients": 10000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 100068.22200750266,
+                "delayMs": {
+                  "p50": 110.43696594238281,
+                  "p99": 273.4339294433594
+                },
+                "cpuPercent": 99.97724830614175,
+                "cpuUsPerDelivery": 9.990908832041196,
+                "memory": 200790016,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.21349505080026504
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1375.6064453125,
+              "allMs": 2417.6015625,
+              "missed": 137172
+            }
           },
           {
-            "clients": 4,
-            "outcome": "measured",
-            "deliveredEffects": 240,
-            "expectedEffects": 240,
-            "visibleLatencyP95Ms": 32.800048828125,
-            "serverCpuUs": 53828,
-            "serverMemoryCurrentBytes": 10567680
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.108913188738,
+                "delayMs": {
+                  "p50": 8.067861557006836,
+                  "p99": 17.07682991027832
+                },
+                "cpuPercent": 15.305195107289538,
+                "cpuUsPerDelivery": 15.30809,
+                "memory": 20942848,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.052489012570920764
+              },
+              {
+                "clients": 10000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 99943.87216631223,
+                "delayMs": {
+                  "p50": 101.08768463134766,
+                  "p99": 260.23846435546875
+                },
+                "cpuPercent": 99.98363224211234,
+                "cpuUsPerDelivery": 10.00397824048021,
+                "memory": 200749056,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.21659277350242456
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1246.892578125,
+              "allMs": 2117.943603515625,
+              "missed": 128454
+            }
+          },
+          {
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.439988401455,
+                "delayMs": {
+                  "p50": 7.236959934234619,
+                  "p99": 17.445720672607422
+                },
+                "cpuPercent": 13.86806622803255,
+                "cpuUsPerDelivery": 13.87023,
+                "memory": 20955136,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.05362267275260749
+              },
+              {
+                "clients": 10000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 99943.55505421806,
+                "delayMs": {
+                  "p50": 101.02095794677734,
+                  "p99": 261.7392272949219
+                },
+                "cpuPercent": 99.95863217362434,
+                "cpuUsPerDelivery": 10.00150856344845,
+                "memory": 200765440,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.2009034303836556
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1318.8599853515625,
+              "allMs": 2348.494384765625,
+              "missed": 131858
+            }
+          },
+          {
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.549536914761,
+                "delayMs": {
+                  "p50": 7.737667083740234,
+                  "p99": 17.67447280883789
+                },
+                "cpuPercent": 14.906772514014225,
+                "cpuUsPerDelivery": 14.908935,
+                "memory": 20959232,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.05368851292566627
+              },
+              {
+                "clients": 10000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 99900.42904794194,
+                "delayMs": {
+                  "p50": 100.50749206542969,
+                  "p99": 266.0965881347656
+                },
+                "cpuPercent": 99.98365686846718,
+                "cpuUsPerDelivery": 10.008331077385595,
+                "memory": 200794112,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.20051373605287845
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 1393.3905029296875,
+              "allMs": 2193.468017578125,
+              "missed": 140114
+            }
           }
         ]
       }

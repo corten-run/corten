@@ -25,7 +25,15 @@ Corten depends on no web framework ([design Choice 21](../design.md#choice-own-e
 A body read whole (`Bytes`, `String`, `Json`, `Form`) is refused over its limit with a 413 (the
 rest read past until more than twice the limit has arrived, or the limit and 64 MiB if that is
 less, the piece that crosses it read whole, so a browser still sending reads it; refused unread
-when its length says it is longer than that), or with a 400 when it cannot be read. A
+when its length says it is longer than that), or with a 400 when it cannot be read. A `Json` body
+is also a 400, as JSON nested too deep is, when a value in it is read through more than 128 types
+inside one another (an `Option` holding a value, a newtype), or when it nests more than 8 levels
+deep and reading it has used more than 1 MiB of stack. Only a type that holds itself and has many
+fields comes near that, and how deep it reads then is the build's: a debug build uses several times
+the stack of a release and refuses sooner. A type of a few fields reads as deep as JSON nests. A
+type that holds itself through `#[serde(tag = "..")]`, `untagged` or `flatten` is outside that
+bound, and a wide one can still use up a worker's stack, which ends the process
+([design Limit 35](../design.md#limit-form-nesting) says what to do about it). A
 `Body::empty()` or a body Corten already holds in memory needs no frame polls when it fits the limit. Corten's
 own connection hands over a fixed-length body received whole with its request head that way,
 unless the request expects `100 Continue` or may switch protocols (`CONNECT` or an `Upgrade`
@@ -235,7 +243,11 @@ that wait.
 The address wait stops listening for abort on commit or failure. A prefetched answer stays tied to
 the visit's abort only until the visit ends.
 
-Back and forward draw the page again and let the browser restore the scroll position. The runtime
+Back and forward draw the page again and scroll it to where it was left. The runtime notes that
+place as the address changes, since Firefox's own restore is off when the page in between was
+shorter, and Chromium's when the user had scrolled it. A page left before a full load (a reload,
+another site) is the browser's to restore, and so is one whose script sets
+`history.scrollRestoration = "manual"`, which then keeps its own scroll. The runtime
 asks for the page with a plain `fetch`, which the browser's HTTP cache answers as it answers any
 request ([design Choice 91](../design.md#choice-no-page-snapshot)). So a
 [`Public`](app.md#caching) page within its `max_age` is drawn at once, with no request to the
@@ -253,6 +265,11 @@ cannot read who is asking. The page a visit first loaded in full is asked for
 again on the first Back to it, since the runtime's answer is not the document the browser kept.
 While a service worker (an app's PWA worker) controls the page, WebKit asks again each time;
 Chromium and Firefox still use their cache.
+
+Going back several pages at once (the Back button's list, `history.go(-2)`) can end in a document the
+browser kept, at a page the runtime drew there before the last one. Firefox then shows the last one,
+though its history is at the earlier page. The runtime loads the earlier page from the server in that
+case, whether or not anything was written since, and what was typed in it is gone.
 
 Once a write sent through the runtime (a `data-patch` form, a sign-in among them) goes out,
 whatever answers it (a page, a patch, a redirect, or a `204` with nothing to draw), the runtime
@@ -283,7 +300,10 @@ the same address and be in the same place among the links in `<main>`. If anythi
 focus while the page comes back, even in the page it replaces, or something else has focus then,
 the runtime leaves focus there. A link counts once its page's address has changed, including when
 the server sends it on (`corten-location`), and comes back once: the next return to that page
-leaves focus alone.
+leaves focus alone. That holds too when the browser loads the page in full on the way back, as it
+does for a link followed before the page had finished loading: the runtime keeps the link in the
+tab's session storage, and focuses it once the page's scripts have started, unless something has
+focus by then.
 
 With the Navigation API, when the runtime draws the page that Back or forward returns to, the
 navigation ends only once the page is in, its current nav links are in view (after the next frame,
@@ -291,9 +311,11 @@ or at once in a hidden tab, which gets no frames), the browser has restored the 
 position and focus is back on the followed link. So `navigation.transition.finished` and
 `navigatesuccess` see the page as it stays, and an app needs no timer or animation-frame loop to
 wait for Corten. A newer navigation that ends the return early leaves the page as it is: nothing
-more is scrolled or focused for the one it replaced. When the runtime loads the page in full
-instead (another shell or layout, a stylesheet that did not load, an unreachable server), or the
-browser has no Navigation API, the browser's own load restores the page and this ordering does not apply.
+more is scrolled or focused for the one it replaced. When the page is loaded in full
+instead (another shell or layout, a stylesheet that did not load, an unreachable server, or Back
+pressed before the page on screen had finished loading), or the browser has no Navigation API, the
+browser's own load restores the page and this ordering does not apply. Without the Navigation API,
+focus does not return to the link either.
 
 Back and forward also put back what the user typed or chose, as the browser does for a page
 it loaded: each field of `<main>` the user
@@ -362,16 +384,35 @@ gets its own answer from one handler. A route that says `data = T` takes a `get`
 the endpoint with `Tools::from_route::<url::Alert>()` and mount the endpoint on the same `App` as
 the route.
 
+Where a read and a write share a path, as in a REST collection, name the read's tool with
+`tool(get)`:
+
+```rust,ignore
+/// Creates a customer.
+#[route("/customers", get = search, post = create,
+    tool(get) = "customers.search", tool_output(get) = Found, tool_description(get) = "Finds customers.",
+    tool = "customers.create", tool_output = Customer)]
+pub struct Customers {
+    pub tag: Option<String>,
+}
+```
+
+`Tools::from_route::<url::Customers>()` adds both. The read's tool is what a `GET`-only route's
+is, so it takes the whole query and `data = T` can name its output. `tool(get)` also works alone,
+and beside several writes. A route with only a `get` says `tool = "name"`.
+
 The tool's input is one object: the route's path and query parameters (a `#[route(query)]` set's
 each by its own name; a `#[route(prefix = ..)]` family is left out), each described by its field's
-doc comment, and the fields of the handler's last argument, a `Json<T>` or a `Form<T>`, which it
-sends as that body. On a route with a `get` and a write, a query parameter a request may leave out (an
+doc comment (which whoever can list the tools reads, `#[doc(hidden)]` or not), and the fields of the
+handler's last argument, a `Json<T>` or a `Form<T>`, which it sends as that body. On a route with a `get` and a write, a query parameter a request may leave out (an
 `Option`, a list, a `#[serde(default)]`) is the page's, which filter or tab it shows, so the
 write's tool leaves it out and its handler reads it as a request without it; put an option of the
 write's own in its body. A handler whose arguments read no body (a `DELETE` that takes `Caller<T>` and
 `Params<R>`) takes its URL's alone and is sent none. A handler for a method other than `GET` that
-reads its body another way is no tool and does not compile; neither does a path or query parameter that has a body field's name
-(by the names the URL and the body read, serde renames included). A call with an argument the
+reads its body another way is no tool and does not compile; neither does a path or query parameter of the
+tool's input that has a body field's name (by the names the URL and the body read, serde renames
+included). A filter the write's tool leaves out may have one: `GET /customers?name=ada` beside a
+`POST` whose body has `name`. A call with an argument the
 input does not have, without a required one, or with an object where the URL takes text is
 refused as invalid before the route runs.
 
@@ -405,16 +446,22 @@ client's own request. A limit may pass a marked request only for a count the MCP
 through too:
 
 1. A rate limit of each client's requests, whatever their route (the app's, or an area's around
-   both the endpoint and the route), may skip counting a marked request: its MCP request was
-   counted. A limit of one route's or one method's requests never counted the MCP request, a
-   `POST` to the endpoint's path, so it must count and limit the call, or an agent gets past it
-   without end.
+   both the endpoint and the route), may skip counting a marked request only where it counted the
+   MCP request against the same client (a limit by caller may find another there, or none). A
+   limit of one route's or one method's requests never counted the MCP request, a `POST` to the
+   endpoint's path, so it must count and limit the call, or an agent gets past it without end.
 2. A concurrency limit should not take a second place for a marked request where the MCP request
-   holds one of the same places: it holds it while its call is answered, and with no place left
-   the call would wait for one until the request's deadline ends it. A limit of one route's
-   places, which the MCP request holds none of, takes one for the call.
+   holds one of the same places until it is answered, as in the sample below (a permit kept in
+   the request's extensions is released before the call): with no place left the call would wait
+   for one until the request's deadline ends it. A limit of one route's places, which the MCP
+   request holds none of, takes one for the call.
 3. An authorization check must not take the mark as authorization. It says what the request is,
    not who sent it: the route's `Identify` finds the caller from the credentials the call carries.
+4. A count of each client's requests kept in a caller's lookup (`Identify`) must count the call.
+   Often nothing else looks that caller up for the MCP request (an endpoint whose tools take no
+   caller, or a caller found another way), so a lookup that skipped a marked request would let an
+   agent past the limit without end. Where the endpoint or a middleware does look it up, one
+   client request counts twice: allow for it in the limit.
 
 A middleware that only adds headers to its answer (caching headers, a request id) may pass a marked
 request on at once, which saves the call that work: a tool's result takes nothing of them. Of its
@@ -427,7 +474,7 @@ reads).
 impl Middleware for Limits {
     async fn call(&self, req: Request, next: impl Next) -> Response {
         if req.extensions().get::<ToolCall>().is_some() {
-            // Counted, and holding its place, as the MCP request that asked for it.
+            // Given to the app, so the MCP request was counted here and holds its place.
             return next.run(req).await;
         }
         self.counted.fetch_add(1, Ordering::Relaxed);
@@ -493,13 +540,129 @@ The status and `Content-Type` are read before the body: a failure's body is read
 only when it is JSON, up to 64 KiB; a success that is not JSON is the tool's internal error, its
 body not read. A success is read whole, as a closure tool's output is, and parsed, so what a
 middleware did to the route's bytes cannot reach the JSON-RPC answer unparsed: JSON that does not
-parse is the tool's internal error. The route's deadline bounds the call; the connection the MCP
-request came on keeps that request's deadline for shutdown, not the route's. Of the route's
-answer the tool's reads its status, its body and, of its headers, `Content-Type`,
-`WWW-Authenticate` and a `429`'s or `503`'s `Retry-After`; a `Set-Cookie` the route sends is
-dropped. An MCP client is not the browser the route sets it for, and the endpoint's answer would
-set it for the endpoint's path, not the route's; an action whose result is a cookie, signing in,
-is no tool.
+parse is the tool's internal error. A release build does not parse again what `Json` wrote for a
+type with no hand-written `ToJson`, `ToJsonMembers` or `JsonKey` in it, nor a flattened field whose
+type is a type parameter or a `dyn ToJsonMembers`, unless a middleware changed or wrapped the body,
+the answer was made on another thread or it is a `Public` one large enough to be kept. A
+hand-written `Serialize` in the type is trusted to follow serde's protocol, as a closure
+tool's is: only a debug build catches one that writes two keys in a row.
+
+`Refused::forbidden()` names no scope, so a tool's call that it refuses is the `Forbidden` of the
+table. A route that wants the client to ask for a scope its token lacks answers the `403` with the
+challenge itself, from an extractor its handler takes, over plain HTTP as over MCP:
+
+```rust
+use corten::{
+    caller,
+    extract::FromRequestParts,
+    http::{header::WWW_AUTHENTICATE, request::Parts, HeaderValue, IntoResponse, Response},
+    prelude::*,
+};
+
+/// Who a bearer token was issued to, and the scopes it has.
+#[derive(Clone, Hash)]
+struct Agent { scopes: Vec<String> }
+# impl<S: Sync> Identify<S> for Agent {
+#     async fn identify(parts: &Parts, _: &S) -> Result<Self, Refused> {
+#         let challenge = Challenge::bearer("status");
+#         match caller::bearer(&parts.headers) {
+#             Some("reads") => Ok(Agent { scopes: vec!["incidents:read".into()] }),
+#             Some("writes") => Ok(Agent { scopes: vec!["incidents:read".into(), "incidents:write".into()] }),
+#             Some(_) => Err(Refused::unauthorized(challenge.param("error", "invalid_token"))),
+#             None => Err(Refused::unauthorized(challenge)),
+#         }
+#     }
+# }
+
+/// The caller's token has both scopes a write needs.
+struct MayWrite;
+
+impl<S: Send + Sync> FromRequestParts<S> for MayWrite {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Response> {
+        // Without a token, or with a wrong one, `Agent`'s own refusal: a 401.
+        let Caller(agent) = Caller::<Agent>::find(parts, state).await.map_err(IntoResponse::into_response)?;
+        if ["incidents:read", "incidents:write"].iter().all(|needed| agent.scopes.iter().any(|has| has == needed)) {
+            return Ok(MayWrite);
+        }
+        let mut refused = Refused::forbidden().message("This needs a token that may write incidents.").into_response();
+        let challenge = r#"Bearer error="insufficient_scope", scope="incidents:read incidents:write""#;
+        refused.headers_mut().insert(WWW_AUTHENTICATE, HeaderValue::from_static(challenge));
+        Err(refused)
+    }
+}
+
+#[derive(FromJson, ToJson)]
+struct Incident { title: String }
+
+async fn open(_: MayWrite, Json(new): Json<Incident>) -> JsonResult<Incident> {
+    Ok(Json(new))
+}
+# #[cfg(feature = "agent")]
+# #[corten::routes(api = Api)]
+# mod api {
+#     #[route("/api")]
+#     pub struct Api;
+#     #[route("/api/incidents", post = open, tool = "incidents.open", tool_output = Incident)]
+#     pub struct Incidents;
+# }
+# #[cfg(feature = "agent")]
+# #[corten::routes(api = Mcp)]
+# mod mcp {
+#     #[route("/mcp")]
+#     pub struct Mcp;
+# }
+# #[cfg(not(feature = "agent"))]
+# fn main() {}
+# #[cfg(feature = "agent")]
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() {
+#     use corten::{agent::Tools, http::{header::AUTHORIZATION, Method}};
+#     let scope = r#"Bearer error="insufficient_scope", scope="incidents:read incidents:write""#;
+#     let app = App::new(Routes::new()).api(api::api).test();
+#     let post = |token: &str| {
+#         let new = Incident { title: "Slow".into() };
+#         app.call(Method::POST, &api::Incidents).header(AUTHORIZATION, &format!("Bearer {token}")).json(&new)
+#     };
+#     assert_eq!(post("writes").await.status(), 200);
+#     assert_eq!(post("wrong").await.status(), 401);
+#     let refused = post("reads").await;
+#     assert_eq!((refused.status().as_u16(), refused.headers()["www-authenticate"].to_str().unwrap()), (403, scope));
+#     assert_eq!(refused.headers()["content-type"], "application/problem+json");
+#     assert!(refused.text().contains("This needs a token that may write incidents."), "{}", refused.text());
+#     // Whether the endpoint finds a caller of its own or none.
+#     let own: Tools<Caller<Agent>> = Tools::new("status", "1").from_route::<api::Incidents>();
+#     let none: Tools<()> = Tools::new("status", "1").from_route::<api::Incidents>();
+#     for tools in [own.route::<()>(), none.route::<()>()] {
+#         let app = App::new(Routes::new()).api(api::api).api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools)).test();
+#         let call = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"incidents.open","arguments":{"title":"Slow"}}}"#;
+#         let ask = |token: &str| {
+#             let ask = app.call(Method::POST, &mcp::Mcp).header(AUTHORIZATION, &format!("Bearer {token}"));
+#             ask.body("application/json", call)
+#         };
+#         let done = ask("writes").await;
+#         assert!(done.status() == 200 && done.text().contains("Slow"), "{}", done.text());
+#         let refused = ask("reads").await;
+#         assert_eq!((refused.status().as_u16(), refused.headers()["www-authenticate"].to_str().unwrap()), (403, scope));
+#     }
+# }
+```
+
+The challenge names every scope the call needs, those the token has already among them, since the
+client asks for a token with what it reads there. Write it in the form above: a header line with
+this challenge alone, each value quoted, a comma and a space between two parameters, and one space
+between two scopes. In another form an MCP client may not be told which scope to ask for. Send it
+only where a token with those scopes would pass, since a client that reads it goes back to its
+authorization server and tries again: a caller their role refuses, or one found by a session
+cookie, gets `Refused::forbidden()`.
+
+The route's deadline bounds the call; the connection the MCP request came on keeps that request's
+deadline for shutdown, not the route's. Of the route's answer the tool's reads its status, its body
+and, of its headers, `Content-Type`, `WWW-Authenticate` and a `429`'s or `503`'s
+`Retry-After`; a `Set-Cookie` the route sends is dropped. An MCP client is not the browser the
+route sets it for, and the endpoint's answer would set it for the endpoint's path, not the route's;
+an action whose result is a cookie, signing in, is no tool.
 
 A route that is not mounted on the endpoint's app, or one marked `unstaged` (refused at build),
 cannot be a tool: a call to one the app does not serve is the tool's `Internal` failure. Arguments
@@ -522,7 +685,8 @@ of its own (`/watch`, `/sign-out`), and that write answers a redirect once it is
 ([Redirects](#redirects)), and draws a page only to refuse (`req.invalid`): drawn there after a
 success, the page would sit at an address with no `GET`, which answers 405 when it is reloaded
 from a bookmark or a shared link. The same holds for a post that comes from elsewhere to a path
-of its own (a payment provider's return, a sign-in provider's `form_post` callback): it
+of its own (a payment provider's return, a sign-in provider's `form_post` callback, which says
+[`without(same_origin)`](app.md#a-form-post-from-a-site-not-known-in-advance)): it
 redirects once it has what it needs. Either way, a page drawn as a post's answer is reloaded by
 posting again (the browser asks first), so a write that must not run twice carries a
 `SubmitKey` ([Forms](#forms)) or redirects too.
@@ -610,9 +774,9 @@ a `data-patch` form. Each handler takes the page's `Params`, so the view the wri
 is its own, and it goes back there:
 
 ```rust,ignore
-async fn set_price(req: Req, Params(p): Params<url::Inventory>, Form(f): Form<Price>) -> HtmlResult {
+async fn set_price(req: Req, Params(at): Params<url::Inventory>, Form(f): Form<Price>) -> HtmlResult {
     // .. save f
-    req.patch_or(PriceCell { .. }, || async { req.redirect(&url::Inventory { view: p.view }) }).await
+    req.patch_or(PriceCell { .. }, || async { req.redirect(&at) }).await
 }
 ```
 
@@ -626,7 +790,8 @@ the page and runs nothing.
 
 The compiler checks the rest: a page names only the posts it has (`at.sell()` is no method),
 each has one handler, a page with posts has a `get` and is in no API's module, none of its query
-parameters is `do`, a name is an ASCII identifier and not one of the route's own methods (`href`,
+parameters is `do`, a name is an ASCII identifier, not a Rust keyword (`post(move)` does not compile,
+and neither does `post(r#move)`: name it `move_card`) and not one of the route's own methods (`href`,
 `at`), and a route with a type parameter cannot have posts. A post's address is not a link
 (`route::Action` is not an `Href`), so `req.redirect(&at.price())` does not compile: a write goes
 back to the page, not to its own address.
@@ -680,9 +845,14 @@ The same struct reads JSON too (feature `json`): `Fields` makes it a `FromJson` 
 so a data client's `Json<Input>` body or an agent tool's input is the form's struct, with its
 rules (derive nothing beside it for that; a generic struct is one wherever its `Deserialize`
 applies, read by serde_json).
-`FieldName`, `Errors` and `Form` are all in the prelude, and so is `Result`, whose error type
-defaults to `corten::Error`: a handler returns `Result`, and a helper that checks one field
-returns `Result<u32, Errors>`, both under `use corten::prelude::*`.
+JSON that parses but does not fit the struct is a 422 to an API's client, with the field's path in
+`fields`: `{"lines[7].qty": "invalid type: string \"x\", expected u32"}`, the shape its rules'
+`Errors` have ([JSON-only routes](app.md#json-only-routes)). A map's key is one more part of the
+path, as a field is (`prices.eur`).
+`FieldName`, `Errors` and `Form` are all in the prelude. `Result` is not, so `Result<u32, Errors>`,
+what a helper that checks one field returns, is Rust's own under `use corten::prelude::*`. Write
+`corten::Result<T>` for one whose error is `corten::Error`; a page's handler returns `HtmlResult`,
+which is in the prelude.
 
 ```rust,ignore
 if let Err(errors) = check(&input) {
@@ -740,13 +910,16 @@ below) read what a browser sends the way it sends it, a key once per value. A fo
 `expecting`), so the names a form posts, a link writes and the handler reads are one list. An
 attribute that reads the type some other way (`flatten`, `with`, `deserialize_with`, `from`,
 `try_from`, `transparent`, `remote`, `tag`, `untagged`) does not compile; such a field needs a
-type of its own that implements `Deserialize`.
+type of its own that implements `Deserialize`. serde's derive reads a type with `flatten`, `tag`
+or `untagged` through a copy it keeps, outside the readers' nesting bounds, so an app that reads
+one that can hold itself from a request bounds its depth itself
+([design Limit 35](../design.md#limit-form-nesting)).
 
 | Field type | Reads | A browser sends |
 |---|---|---|
 | `String`, a number, a unit-variant enum | the key's one value; sent twice is a 422 that names the field | `<input>`, `<select>`, a radio group drawn with one option checked |
 | `Entry<T>` of a number type | the text as sent and the number it reads as, `None` when blank or not a number | an `<input type="number">` the user types in |
-| `Entry<Day>`, `Entry<LocalDateTime>` | the text as sent and the day, or the date and time on the visitor's clock, it reads as, `None` when blank or not one | an `<input type="date">` or `<input type="datetime-local">` the user fills in |
+| `Entry<Day>`, `Entry<TimeOfDay>`, `Entry<LocalDateTime>` | the text as sent and the day, time of day, or date and time on the visitor's clock, it reads as, `None` when blank or not one | an `<input type="date">`, `<input type="time">` or `<input type="datetime-local">` the user fills in |
 | `FormZone` | the zone the form was drawn in, the only zone its date and time fields are read in; not one, or not sent, is a 422 that names the field | the hidden input a `DrawZone` draws, `zone.field(f.zone)` |
 | `bool`, with `#[serde(default)]` | `true` for `on` or `true`, `false` when missing | a checkbox: `on` when checked, nothing when not |
 | `Option<T>` | `None` when missing or blank | an empty `<input type="number">` sends `max=`; a radio group with none checked sends nothing |
@@ -954,14 +1127,17 @@ check, and refuses those with the field's message. A tz database zone's rules en
 9999-12-30 UTC (jiff's range): past that a time is neither drawn (`None`, no attribute) nor read
 (`None`, the field's message), rather than taken as UTC.
 
-A `LocalDateTime` is not an instant, so `t.date` and a field typed as one do not take it. A day
+A `LocalDateTime` is not an instant, so `t.date` and a field typed as one do not take it. A
+`TimeOfDay` is a clock reading with no date or zone, and `t.time(time, style)` writes it in the
+reader's locale without a zone. It cannot become a `SystemTime`; use an instant and its zone when
+the value identifies a moment. A day
 (`<input type="date">`) is an `Entry<Day>` in no zone, and `day.start(&input.zone)` is the instant
 it begins where the visitor is, in the zone the form carries, a `GET` form's query included: the
 first instant the clock there reads the day, as Temporal's `startOfDay` gives, so where the clocks
 skip midnight it is the change, not `00:00` moved forward by the gap as a typed time would be
 (`day.start(req.zone())` only for a day that comes with no form, such as a link's parameter). A
-time of day alone (`<input type="time">`) names no day, so it has no reader; a date
-and a time the user picks together are one `datetime-local`.
+time of day alone (`<input type="time">`) is an `Entry<TimeOfDay>`; a date and a time the user
+picks together are one `datetime-local`.
 
 `#[derive(Fields)]` refuses a `bool` or `Vec` field without `#[serde(default)]`, since the browser
 sends nothing when no box is checked and the form would fail exactly then. A required list is a
@@ -975,8 +1151,9 @@ gets. A box outside the `<form>`, in a table row, joins it with `form={ArchiveFo
 A route's handler reads its parameters back as the route's `Params`: the struct's fields, owned
 (a `&'a str` is a `String`, a `&'a [T]` a `Vec<T>`), read from the path and the query the way
 the struct writes them. So a link and the handler that reads it cannot disagree about a
-parameter's name or type, and a request whose parameters do not fit is a 400. A typed route's
-list field writes the parameter once per item, and reads every value back:
+parameter's name or type, and a request whose parameters do not fit is a 400 (a JSON client's names
+the parameter in [`fields`](app.md#json-only-routes)). A typed route's list field writes the
+parameter once per item, and reads every value back:
 
 ```rust,ignore
 #[corten::routes]
@@ -992,6 +1169,11 @@ async fn search(req: Req, Params(search): Params<url::Search<'_>>) -> HtmlResult
 }
 ```
 
+A route that owns its fields (`pub q: Option<String>`) comes as itself, so the handler can clone it if
+it derives `Clone`, link to it and go back to it: `req.redirect(&url::Items { page: None, ..at.clone() })`.
+One that borrows a field, a `&'static str` or a `Cow<'static, str>` included, comes as a struct of the
+same fields, from which a link is written again.
+
 A missing parameter is `None` for an `Option`, empty for a list, and a field's
 `#[serde(default)]` for anything else, as a link leaves those out. A word an enum parameter
 does not have (`?state=due_now` after the app renamed it, or an address edited by hand) reads as
@@ -1004,6 +1186,12 @@ module a route with a parameter in its path holds each of its handlers to taking
 `Params`: one that reads the path another way (axum's `Path`), or reads another route's, does
 not compile.
 
+A `bool` in a query follows the same rule: `pub open: bool` alone makes the plain address a 400,
+since a missing parameter is not `false`. Write `#[serde(default)] pub open: bool`, which reads
+`?open=true` and the `?open=on` a ticked checkbox in a `method="get"` form sends. A link still
+writes `?open=false`. For an address that says nothing when the box is not ticked, use
+`Option<bool>` and link with `None`.
+
 A path parameter matches a nonempty value: `/items//edit` does not match
 `/items/{id}/edit`, and `/shelves//` does not match `/shelves/{id}/`. A catch-all must
 also be nonempty, but may contain empty segments (`/files/a//b`); it can answer a path such as
@@ -1011,6 +1199,19 @@ also be nonempty, but may contain empty segments (`/files/a//b`); it can answer 
 answer is 404. Matching is case-sensitive
 and keeps trailing slashes distinct. Corten pins the matchit version it tests, so a fresh app
 gets these same rules ([design Choice 48](../design.md#choice-matchit)).
+
+So `/legacy/{*rest}` answers neither `/legacy` nor `/legacy/`. A whole prefix takes three routes:
+
+```rust,ignore
+#[route("/legacy", get = legacy_home)]
+pub struct Legacy;
+
+#[route("/legacy/", get = legacy_home)]
+pub struct LegacySlash;
+
+#[route("/legacy/{*rest}", get = legacy)]
+pub struct LegacyPage<'a> { pub rest: &'a str }
+```
 
 A parameter may be followed by plain text in its segment, as a file's extension is:
 `#[route("/sitemap/{kind}/{page}.xml")] pub struct SitemapPage<'a> { pub kind: &'a str, pub page: u32 }`
@@ -1056,7 +1257,8 @@ may never be logged. A value that only contains dots
 user name, a file key), so no link reaches the check. A route's own path with a `.` or `..`
 segment, or that text after a parameter, does not compile. These are checks of
 `#[derive(Route)]` links: a `Route` written by hand writes its own values in `write_href`, and
-nothing checks them.
+nothing checks them. It writes the URL plain, each value percent-encoded and `&` between query
+pairs; Corten escapes it where a page holds it.
 
 Links write a route's parameters by name with `Display`, so `Params` refuses what would read them
 back differently: a `#[serde(..)]` key on the route struct that links do not follow (`alias`,
@@ -1166,16 +1368,16 @@ renders. The key and the value are percent-encoded. The prefix is letters, digit
 no other parameter's name may start with it, and no two prefixes may start one another, because
 the handler could not tell them apart: both are compile errors.
 
-Measured in a release build (Docker on a Windows workstation, best of five runs): the item page's two-field
-alert form reads in 673 ns with `corten::Form` and 871 ns with axum's `Form`, request included.
-200 ids read into a `Vec<String>` in 22.3 µs; one comma-joined field split in the handler took
-6.5 µs, most of the difference being 200 strings instead of one.
+In a release build, the item page's two-field alert form read in 673 ns, request included.
+200 ids read into a `Vec<String>` in 22.3 µs, and one comma-joined field split in the handler took
+6.5 µs (the best of five runs, [measured](../performance.md#reading-a-form)).
 
 In the form, the errors are read within the form's id, the `#[derive(Id)]` of the element a
 refusal replaces: `let e = errors.within(PriceId(id));`. Then `<input name={f.price}
-{..e.aria(f.price)}>` sets `aria-invalid` and `aria-describedby`, `{e.message(f.price)}` prints
-the message it points at, with the id `{form id}-{field}-error` (`price-s1-price-error`), so two
-refused forms with a field of the same name (a price in every row) never share a message id.
+{..e.aria(f.price)}>` sets `aria-invalid` and `aria-describedby`, `{e.message(f.price)}` draws
+the message it points at, a `<p class="field-error">` (so not inside a `<p>`), with the id
+`{form id}-{field}-error` (`price-s1-price-error`), so two refused forms with a field of the same name
+(a price in every row) never share a message id.
 A field with a hint of its own (a format, a size limit) names it to the spread,
 `{..e.aria(f.price).hint(&PriceHintId(id))}`, which writes one `aria-describedby` naming the hint
 and then the message. A browser keeps only an attribute's first value, so a start tag that writes
@@ -1214,16 +1416,16 @@ a field each need an id of their own, so each takes `name={f.size}`. Each checkb
 `{..e.aria(f.size)}`. A radio does not, since ARIA does not allow `aria-invalid` on one: the
 element around the radios takes it, as a `role="radiogroup"` (a plain `<fieldset>` may not
 carry `aria-invalid` either).
-The runtime focuses the first invalid field and scrolls it into view (unless the user has moved
-on to another part of the page while waiting).
+After a 422 the runtime focuses the first invalid field and scrolls it into view (unless the user
+has moved on to another part of the page while waiting).
 
 A group of fields several forms share (an address) is a `Fields` struct of its own, put in a form
 with `#[fields(group)]`. Its fields post under the field's name, `ship_to.street`, so a form can
 hold two of one type (where it ships from and to), each read into its own value as its own type (a
 number stays a number). A component draws the group once for every form that has one, given its
-names: `<AddressInputs f={f.ship_to} />`, where `f: AddressGroupFields` (the
-names of an `Address` put in a form as a group; in a row it is `AddressRowGroupFields<'k>`, and in
-a row of a row `AddressRowGroupFields<'k, Row<'k>>`, so a group drawn both at a form's top and in
+names: `<AddressInputs f={f.ship_to} />`, where `f: Names<Address, Group>` (`corten::form`'s
+`Names`: an `Address`'s names where it is a group; in a row it is `Names<Address, RowGroup<'k>>`, and in
+a row of a row `Names<Address, RowGroup<'k, Row<'k>>>`, so a group drawn both at a form's top and in
 its rows takes a component for each). A group whose
 fields a form can all leave out (checkboxes, `Option`s, file inputs) needs `#[serde(default)]` on the group's
 field as well, or it does not compile: a form that sends none of them would otherwise be refused.
@@ -1288,13 +1490,13 @@ named through every row it is in, `f.rules.at(&1).conditions.at(&0).kind`, poste
 `rules[1].conditions[0].kind`, read into rule 1's conditions, and an error on it marks that one
 input. Each key is written in its own brackets by the rules above, so no app builds or splits a
 key that joins two. A component that draws one inner row takes its names as
-`ConditionRowFields<'a, Row<'a>>` (`corten::form::Row`: the rule's row it is in), and one that
-draws a row of the form's own rows `RuleRowFields<'a>`:
+`Names<Condition, Row<'a, Row<'a>>>` (the inner `Row<'a>` is the rule's row it is in), and one that
+draws a row of the form's own rows `Names<Rule, Row<'a>>`:
 
 ```rust
 # use std::collections::BTreeMap;
 # use corten::prelude::*;
-use corten::form::Row;
+use corten::form::{Names, Row};
 
 #[derive(Fields)]
 struct Condition { kind: Option<String>, value: Option<String> }
@@ -1309,12 +1511,12 @@ struct Policy { #[fields(rows)] #[serde(default)] rules: BTreeMap<u32, Rule> }
 struct PolicyFormId;
 
 #[component]
-fn ConditionInputs<'a>(f: ConditionRowFields<'a, Row<'a>>, e: &'a Within<'a, PolicyFormId>) -> impl Render {
+fn ConditionInputs<'a>(f: Names<Condition, Row<'a, Row<'a>>>, e: &'a Within<'a, PolicyFormId>) -> impl Render {
     html! { <input {..e.control(f.kind)}> {e.message(f.kind)} }
 }
 
 #[component]
-fn RuleInputs<'a>(f: RuleRowFields<'a>, rule: &'a Rule, e: &'a Within<'a, PolicyFormId>) -> impl Render {
+fn RuleInputs<'a>(f: Names<Rule, Row<'a>>, rule: &'a Rule, e: &'a Within<'a, PolicyFormId>) -> impl Render {
     html! {
         <input {..e.control(f.offset)}>
         for key in rule.conditions.keys() {
@@ -1345,6 +1547,14 @@ naming `SHAPE`. That error at a `#[derive(Fields)]` means such rows. A group of 
 a group do not compile, and neither does `#[serde(flatten)]`: a group is named under its field so
 two of one type cannot clash.
 
+A type with a `Deserialize` of its own can hold itself, also as the type of a derived form's field,
+so the readers bound the depth too. A name nests at most 32 levels deep, each `.` or `[` it is read
+through one level (`domains[seller-portal].contact.zip` is three), in a body, a `GET`'s query
+string and an upload's fields alike, and at each level one value is read through at most 32 types
+inside one another (an `Option`, a newtype, a list's element), there and in a route's `Params`. A
+deeper name or value refuses the request as a value that does not fit does, naming the key (a path
+parameter's only in an API, in `fields`) ([design Limit 35](../design.md#limit-form-nesting)).
+
 A refusal no single field explains (a rule across fields, or a service the handler wrote to
 saying no: "The policy was retired meanwhile.") is the form's own message:
 `errors.add_form(text)`, shown with `{errors.form_message()}` at the top of the form, a
@@ -1355,6 +1565,12 @@ verified with NVDA or VoiceOver. The alert is a live region of its own, so it go
 For the UI kit's look use `<FormAlert errors={&errors} .. />`, the destructive `Alert` around the message, not
 `form_message()` inside an `Alert`. JSON clients get it first in
 `message` and as `form`; an agent tool gets it first in its error.
+
+The runtime does not scroll to the form's own message. On a form taller than the screen, a user who
+presses the button at its end can then see nothing change, so draw `{errors.form_message()}` beside
+that button there instead of at the top. When one field is what the user should change, put the
+message on it (`errors.add(f.seats, "Choose fewer seats.")`): after a 422 the runtime goes to the
+first field with a message. After a refusal with another status (`refuse`, below) it goes to none.
 
 A submit refused for the state it was made against rather than its input (a stale revision, a step
 already taken or out of order, a record deleted meanwhile), or while another request acts on the
@@ -2086,8 +2302,8 @@ when the client leaves or the deadline passes ([Cancellation](cancellation.md)),
 after it never runs, and the connection goes back to the pool still holding the lock. A take on
 any other connection then finds it held (`pg_try_advisory_lock` refuses every user, and
 `pg_advisory_lock` waits until the deadline's 503) until the pool retires that connection
-(sqlx's `max_lifetime`, 30 minutes unless set, or its `idle_timeout`, 10 minutes idle); a take
-that gets the same connection succeeds, as a session's advisory locks are its own to take again.
+(sqlx's `max_lifetime`, 30 minutes unless set, or its `idle_timeout`, 10 minutes idle; with
+[both off](app.md#sqlx-pool-sweep), only a check as it is next taken does); a take that gets the same connection succeeds, as a session's advisory locks are its own to take again.
 The same holds for any state a connection keeps past its transaction: a `SET` without `LOCAL`, a
 temporary table, a `LISTEN`. So the connection that takes a session lock
 never goes back: `close_on_drop()` before the lock makes a dropped hold close it, which ends the
@@ -2308,9 +2524,8 @@ async fn import(mut upload: Upload<Export>) -> JsonResult<serde_json::Value> {
 
 The `content_type` a file arrives with is what the client said, as its name is. It decides which
 message the user sees, never how the bytes are sent back: a file named `me.png` may hold HTML.
-To serve an upload, read its type from its first bytes and answer it as a `Media`, whose type is
-one the app names:
-`Media::new("image/png", bytes)`. Kept at a URL that names its bytes (a keyed hash of them,
+To serve an upload, read its type from its first bytes and answer it as a `corten::Media`, whose type
+is one the app names: `Media::new("image/png", bytes)`. Kept at a URL that names its bytes (a keyed hash of them,
 `/pictures/{id}`), `Public::immutable(..)` lets every cache keep it for a year, cookies or not,
 and its handler cannot read who is asking; anywhere else it is `private, no-cache` like the rest
 of the app, except on a route that says [`unstaged`](app.md#a-route-outside-the-stages), which sends the
@@ -2321,7 +2536,8 @@ A file the user downloads names itself on its `Media`: `.attachment("shipments-2
 to save it, `.inline("packing-slips.pdf")` to show it where the browser can and save it under
 that name. It stays private unless the handler says `Public`, so a user's export is not cached
 for anyone else; one that is `Public` and 1,024 bytes or more (a CSV, a PDF, a picture) is also kept
-by the app and given again without its handler until its lifetime ends
+by the app and given again without its handler for its lifetime, and past it as its stale
+directives say
 ([the pages the app keeps](app.md#the-pages-the-app-keeps)). Corten writes a name that is not plain ASCII as `filename*=UTF-8''..` (RFC 6266),
 which browsers read, and a quote or line break in a name taken from user data cannot change the
 header. The browser still cleans the name it saves (a `/`, a `:`, a control character), and an
@@ -2402,11 +2618,85 @@ async fn download(req: Req, at: Params<url::Download<'_>>, Form(form): Form<At>)
 }
 ```
 
+A file input in a [row of the form](#forms) is named with the row's key (`lines[3].receipt`). The rows
+are read after the files, so keep each file under `file.field()` and look it up by the row's name for it:
+
+```rust,ignore
+upload.limit(40 << 20); // every row's file together; 2 MiB unless set
+while let Some(mut file) = upload.next_file().await? {
+    let input = file.field().to_string();
+    receipts.insert(input, file.bytes_up_to(5 << 20).await?);
+}
+let input = upload.fields().await?;
+for key in input.lines.keys() {
+    let receipt = f.lines.at(key).receipt;
+    match receipts.remove(&receipt.to_string()) {
+        Some(Some(bytes)) => { .. }
+        Some(None) => errors.add(receipt, "A receipt can be up to 5 MB."),
+        None => errors.add(receipt, "Choose the receipt."),
+    }
+}
+```
+
 A browser cannot be given its files back by markup. A patch keeps the files chosen in the input
 it replaces until a successful answer, so the user can send them again. Without JavaScript the
-page asks for them again. A body that is not multipart is a 415, and one that breaks the format
-is a 400. A slow upload may need its area's own deadline (`Area::deadline`, see
-[Cancellation](cancellation.md)).
+page asks for them again. A button that adds a row to the form is answered with success, so a patch
+that redraws the form empties every file input in it. Answer with the new row alone:
+
+```rust,ignore
+// In the form, after `<div id={LinesId}>` with its rows. It sends the fields without the files:
+<button formaction={url::Claim.add_line()} formenctype="application/x-www-form-urlencoded" formnovalidate>"Add a line"</button>
+
+async fn add_line(req: Req, Form(mut input): Form<ClaimForm>) -> HtmlResult {
+    let key = input.lines.last_key_value().map_or(1, |(last, _)| last + 1);
+    input.lines.insert(key, LineForm::default());
+    let errors = Errors::new();
+    let row = corten::view::Append(LinesId, Line { number: key, line: &input.lines[&key], errors: &errors });
+    req.patch_or(html! { {row} }, || page(&req, &input, &errors)).await
+}
+```
+
+One that takes a row out answers `view::Remove(LineId(key))`.
+
+A body that is not multipart is a 415, and one that breaks the format is a 400. A slow upload may
+need its area's own deadline (`Area::deadline`, see [Cancellation](cancellation.md)).
+
+An area's prefix is plain text and takes no parameter, so where a page's address starts with one
+(`/{lang}/albums/{id}`, [a locale in the URL](views.md#a-locale-in-the-url)) its upload cannot be a
+post of the page's own route and have such a deadline. Give the upload a route of its own under a
+plain prefix, with the page's parameters after it:
+
+```rust
+use std::time::Duration;
+use corten::prelude::*;
+
+#[corten::routes(area = Uploads)]
+mod uploads {
+    /// The prefix alone: no page is served here.
+    #[route("/upload")]
+    pub struct Uploads;
+
+    #[route("/upload/{lang}/{album}", post = add_photos)]
+    pub struct Photos { pub lang: corten::i18n::Locale<super::Msg>, pub album: u32 }
+}
+# corten::i18n::messages! { pub struct Msg { "en" => "src/i18n/en.json" } }
+# #[derive(Fields)]
+# struct NewPhotos { photos: Files }
+# async fn add_photos(req: Req, Params(at): Params<uploads::Photos>, _: Upload<NewPhotos>) -> String {
+#     req.set_locale(at.lang);
+#     format!("{} {}", req.lang(), at.album)
+# }
+
+# fn main() {
+let app = App::new(Routes::new())
+    .area(|area| uploads::area(area).deadline(Duration::from_secs(600)).body_limit(60 << 20));
+# let _ = app.router();
+# }
+```
+
+The handler calls `req.set_locale(at.lang)` first, as the page's does, or a refusal is in the
+browser's language. The address answers no `GET`: [Where a form posts](#where-a-form-posts) says
+what that asks of the handler.
 
 ## Filters and lists that grow
 
@@ -2451,11 +2741,20 @@ page's outer handlers, and the runtime still sends it. Its answer always
 patches the page it was sent from: a `target` or `formtarget` on it is not followed.
 
 ```rust,ignore
-<form method="get" action={url::Search} data-keep-place on:change={js::apply(target)}>
+<form method="get" action={url::Search} autocomplete="off" data-keep-place on:change={js::apply(target)}>
     <label><input type="checkbox" name={f.in_stock} checked={q.in_stock}>"In stock"</label>
     <button>"Apply"</button>
 </form>
 ```
+
+Write `autocomplete="off"` on a filter form, as here. After Back, a browser puts
+back what the user had last ticked or typed in a form, and so does the runtime. A filter's page is
+drawn from its address, so without it the box can say one thing and the list another: tick "In
+stock", go Back, and the whole list is there with the box still ticked. With it a page that is
+loaded again, or drawn again by the runtime, has its controls as the server drew them, which is what
+the address says. Where the browser goes back by itself (no JavaScript, or no Navigation API), it can
+also show the page it kept as it was left, and then the box stays ticked until the page is loaded
+again.
 
 `apply` is the component's script; the runtime has no attribute for it, since a behavior is a
 function the markup calls ([scripts](scripts.md)). On the form, `change` from any control applies
@@ -2489,6 +2788,42 @@ ref: `let form = refs();`, `ref={form}` on the form, `on:change={js::apply(form)
 compiles, so the call takes only a form. Enter in one of the form's text fields still sends it,
 as its default button.
 
+### Search as you type
+
+A search sent at each pause in the typing is a `data-patch` form, with the results outside it. The
+plain form above would draw the page again each time, which loses the letters typed since it was sent
+and adds an entry to the history. The results put their address in the bar
+([A filter that redraws one part](#a-filter-that-redraws-one-part)):
+
+```rust,ignore
+<form method="get" action={url::Search::default()} autocomplete="off" data-patch on:input={js::search(target, signal)}>
+    <label>"Search " <input type="search" name={f.q} value={at.q.as_deref()}></label>
+    <button>"Search"</button>
+</form>
+<Results at={&at} patched={false} />
+
+// The handler, which has `Params(at): Params<url::Search>`:
+let at = url::Search { q: at.q };
+req.patch_or(Results { at: &at, patched: true }, || async { req.page(..) }).await
+```
+
+```js
+import { keep } from "corten";
+
+/** @param {HTMLFormElement} form @param {AbortSignal} signal */
+export function search(form, signal) {
+  const wait = keep(() => ({ timer: 0 }));
+  clearTimeout(wait.timer);
+  wait.timer = setTimeout(() => {
+    if (!signal.aborted) form.requestSubmit();
+  }, 200);
+}
+```
+
+A search sent while another is out takes its place, so an old answer never replaces a newer one. Say how
+many were found in a status message sent with the results (`Status`, under [Forms](#forms)), since a
+screen reader does not read what changed outside the field.
+
 ### Choosing focus before a filter navigation
 
 A handler that applies filters but should leave the user in another control moves focus there
@@ -2500,7 +2835,7 @@ a category can clear the old search and leave the search field ready to type:
 // Inside a #[component(js)] component, with the form's fields and current query:
 let form = refs();
 html! {
-    <form ref={form} method="get" action={url::Search} data-keep-place>
+    <form ref={form} method="get" action={url::Search} autocomplete="off" data-keep-place>
         <label>"Category"
             <select name={f.category} on:change={js::applyToSearch(form, f.search)}>
                 // The category options, with the current one selected.
@@ -2571,16 +2906,72 @@ A list that grows (Load more, the next page of results) answers with only the ne
 `view::Append(ResultsId, rows)` adds them at the end of the element with that id, and the rows
 the page has stay as they are. Load more is a GET form with `data-patch`, so without JavaScript
 it loads the page with one page more. `req.patch_or` answers both: the patch with JavaScript, and
-the page otherwise (its closure runs only then):
+the page otherwise (its closure runs only then). `Append` does not look at what the list has, so a
+row the page already shows is drawn a second time. That happens when a new row at the top has pushed
+the others down, onto page 2. Ask for the rows after the last one shown (`?after=` with its id)
+rather than for page 2:
 
 ```rust,ignore
-let more = html! { {Append(ResultsId, html! { for r in &page { <Result r={r} /> } })} <LoadMore next={next} /> };
-req.patch_or(more, || async { req.page(results_page(&req, &q, next)) }).await
+let rows = store.results_after(&q, at.after).await?; // the rows after the one with that id
+let last = rows.last().map(|r| r.id).or(at.after); // no rows left: the page keeps its place
+let more = html! { {Append(ResultsId, html! { for r in &rows { <Result r={r} /> } })} <LoadMore after={last} /> };
+req.patch_or(more, || async { req.page(results_page(&req, &q, last)) }).await // every row up to `last`
 ```
 
 The address does not change with an appended page, so a reload shows the first page again;
 a list whose length must survive a reload puts it in the address with a link instead.
-`examples/watchlist`'s news page has both.
+`examples/watchlist`'s news page has both. It asks for the next stories by how many the page shows,
+not by the last one's id, because its stories do not change.
+
+### A filter that redraws one part
+
+A filter whose page is costly to read can redraw only the part it changes: a GET form with
+`data-patch`, answered by `req.patch_or`. The runtime leaves the address alone, as for Load more,
+so say the part's address where it is drawn. A patch's part puts it in the address bar from its own
+`on:connect`; the page at that address has it already, so there the handler is left out:
+
+```rust,ignore
+#[component(js)]
+fn History<'a>(at: &'a url::Strategy, sales: &'a [Sale], patched: bool) -> impl Patch {
+    html! {
+        <section id={HistoryId} on:connect={patched.then(|| js::address(at, signal))}>
+            <form method="get" action={url::Strategy::default()} data-patch>..</form>
+            ..
+        </section>
+    }
+}
+
+// The handler: both answers are the page at the address the form asked for.
+req.patch_or(History { at: &at, sales: &sales, patched: true }, || async { req.page(whole_page(..)) }).await
+```
+
+```js
+/** @param {string} to @param {AbortSignal} signal */
+export function address(to, signal) {
+  if (signal.aborted) return; // the next page is here, with its own address
+  // On the way to another page: changing the address now would cancel that. Once it has stopped, look
+  // again after a turn, since the next link may be what stopped it.
+  const leaving = window.navigation?.transition;
+  if (leaving) leaving.finished.catch(() => setTimeout(() => address(to, signal)));
+  else history.replaceState(history.state, "", to);
+}
+```
+
+A reload, a bookmark and a return with Back or forward then read the page with the filter. A patch
+that fails draws nothing, so the address stays with what is on screen. One drawn while the runtime
+loads the next page changes the address only if the user stops that, so Back from there returns to
+the filter before it. What else on the page carries the filter (another form's hidden inputs, a link)
+goes in the same patch, or it keeps the old one.
+
+Start with the plain GET form above, and use this only for a [search as you type](#search-as-you-type)
+or where the rest of the page costs too much to read for one part:
+
+1. It replaces the history entry, so Back leaves the page rather than undoing the last filter. The
+   plain form adds an entry for each.
+2. Keep to the page's own path: only the query changes. A form for another page is a navigation.
+3. `replaceState` drops the state an app kept on the entry with the Navigation API
+   (`navigation.updateCurrentEntry`). An app that keeps some there sets it again in this handler;
+   `history.state` is passed on above.
 
 ## Redirects
 
@@ -2692,9 +3083,16 @@ async fn delete(req: Req, Params(at): Params<url::Delete>) -> HtmlResult {
     req.redirect_with_notice(&url::Batches, format_args!("Batch {} deleted.", at.id))
 }
 
-// In the layout, where the app says what an action did:
+// In the layout, where the app says what an action did. A line of the app's own, `page` so that the
+// next link empties it, with a `#[derive(Id)]` id:
+<p page id={NoticeId} role="status">{req.notice()}</p>
+// Or corten-ui's toaster:
 <Toaster close="Dismiss" seconds={5} toast={Toast { message: req.notice(), failed: false }} failed="That did not go through, and may not have been saved. Check and try again." />
 ```
+
+Draw that line on every page, empty when there is no notice: an element more beside `<main>`, or beside
+one around it, makes the page after the write load in full, and that load does not draw the notice
+(below). Draw the `Notice` itself, not its `as_str()`, which does not count as drawn.
 
 The text rides in a cookie (`__Host-corten-notice`, `HttpOnly`, a minute) for the path it
 redirected to (its escapes decoded, so `a%20b` and `a b` are one page); another page neither shows
@@ -2702,21 +3100,24 @@ nor removes it, and the answer of the page it was for removes it, so it is said 
 request leaves it for the `GET`. That answer is private, as one for a signed-in caller is. A
 notice is text, escaped where it renders, cut at 500 bytes. A page the browser restores from its
 back-forward cache is the page as it was left, toaster and all; Corten does not ask the server for
-it. It is for a page of the app: a route, a place on one, a checked `Local` or a
-`#[derive(Href)]` enum of those (`OnSite`); a URL of another site does not compile.
+it, unless the page holds [an answer nothing may keep](app.md#caching). It is for a page of the app:
+a route, a place on one, a checked `Local` or a `#[derive(Href)]` enum of those (`OnSite`); a URL of
+another site does not compile.
 
 A client navigation runs only the page inside `<main>`, not the layout around it, so a notice the
-layout holds is not drawn there; the navigation a write's redirect starts is the exception, which
-fetches the whole page and draws again what changed around `<main>` (the [views
-guide](views.md)), a notice the layout holds included. When the page did not render the notice,
-its answer hands it to the runtime, which dispatches `corten:notice` on the document
+layout holds is not drawn there, unless its element is marked `page`. The navigation a write's
+redirect starts fetches the whole page instead and draws again what changed around `<main>` (the
+[views guide](views.md)), a notice the layout holds included. When the page did not render the
+notice, its answer hands it to the runtime, which dispatches `corten:notice` on the document
 (`detail.message`) once the page is swapped in, and it bubbles; corten-ui's `Toaster` shows it, and
-a component's markup hears it with `on:document:corten:notice={..}`. A page that
-renders it itself (a status line in the form it sent the user back to) is not sent it twice. When
-the navigation has to load the page in full instead (its layout changed), the runtime keeps the
-notice for that load in session storage and dispatches the event once the page's modules have
-connected; the page loaded then does not draw it, since the fetch before it read it, so a page
-whose status line would have said it shows it through `corten:notice` alone.
+a component's markup hears it with `on:document:corten:notice={..}`. A page that renders it itself
+(the `page` line above, a status line in the form it sent the user back to) is not sent it twice.
+When the navigation has to load the page in full instead, for [who may be asking
+now](views.md#the-document), the page loaded draws the notice as the one read before it did. Any
+other full load (another layout around `<main>`, a changed `corten-shell`) does not, since the fetch
+before it read the notice: the runtime keeps it for that load in session storage and dispatches the
+event once the page's modules have connected, so a page whose status line would have said it shows
+it through `corten:notice` alone. So does one that did not draw it.
 
 A browser refuses a `Secure` cookie, and so a `__Host-` one, from a plain `http://` origin other
 than loopback: a tool served on the LAN as `http://automation.lan:3001` or `http://192.168.1.5`.
@@ -2784,7 +3185,7 @@ only, so `req.notice()` answers it there too: the read draws the page as it was,
 until the user moves on or the page loads in full, and what they typed stays (a page that loaded in full draws its first
 read again without the notice). Each answer asks again or not, so the reads stop once the write is in; give up after a
 while (the receipt's age) so a page never polls without end. A navigation to another history entry stops them, one on its way puts the next read off until it
-lands, and a read a script's `replaceState` cancels on its way is made again after the delay.
+lands or, if the user stops it, for up to 30 seconds, and a read a script's `replaceState` cancels on its way is made again after the delay.
 Without JavaScript the browser reloads the page (`<meta http-equiv="refresh">` in `<noscript>`).
 
 A `data-patch` form's answer can be in the same state: the write is in, but the read that
@@ -2938,8 +3339,9 @@ the standard one: an RFC 9457 Problem Details document, sent as `application/pro
 4xx's `detail` is the error's message or the rejection's text; a 5xx has no `detail`, only the
 status (the message is logged, and shown under `corten dev`). If a JSON body has a value that
 does not fit a field, `Json<T>` uses the same serde reader to report that field's path in its
-422 whether `T` has a derived `FromJson` fast path or delegates to serde. Validation errors add
-the fields as an extension member:
+422 whether `T` has a derived `FromJson` fast path or delegates to serde. A path or query
+parameter that does not fit is named the same way in its 400, with what was expected of it.
+Validation errors add the fields as an extension member:
 `{"title":"Unprocessable Entity","status":422,"detail":"email: ...","fields":{"email":"..."}}`,
 and a message about the whole form (`Errors::add_form`) is `form` too.
 

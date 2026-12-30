@@ -20,6 +20,11 @@ pub fn q(template: &str, args: &[TokenStream]) -> TokenStream {
     subst(template.parse().expect("generated code parses"), args)
 }
 
+/// [`q`] with the template's own tokens located at `at`, so an error in them points there.
+pub fn q_at(at: Span, template: &str, args: &[TokenStream]) -> TokenStream {
+    subst(crate::html::respan(template.parse().expect("generated code parses"), at), args)
+}
+
 fn subst(tokens: TokenStream, args: &[TokenStream]) -> TokenStream {
     let mut out = TokenStream::new();
     for token in tokens {

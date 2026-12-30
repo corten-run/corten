@@ -29,8 +29,8 @@ skills/corten/     The agent skill for building apps on Corten
 bench/fullstack/     Historical marketplace implementations and diagnostic scripts; localization work differs
 bench/marketplace/   Equivalent-localization marketplace v2, the nightly workload from official r17
 bench/catalog/       Optional locale-neutral record detail and JSON diagnostic, with a separate baseline
-bench/live/          One price feed pushed to many clients in the same frameworks
-bench/nodelay/       A burst of small live events through nginx, with and without TCP_NODELAY
+bench/live/          Live updates to 10,000 clients in six frameworks, and the recovery journeys' apps
+bench/nodelay/       Recorded results: a burst of small live events through nginx, with and without TCP_NODELAY
 bench/request-cost/  Instructions and allocations a request costs over a socket, and the memory an idle connection holds
 ```
 
@@ -57,10 +57,6 @@ npm's `latest` verified on 2026-12-21, and also type-checks `jsconfig.json` with
 app: `node_modules/.bin/tsc`, then the PATH, with the minimum checked. The parser checks use
 7.1.2's parser API, pinned exactly ([Choice 5](docs/design.md#choice-handlers-checked-where-called)).
 
-After `npm ci` and the benchmark's normal build has generated `out/_gen/view/views.d.ts`,
-type-check the browser benchmark's view apps with the repository's pinned
-compiler: `npx tsc -p bench/browser/jsconfig.json`.
-
 - Rust (stable; the supported floor is 1.89), with the `clippy`, `rustfmt` and `llvm-tools` components (`rustup component add llvm-tools`: the `corten` command's tests run a profile-guided build, which merges its profile with the toolchain's `llvm-profdata`). On Windows the tests run in Docker, because the host cannot link `windows-sys`.
 - Node (use the framework CI version in [`.node-version`](.node-version)), for the runtime's
   type check, its minified build and the browser smoke tests: `npm ci`, then
@@ -83,15 +79,41 @@ with a warning.
 
 <a id="waiting-period"></a>**Waiting period.** A refresh in any ecosystem takes only versions
 published at least three days earlier, and, for ecosystems checked by hand, its pull request gives
-each new version's publish time. Cargo enforces this through `.cargo/config.toml`. npm, PyPI, NuGet,
-Hex, Packagist, RubyGems, Maven Central, the Go proxy, container registries and pinned GitHub
+each new version's publish time. [Comparison apps](#comparison-apps) that meet their conditions are
+the exception for ordinary refreshes. Cargo enforces this through `.cargo/config.toml`. npm, PyPI,
+NuGet, Hex, Packagist, RubyGems, Maven Central, the Go proxy, container registries and pinned GitHub
 Actions are checked by hand. Unpinned OS packages installed at build time and the `stable` toolchain
 installs are not covered. The wait gives a compromised or broken release time to be noticed and
 pulled; it does not show that an older version is safe. A security fix under the conditions below is
-the standing exception. An upstream fix with no advisory, for data loss or a broken installation,
-waits too unless the maintainer authorized to make the merge decision approves skipping the wait in
-its pull request. It then meets items 3, 4 and 6 below, with the upstream release notes in place of
-the advisory, and its title and description say it skips the wait without an advisory.
+the other standing exception. Elsewhere, an upstream fix with no advisory, for data loss or a broken
+installation, waits too unless the maintainer authorized to make the merge decision approves
+skipping the wait in its pull request. It then meets items 3, 4 and 6 below, with the upstream
+release notes in place of the advisory, and its title and description say it skips the wait without
+an advisory.
+
+<a id="comparison-apps"></a>**Comparison apps.** A benchmark app of another framework takes a
+release as soon as it is out: its packages, its runtime and its base images. No user is served by
+these apps, no Corten release contains them, and an old competitor makes an unfair comparison. The
+machine that builds them still needs guarding, so all of these must hold:
+
+1. The app's packages are installed, built and run only in containers: in hosted CI, on the
+   benchmark machine and locally, where an app's guide may show commands without one. Those
+   containers get no credentials, no Docker socket, no writable mount of the checkout and no build
+   cache shared with anything but comparison apps. Update the lock in one too and copy it out,
+   except with `cargo update`, which runs no package code. The app's pages also run in the checks'
+   Chromium, which may be on the machine itself or have the Docker socket; that is accepted.
+2. Versions are pinned in the lock or manifest, and images by digest. The pull request gives each new
+   version's publish time and names every new dependency and install script, from the resolved
+   package list where the app has no lock. The reviewer reads the whole change.
+3. The app's parity checks pass on the new versions. Run them locally where hosted CI does not.
+
+For Cargo, set `CARGO_RESOLVER_INCOMPATIBLE_PUBLISH_AGE=allow` for the one `cargo update` command in
+the app's directory. The wait still covers the workspace, Corten's own benchmark apps, the benchmark
+runner and its tools, GitHub Actions, and a version or image pin that must move together with one of
+those. It also covers what does not meet item 1 in hosted CI today: Client Heavy's packages in
+`bench/browser`, which are installed on the machine itself; the Next.js and Express apps, which test
+steps install and run on the runner; and both Fullstack ASP.NET apps, which test steps build in a
+writable mount.
 
 <a id="security-fixes"></a>**Security fixes.** A version that fixes a published vulnerability
 skips the wait when all of these hold:
@@ -134,21 +156,22 @@ the vulnerable releases and ship it as an [urgent patch](RELEASING.md#urgent-pat
 staying in an app's lock when it updates Corten. If the fixed version needs a newer compiler,
 [Choice 51](docs/design.md#choice-msrv) is reopened in the same pull request; if the fix exists only
 in a new major line, say so in Corten's security advisory and track the move. Benchmark apps,
-examples and tools take the fix by the same rule and need no release.
+examples and tools take the fix by the same rule and need no release; a
+[comparison app](#comparison-apps) that meets its own conditions follows those instead.
 
 <a id="compromised-releases"></a>**Compromised releases.** When a version in any of the
 repository's locks, pins or images is reported malicious, or pulled because its publisher was
 compromised:
 
 1. Go back to the newest release published before the compromise began, or remove the dependency,
-   in one pull request that merges as soon as its review and checks pass. That release is past the
+   in one pull request that merges as soon as its review and checks pass. That release needs no
    wait.
 2. Find every CI run and image build that installed it since it entered a lock, and tell the
    maintainers which secrets those environments could read, so they can rotate them. Ask
    contributors and agents who built in that window to report it; the repository cannot find
    local builds itself.
-3. Delete what was built from it: built images, and every CI cache saved while it was in a lock,
-   not only entries that name it.
+3. Delete what was built from it: built images, the cache mounts of the builders that built them, and
+   every CI cache saved while it was in a lock, not only entries that name it.
 4. If a published Corten release shipped it (a release binary, or the `Cargo.lock` packaged with
    `corten-cli`), publish a [security advisory](SECURITY.md) and a patch release built without it,
    delete the affected binaries from their GitHub release and say so in its notes, and yank the
@@ -158,14 +181,13 @@ compromised:
 5. Record the timeline, what ran it and what was rotated in an issue once the fix has merged.
 
 A workspace `Cargo.lock` refresh also moves the standalone Corten benchmark locks
-(`bench/catalog/corten`, `bench/marketplace/corten`, `bench/live/apps/corten` and `bench/nodelay/app`),
+(`bench/catalog/corten`, `bench/marketplace/corten` and `bench/live/apps/corten`),
 so each uses the workspace's locked version of a registry crate their trees share where the app's
 own requirements allow it:
 `cargo update --manifest-path <app>/Cargo.toml -p <crate>@<locked version> --precise <version>`,
 then `cargo check --locked --manifest-path <app>/Cargo.toml`. A crate a benchmark manifest pins
 exactly (`=`) keeps its pin, and any other divergence is named in the pull request rather than
-forced. Keep the HTTP/2 probe's registry pins for its recorded results; see the
-[release procedure](RELEASING.md#prepare-the-candidate) for local version bumps.
+forced.
 The [counted refresh rule](#compatible-lock-refreshes) covers the workspace lock and these matching
 benchmark lock moves; a benchmark lock refreshed on its own follows that benchmark's procedure.
 
@@ -173,6 +195,8 @@ CI sets `CARGO_BUILD_WARNINGS=deny` only on the stable, all-feature, all-target 
 so Cargo lint warnings, including `unused_dependencies` and `unused_workspace_dependencies`,
 fail the check without adding lint keys Rust 1.89 does not know. Cargo 1.100's
 `unused_dependencies` lint does not cover dev-dependencies.
+The stable Rust checks also run `cargo clippy --locked -p corten-run --all-targets -- -D warnings`
+with default features, so the published crate's own default-feature test targets stay clean.
 
 ## Checks
 
@@ -239,11 +263,6 @@ native workload apparatus on a pull request only when the verified merge diff ch
 of the three exact test drivers in `scripts/ci-workload-scope.mjs` and no other files except
 optional changelog notes or the no-JavaScript Watchlist driver's own unit test with that driver.
 It still runs the ordinary Rust and example-browser gates and remaining host fixture checks.
-Conversely, the example groups omit their browser runs for a verified pull request merge that
-changes only the exact standalone placement paths in `scripts/ci-example-scope.mjs` and optional
-changelog notes. The ordinary repository check still runs placement tests, the Firefox group still
-runs the Listings Feed resource fixtures, and the benchmark apparatus keeps its own scope. Pushes,
-manual runs and unknown diffs run all the suites.
 The Fullstack guide and the
 paired-counter files listed in the [Catalog guide](bench/catalog/README.md) have the same scope;
 the counter tests run in `npm run check`. Unlisted workload files can be shared parity inputs. Other files
@@ -327,7 +346,7 @@ on Linux with `RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-
 
 ```powershell
 $checkout = Split-Path -Leaf $PWD
-docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features"
+docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt llvm-tools >/dev/null 2>&1; cargo fmt --all --check && cargo run -q -p corten-cli -- fmt --check crates examples bench && CARGO_BUILD_WARNINGS=deny cargo clippy --workspace --all-features --all-targets -- -D warnings && cargo clippy --locked -p corten-run --all-targets -- -D warnings && cargo test --workspace --all-features && cargo test --release --workspace --all-features --all-targets"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry --tmpfs /usr/local/cargo/registry/src:exec -v "corten-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1-trixie sh -c "rustup component add clippy rustfmt >/dev/null 2>&1; cargo test -p corten-run --no-default-features && cargo test -p corten-run --no-default-features --features compress-rust,json,feed,types,agent,zones,log && cargo test -p corten-run --no-default-features --features json --tests && cargo check -p corten-run --no-default-features --features agent,feed && cargo build -q -p corten-cli && /target/debug/corten new /tmp/app --corten-path /src/crates/corten && cd /tmp/app && /target/debug/corten check --no-script-types && /target/debug/corten ui init && /target/debug/corten ui add --all && /target/debug/corten check --no-script-types && sed -i 's/compress\x22/compress-rust\x22/' Cargo.toml && CC=false CXX=false CARGO_TARGET_DIR=/tmp/no-c cargo check --all-targets && ! cargo tree --target all --prefix none --format {p} | grep -E '^cc v' && cd /src && ! cargo tree -p corten-run -e no-dev --target all --no-default-features --features compress-rust,json,feed,types,agent,zones,log --prefix none --format {p} | grep -E '^cc v' && CARGO_TARGET_DIR=/tmp/publish cargo publish --workspace --dry-run --locked --allow-dirty"
 docker run --rm -v "${PWD}:/src" -v corten-cargo:/usr/local/cargo/registry -v "corten-msrv-target-${checkout}:/target" -e CARGO_TARGET_DIR=/target -w /src rust:1.89-trixie cargo check --locked --workspace --all-features --all-targets
 npm run check
@@ -396,51 +415,24 @@ builds on the oldest supported Rust, `rust-version` in the root `Cargo.toml`. Th
 (`.github/workflows/ci.yml`) runs the checks on pull requests and on pushes to `main` that
 pass the tip check described above. Later runs cover outstanding changes, not the skipped
 commit itself. To check that exact commit, rerun its workflow. Jobs run side by side on
-their own runners: the release tests apart from the other Rust checks, and the
-browser smokes in three groups, one engine of the watchlist's smoke in each. The Rust jobs
+their own runners: the release tests apart from the other Rust checks, which alone run the doc
+tests (in debug), and the browser smokes in three groups, one engine of the watchlist's smoke
+in each. The Rust jobs
 restore `main`'s build cache for their toolchain when it has one, and only `main` saves one: a
 pull request's own would be readable by that pull request alone and would push `main`'s out of
-the repository's cache. The required checks `rust` and `browser` normally pass only when every
-job under them ran and passed. A `codex/bench-input-` branch can ask CI to reuse Rust coverage
-for edits to existing regular dependency files
-in the standalone apps under `bench/fullstack/apps/`: `package.json` or `package-lock.json`
-for Astro, Nuxt, SvelteKit, React Router or TanStack Start; `requirements.txt` for FastAPI;
-`requirements.txt` or `requirements-matched.txt` for Django; and `go.mod` or `go.sum` for Gin.
-React Router and TanStack Start are the only apps that can be combined. With a dependency edit,
-the PR may also include changelog fragments and edit the existing dependency note
-(`bench/fullstack/README.md` for SvelteKit, `bench/fullstack/server-refresh.md` for the others)
-and, for FastAPI or Django, its own `README.md` or `production.md` respectively.
+the repository's cache. The required checks `rust` and `browser` pass only when every job
+under them ran and passed, with one exception. A pull request that changes only files under
+`bench/` and changelog notes, into `main`, skips both Rust jobs and the three example groups, because none
+of them reads those files: they would test `main`'s own inputs again. What they do read there
+still runs everything: Rust sources (`corten fmt`), a `rustfmt.toml`, any link and
+`bench/results/` (the Site's tests). The `scope` job decides it from the merge commit's diff
+against `main`, whatever the branch is called; pushes, releases and manual runs skip nothing.
+`npm run check`, the benchmark groups, `msrv`, Catalog Contract, Benchmark Evidence and Request
+Cost keep their own rules. A change that makes a Rust job or an example smoke read another file
+under `bench/` adds the file to the `scope` job's list; `scripts/benchmark-scope.test.mjs` fails on a
+path it finds that is not there.
 
-For the Gin dependency case only, these branches can also reuse the example browser
-smokes from a successful CI push on the exact main base. All three example groups and
-their individual smoke steps must have passed in that attempt; a skipped step or
-unavailable proof runs them normally. The Listings Feed resource fixture, benchmark
-checks and the adapter's Catalog parity still run under their normal rules. A change
-to the workflow or its scoping tools also runs the examples.
-
-A `codex/request-cost-` branch can reuse only `rust-release`, and keeps `rust-checks` and
-`request-cost`. This is for regular-file modifications to the exact collector and test paths
-listed in [`ci-rust-scope.mjs`](scripts/ci-rust-scope.mjs), with optional changelog fragments.
-New paths, removals, moves, the probe, shell scripts, guides, and changes outside that list
-do not qualify. The exact main base must have a successful CI push with a completed, passing
-`rust-release` job and passing release suite, long gate and more-seeds steps in that attempt.
-A successful workflow with a skipped release job is not evidence.
-
-A `codex/catalog-scope-` branch can reuse both Rust lanes for regular-file modifications
-to the Catalog selector (`scripts/catalog-scope.mjs`), the shared scope module
-(`scripts/benchmark-scope.mjs`), its test (`scripts/benchmark-scope.test.mjs`) and the
-[Catalog guide](bench/catalog/README.md), with optional changelog fragments. No Rust job reads
-these files; `npm run check` and the Catalog workflow still run the selector and its tests.
-New paths, removals, moves and any other change, including the Rust and example scope tools,
-do not qualify. The exact main base must have a successful CI push in which `rust-checks` and
-`rust-release` both completed, with every check step of each passing in that attempt.
-
-Other branches do not start
-the scope job. The branch name is not proof: the exact base's
-selector must verify the candidate merge's diff, and that base's full main CI push must
-have passed. An unknown diff, missing proof, or any other changed input runs both lanes;
-pushes, releases, and dispatches still run the full gates. The browser, documentation, and
-benchmark checks do not inherit this decision. `msrv` checks the supported Rust floor.
+`msrv` checks the supported Rust floor.
 `request-cost`, the verdict job of the `Request Cost` workflow
 (`.github/workflows/request-cost.yml`), is required too (Pull requests, item 2.1, Counted).
 A new smoke step names
@@ -620,8 +612,8 @@ The watch form's other presses (watching and unwatching a stock, the submit the 
 and the formaction button) are made in the page too, as a loaded Firefox's click on them can miss.
 The multipart rejection case presses its button in the page and waits for its POST under one
 five-second deadline. It then gives the expected title and heading five seconds to appear.
-With JavaScript disabled, each account form uses a native Enter press after the preceding
-document has loaded. The press, matching main-frame POST and destination load share 30 seconds.
+With JavaScript disabled, each account, watch and alert form uses a native Enter press after the
+preceding document has loaded. The press, matching main-frame POST and destination load share 30 seconds.
 The POST response is checked only if that same request led to the loaded document, directly or
 through a redirect. No missing post is retried.
 The two Firefox failures in
@@ -786,10 +778,8 @@ publication, not collection, validation, or any other benchmark's publishing pro
 
 A benchmark's `.gitignore` keeps part of its default raw output out of `git add`, not all of it.
 `bench/fullstack` ignores historical packed archives but not loose counter output.
-The standalone round packer is retired. `bench/live` and
-`bench/recoverable-live` ignore the gzip files `parity.mjs` writes under their `results/`,
-leaving its `coverage.json`, `plan.json` and other JSON visible. Catalog and Marketplace ignore
-their results directories. An output path given explicitly is used as given.
+The standalone round packer is retired. Catalog, Marketplace, Live Delivery and Recoverable Live
+ignore their results directories. An output path given explicitly is used as given.
 
 `npm run check` runs `scripts/bench-size.mjs`, which keeps raw data out of what a pull request
 merges. It does not publish, fetch or verify an archive.
@@ -1746,6 +1736,8 @@ establish a general ranking.
    Keep that filename when the PR opens. Release preparation collects both forms; no rename
    or second push is needed just to add a PR number.
    Say what changed for an app author in one to three lines and link the issue or pull request.
+   A change no app author can see (`bench/`, CI, tests, repository tooling) needs no entry; the
+   pull request says so.
    Put measurements, reasoning and edge cases in the guide, pull request description or design
    Choice, not in the entry.
    Each file holds one top-level `- ` bullet: one to four spaces after the hyphen, then a
@@ -1757,7 +1749,8 @@ establish a general ranking.
    These links work in both the pending file and the released changelog.
    Use emphasis and single-line code spans for prose; put literal brackets, angle brackets,
    backslashes, URLs, and link examples inside code spans. Do not use raw HTML, character
-   references, images, or reference links or definitions. `npm run check` validates this format.
+   references, images, or reference links or definitions. `npm run check` validates this format, but
+   not that the note links its issue or pull request: release preparation lists the notes that do not.
    It caps entries at 400 visible characters only in `branch-*` files and in numbered fragments
    for pull requests after [#1736 Keep changelog entries short and move released sections to their own files](https://github.com/corten-run/corten/pull/1736).
    Count Unicode code points, including spaces and
@@ -1799,7 +1792,8 @@ conflict, the order in the README decides. What to look for:
    Choice's evidence again and leaves its "Last checked" date, or moves the date without doing so;
    a new or rewritten Choice without the three, or with a premise its evidence does not meet
    (measured with no number, or with no word on how often it was taken; an untested assumption
-   called reasoned) ([design, Choices](docs/design.md#choices)). The "Revisit when" of
+   called reasoned). Appending a run to a Choice instead of replacing the evidence it supersedes
+   is also a finding ([design, Choices](docs/design.md#choices)). The "Revisit when" of
    [docs/router-layers.md](docs/router-layers.md), a design kept ahead of its code, binds a
    change as a Choice's does; the page is removed when its last step lands or the design is
    abandoned.

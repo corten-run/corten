@@ -102,6 +102,152 @@ export async function steps(orders) {
     [phoneNotes[1], phoneNotes[2]].every((n) => n && !n.shown && n.text),
     JSON.stringify(phoneNotes),
   );
+  const mobileRows = await draft.evaluate(() => {
+    const flow = /** @type {HTMLElement} */ (document.querySelector("nav[class*='steps__steps']"));
+    const list = /** @type {HTMLElement} */ (flow.querySelector("ol"));
+    const line = (li) => {
+      const style = getComputedStyle(li, "::after");
+      if (style.display === "none" || style.content === "none" || parseFloat(style.width) <= 0) return null;
+      const box = li.getBoundingClientRect();
+      const width = parseFloat(style.width);
+      const left = parseFloat(style.left);
+      const right = parseFloat(style.right);
+      const start = Number.isFinite(left) ? box.left + left : box.right - right - width;
+      return { start, end: start + width };
+    };
+    const read = (root) => [...root.querySelectorAll(":scope > li")].map((li) => ({
+      box: li.getBoundingClientRect(),
+      mark: li.firstElementChild.getBoundingClientRect(),
+      line: line(li),
+    }));
+    const four = read(list);
+    const extra = /** @type {HTMLElement} */ (flow.cloneNode(true));
+    const extraList = /** @type {HTMLElement} */ (extra.querySelector("ol"));
+    const originals = [...extraList.children];
+    for (let i = 0; extraList.children.length < 7; i++) extraList.append(originals[i % originals.length].cloneNode(true));
+    extra.style.position = "absolute";
+    extra.style.inlineSize = `${flow.getBoundingClientRect().width}px`;
+    extra.style.visibility = "hidden";
+    document.body.append(extra);
+    const seven = read(extraList);
+    const rows = (items) => {
+      const grouped = [];
+      for (const item of items) {
+        const row = grouped.find((same) => Math.abs(same[0].box.top - item.box.top) <= 1);
+        if (row) row.push(item);
+        else grouped.push([item]);
+      }
+      return grouped;
+    };
+    const noLoose = (items, bounds) => rows(items).every((row) => {
+      const first = row[0];
+      const last = row[row.length - 1];
+      const firstHasNoLine = first.line === null;
+      const markCenter = (last.mark.left + last.mark.right) / 2;
+      const lastHasNoTail = last.line === null || (direction === "rtl" ? last.line.start >= markCenter - 1 : last.line.end <= markCenter + 1);
+      return firstHasNoLine && lastHasNoTail && row.every((item) => !item.line || (item.line.start >= bounds.left - 1 && item.line.end <= bounds.right + 1));
+    });
+    const rowItems = rows(seven);
+    const direction = getComputedStyle(list).direction;
+    const extraBounds = extraList.getBoundingClientRect();
+    const noLooseEnds = noLoose(seven, extraBounds);
+    const source = [...list.children];
+    const variants = [1, 2, 3, 5].map((count) => {
+      const sample = /** @type {HTMLElement} */ (flow.cloneNode(true));
+      const sampleList = /** @type {HTMLElement} */ (sample.querySelector("ol"));
+      while (sampleList.children.length > count) sampleList.lastElementChild.remove();
+      for (let i = sampleList.children.length; i < count; i++) sampleList.append(source[i % source.length].cloneNode(true));
+      sample.style.position = "absolute";
+      sample.style.inlineSize = `${flow.getBoundingClientRect().width}px`;
+      sample.style.visibility = "hidden";
+      document.body.append(sample);
+      const items = read(sampleList);
+      const bounds = sampleList.getBoundingClientRect();
+      const result = {
+        count,
+        rowLengths: rows(items).map((row) => row.length),
+        noLooseEnds: noLoose(items, bounds),
+        pageWidth: document.documentElement.scrollWidth <= innerWidth,
+        secondRowFirstLine: rows(items)[1]?.[0]?.line ?? null,
+        centers: items.map((item) => (item.mark.left + item.mark.right) / 2),
+      };
+      sample.remove();
+      return result;
+    });
+    const longWord = /** @type {HTMLElement} */ (flow.cloneNode(true));
+    const longWordList = /** @type {HTMLElement} */ (longWord.querySelector("ol"));
+    const longWordText = [...longWordList.firstElementChild.firstElementChild.childNodes].find((node) => node.nodeType === Node.TEXT_NODE);
+    longWordText.textContent = "ANameWithNoSpacesThatMustBreakInsideItsColumn";
+    longWord.style.position = "absolute";
+    longWord.style.inlineSize = `${flow.getBoundingClientRect().width}px`;
+    longWord.style.visibility = "hidden";
+    document.body.append(longWord);
+    const longWordFits = document.documentElement.scrollWidth <= innerWidth && longWordList.getBoundingClientRect().width <= innerWidth;
+    longWord.remove();
+    // Four names of a few words, long enough to fill their columns: the space between neighbours on
+    // each line, and whether each connector still ends at its own mark, read from either side.
+    const names = /** @type {HTMLElement} */ (flow.cloneNode(true));
+    const namesList = /** @type {HTMLElement} */ (names.querySelector("ol"));
+    names.style.position = "absolute";
+    names.style.insetInlineStart = "0";
+    names.style.inlineSize = `${flow.getBoundingClientRect().width}px`;
+    names.style.visibility = "hidden";
+    document.body.append(names);
+    const words = ["Prepare the file", "Download it", "Upload it to TCGplayer", "Confirm the upload"].map((name, i) => {
+      const text = /** @type {Text} */ ([...namesList.children[i].firstElementChild.childNodes].find((node) => node.nodeType === Node.TEXT_NODE));
+      text.data = name;
+      const range = document.createRange();
+      range.selectNodeContents(text);
+      return range;
+    });
+    const named = ["ltr", "rtl"].map((dir) => {
+      names.dir = dir;
+      const lines = words.map((range) => [...range.getClientRects()]);
+      const gaps = lines.slice(1).flatMap((own, i) =>
+        own.flatMap((line) => lines[i].filter((before) => Math.abs(before.top - line.top) < 4)
+          .map((before) => Math.max(line.left - before.right, before.left - line.right))),
+      );
+      const marks = read(namesList);
+      const connectors = marks.slice(1).every((item, i) => {
+        const [from, to] = [marks[i].mark, item.mark].map((mark) => (mark.left + mark.right) / 2).sort((a, b) => a - b);
+        return item.line && Math.abs(item.line.start - from - 14) <= 1 && Math.abs(to - item.line.end - 14) <= 1;
+      });
+      return { dir, gaps, connectors, mirrored: marks[0].mark.left > marks[1].mark.left };
+    });
+    names.remove();
+    extra.remove();
+    const centers = four.map((item) => (item.mark.left + item.mark.right) / 2);
+    const even = centers.every((center, i) => i === 0 || Math.abs(center - centers[i - 1] - (centers[1] - centers[0])) <= 1);
+    const first = rowItems[0] ?? [];
+    const second = rowItems[1] ?? [];
+    const aligned = second.length === 3 && second.every((item, i) => Math.abs((item.mark.left + item.mark.right) / 2 - (first[i].mark.left + first[i].mark.right) / 2) <= 1);
+    return {
+      fourRows: new Set(four.map((item) => Math.round(item.box.top))).size,
+      even,
+      aligned,
+      noLooseEnds,
+      rowLengths: rowItems.map((row) => row.length),
+      pageWidth: document.documentElement.scrollWidth <= innerWidth,
+      variants,
+      longWordFits,
+      named,
+      doneAtWrappedRowStartHasNoLine: variants.at(-1).secondRowFirstLine === null,
+      mark5UnderMark1: Math.abs(variants.at(-1).centers[4] - variants.at(-1).centers[0]) <= 1,
+    };
+  });
+  check(
+    "Steps: on a 320px phone four marks share an even line, seven marks align their second row, connectors have no loose ends, and the page does not scroll sideways",
+    mobileRows.fourRows === 1 && mobileRows.even && mobileRows.aligned && mobileRows.noLooseEnds && mobileRows.pageWidth &&
+      JSON.stringify(mobileRows.variants.map((variant) => variant.rowLengths)) === JSON.stringify([[1], [2], [3], [4, 1]]) &&
+      mobileRows.variants.every((variant) => variant.noLooseEnds && variant.pageWidth) && mobileRows.longWordFits &&
+      mobileRows.doneAtWrappedRowStartHasNoLine && mobileRows.mark5UnderMark1,
+    JSON.stringify(mobileRows),
+  );
+  check(
+    "Steps: on a 320px phone neighbouring names that fill their columns keep a space between them, and each connector reaches from mark to mark, right to left too",
+    mobileRows.named.every((row) => row.gaps.length >= 3 && row.gaps.every((gap) => gap >= 7.5) && row.connectors && row.mirrored === (row.dir === "rtl")),
+    JSON.stringify(mobileRows.named),
+  );
   // A timeline (the orders page's payout): one step per row down the page, on a phone too, each
   // description shown beside its mark, the line from each mark down to the next, and a failed step
   // drawn with a cross in a color of its own, its words read and not shown.

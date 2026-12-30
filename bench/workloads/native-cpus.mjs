@@ -1,11 +1,4 @@
 import assert from "node:assert/strict";
-import { liveGroup } from "./registry.mjs";
-
-export { liveGroup };
-
-export const liveActorCpus = Object.freeze({ application: "1", browser: "4-7" });
-
-export const liveApplication = Object.freeze({ cpu: 1, memoryBytes: 2 ** 30 });
 
 export const hardeningActorCpus = Object.freeze({ application: "1", upstream: "2", proxy: "3", apparatus: "4-5", command: "6-7" });
 

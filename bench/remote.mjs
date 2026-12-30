@@ -12,14 +12,14 @@ const remote = "/root/corten-bench";
 const tag = "corten-bench-remote";
 const hour = 3_600_000;
 const clientHeavyProfile = "client-heavy-comparison-v1";
-const browserGroups = ["fullstack-browser", "live-delivery", "recoverable-live", "client-heavy"];
+const browserGroups = ["fullstack-browser", "recoverable-live", "client-heavy"];
 const groups = {
   "json-api": ["json-api", "c-32", 12, "j1", "results/j1", "summary.json", ["--group", "json-api", "--build"]],
   "catalog-page": ["catalog", "c-32", 12, "c1", "results/c1", "summary.json", ["--group", "catalog-page", "--build"]],
   "localized-marketplace": ["marketplace", "c-8", 12, "w1", "results/w1", "summary.json", ["--group", "localized-marketplace", "--build"]],
   "fullstack-browser": ["fullstack-browser", "c-8", 8, "w1", null, "summary.json", ["--build"]],
-  "live-delivery": ["live", "c-8", 4, "remote", "results/parity/remote", "coverage.json", ["--group", "live-delivery", "--build", "--profile", "native-feed", "--measure"]],
-  "recoverable-live": ["recoverable-live", "c-8", 4, "remote", "results/remote", "coverage.json", ["--build", "--profile", "native-feed", "--measure"]],
+  "live-delivery": ["live", "c-8", 4, "remote", "results/remote", "summary.json", []],
+  "recoverable-live": ["recoverable-live", "c-8", 4, "remote", "results/remote", "coverage.json", []],
   "mixed-production": ["mixed-production", "c-8", 8, "w1", "results/w1", "summary.json", ["--build", "--measure"]],
   "hardening": ["hardening", "c-8", 6, "w1", "results/w1", "summary.json",
     ["--build", "--review", "standalone-remote", "--out", "bench/hardening/results/w1"]],

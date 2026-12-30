@@ -94,7 +94,7 @@ impl Store {
             "historyLimit":self.history_limit,"historyEvents":self.history.len(),"historyPeak":self.history_peak,
             "process":{"pid":std::process::id(),"rssBytes":kb("VmRSS:"),"peakRssBytes":kb("VmHWM:"),
                 "userTicks":fields.get(11).and_then(|v|v.parse::<u64>().ok()),"systemTicks":fields.get(12).and_then(|v|v.parse::<u64>().ok())},
-            "inventory":{"engine":"Leptos 0.8.22 / Axum SSE / Tokio bounded mpsc", "sourceRows":self.rows.len(),
+            "inventory":{"engine":"Leptos 0.8.23 / Axum SSE / Tokio bounded mpsc", "sourceRows":self.rows.len(),
                 "snapshotReads":self.reads,"transportPayloadBytes":self.bytes,"applicationQueues":self.readers.len(),
                 "replayEvents":self.readers.values().map(|r|r.replay.len()).sum::<usize>(),"replayLimitPerReader":self.history_limit,
                 "overflowSlots":self.readers.values().filter(|r|r.overflow.is_some()).count(),"overflowSlotsLimitPerReader":1,
@@ -121,7 +121,7 @@ impl Store {
             return Err(bad());
         }
         *self = Store { rows, queue_limit: q.unwrap() as usize, history_limit: h.unwrap() as usize, ..Self::default() };
-        Ok(json!({"configured":true,"framework":"leptos","version":"0.8.22"}))
+        Ok(json!({"configured":true,"framework":"leptos","version":"0.8.23"}))
     }
 
     fn enqueue(&mut self, event: &Change) {

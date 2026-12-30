@@ -1,4 +1,4 @@
-import { engine, skip, check, besideText, spacedLikeButton, tabType, chosenUnderPointer, tabTypeIsTheThemes } from "./helpers.mjs";
+import { engine, skip, check, besideText, spacedLikeButton, tabType, chosenUnderPointer, tabTypeIsTheThemes, narrowList, listWraps } from "./helpers.mjs";
 
 export async function segmentedLinks(orders) {
   // SegmentedLinks: the order of the orders as navigation, the current link raised on the track.
@@ -33,6 +33,8 @@ export async function segmentedLinks(orders) {
     hoveredChoices.length === 2 && hoveredChoices.every((c) => c.hovered && c.color === c.primary),
     JSON.stringify(hoveredChoices),
   );
+  const narrowLinks = await narrowList(orders, orders.getByRole("navigation", { name: "Order the orders by" }));
+  check("SegmentedLinks: on a phone, links that do not fit on one line wrap inside the control", listWraps(narrowLinks), JSON.stringify(narrowLinks));
 }
 
 export async function segmentedRadios(orders) {

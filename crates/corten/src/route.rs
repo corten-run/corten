@@ -554,8 +554,8 @@ pub use corten_macros::UrlValue;
 ///
 /// A route whose page is ordinary but whose write's answer carries a secret (a new key shown once)
 /// names the methods it covers, `no_store(post)`: the page is cached as any page is (`private,
-/// no-cache` when it reads a caller, so the back/forward cache keeps it), and only the write's
-/// answers, and a write its extractors refuse, are `no-store`:
+/// no-cache` when it reads a caller, so the back/forward cache keeps it until it shows such an
+/// answer), and only the write's answers, and a write its extractors refuse, are `no-store`:
 ///
 /// ```
 /// use corten::prelude::*;
@@ -1347,7 +1347,7 @@ pub trait Route {
     /// fetch the URL: every link to the route follows it, wherever it is written.
     ///
     /// ```
-    /// use corten::{prelude::*, Href};
+    /// use corten::prelude::*;
     ///
     /// #[derive(Route)]
     /// #[route("/reports/suggested", prefetch = false)]
@@ -1391,7 +1391,7 @@ pub trait Route {
     /// fetches it, and its other steps are prefetched.
     ///
     /// ```
-    /// use corten::{prelude::*, Href};
+    /// use corten::prelude::*;
     ///
     /// #[derive(Route)]
     /// #[route("/export", prefetch = cheap)]
@@ -1595,8 +1595,20 @@ pub trait Route {
         true
     }
 
-    /// Writes the URL. With `html`, query separators are written as `&amp;`.
+    /// Writes the URL. A route written by hand writes it plain, as a request asks for it (each value
+    /// percent-encoded, `&` between query pairs), and may leave `html` unread: Corten asks for it with
+    /// `html` false, and escapes it where it goes into a page. With `html`, `#[derive(Route)]` writes
+    /// it escaped (`&` as `&amp;`).
     fn write_href(&self, out: &mut String, html: bool);
+
+    /// Writes the URL escaped for HTML, whatever [`Route::write_href`] does with its `html`.
+    /// `#[derive(Route)]` writes it in one pass.
+    #[doc(hidden)]
+    fn __write_href_html(&self, out: &mut String) {
+        let start = out.len();
+        self.write_href(out, false);
+        crate::view::escape_from(out, start);
+    }
 
     /// The URL as a string, for redirects, canonical links and tests.
     fn href(&self) -> String {
@@ -1655,6 +1667,10 @@ impl<R: Route + ?Sized> Route for &R {
 
     fn write_href(&self, out: &mut String, html: bool) {
         (**self).write_href(out, html);
+    }
+
+    fn __write_href_html(&self, out: &mut String) {
+        (**self).__write_href_html(out);
     }
 
     #[inline]
@@ -1783,6 +1799,26 @@ impl<R: Route + __private::AnswersPatch + ?Sized> PatchRoute for R {}
 /// }
 /// # fn main() {}
 /// ```
+///
+/// A type that is no route has no path to be under, so an area or an API of it does not compile,
+/// also where no app has it yet:
+///
+/// ```compile_fail,E0277
+/// pub struct Docs; // no #[route("/docs")]
+///
+/// #[corten::routes(area = Docs)]
+/// mod docs {
+///     use super::Docs;
+///
+///     #[route("/docs/all", get = all)]
+///     pub struct All;
+/// }
+///
+/// async fn all() -> &'static str {
+///     "all of them"
+/// }
+/// # fn main() {}
+/// ```
 pub trait Prefix {
     /// The path, plain (no `{param}`): `"/docs"`.
     const PREFIX: &'static str;
@@ -1801,7 +1837,7 @@ pub struct At<'a, R: ?Sized, I> {
 
 impl<R: Route + ?Sized, I: crate::view::Id> At<'_, R, I> {
     fn write_href(&self, out: &mut String, html: bool) {
-        self.route.write_href(out, html);
+        write_route(self.route, out, html);
         out.push('#');
         write_fragment(&self.id, out);
     }
@@ -1832,6 +1868,10 @@ pub(crate) fn write_fragment(id: &(impl crate::view::Id + ?Sized), out: &mut Str
 impl<R: Route + ?Sized, I: crate::view::Id> Href for At<'_, R, I> {
     fn write_link(&self, out: &mut String, html: bool) {
         self.write_href(out, html)
+    }
+
+    fn __write_link_html(&self, out: &mut String) {
+        self.write_href(out, true)
     }
 
     fn prefetch(&self) -> bool {
@@ -1898,8 +1938,8 @@ impl<R: Route + ?Sized, I: crate::view::Id> fmt::Display for At<'_, R, I> {
 ///     sku: String,
 /// }
 ///
-/// async fn pricing(req: Req, Params(p): Params<url::Pricing>) -> HtmlResult {
-///     let (at, f) = (url::Pricing { view: p.view }, Sku::FIELDS);
+/// async fn pricing(req: Req, Params(at): Params<url::Pricing>) -> HtmlResult {
+///     let f = Sku::FIELDS;
 ///     req.page(html! {
 ///         <html><head><title>"Pricing"</title><Corten /></head><body><main>
 ///             <form method="post" action={at.reprice()}>
@@ -1911,12 +1951,12 @@ impl<R: Route + ?Sized, I: crate::view::Id> fmt::Display for At<'_, R, I> {
 ///     })
 /// }
 ///
-/// async fn reprice(req: Req, Params(p): Params<url::Pricing>, Form(_): Form<Sku>) -> HtmlResult {
-///     req.redirect(&url::Pricing { view: p.view })
+/// async fn reprice(req: Req, Params(at): Params<url::Pricing>, Form(_): Form<Sku>) -> HtmlResult {
+///     req.redirect(&at)
 /// }
 ///
-/// async fn hold(req: Req, Params(p): Params<url::Pricing>, Form(_): Form<Sku>) -> HtmlResult {
-///     req.redirect(&url::Pricing { view: p.view })
+/// async fn hold(req: Req, Params(at): Params<url::Pricing>, Form(_): Form<Sku>) -> HtmlResult {
+///     req.redirect(&at)
 /// }
 ///
 /// # #[tokio::main(flavor = "current_thread")]
@@ -2053,6 +2093,27 @@ impl<R: Route + ?Sized, I: crate::view::Id> fmt::Display for At<'_, R, I> {
 /// # fn main() { let _ = url::router(); }
 /// ```
 ///
+/// Nor is it a Rust keyword, since the address is a method of that name:
+///
+/// ```compile_fail
+/// use corten::prelude::*;
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/pricing", get = pricing, post(move) = hold)]
+///     pub struct Pricing;
+/// }
+///
+/// async fn pricing(req: Req) -> HtmlResult {
+///     req.page(html! { <html><head><title>"Pricing"</title><Corten /></head><body><main></main></body></html> })
+/// }
+///
+/// async fn hold(req: Req) -> HtmlResult {
+///     req.redirect(&url::Pricing)
+/// }
+/// # fn main() { let _ = url::router(); }
+/// ```
+///
 /// An action posts to a page, so its route draws one (`get`), and is in no API's module:
 ///
 /// ```compile_fail
@@ -2147,7 +2208,7 @@ impl<'a, R: Route + ?Sized> Action<'a, R> {
 
     fn write(&self, out: &mut String, html: bool) {
         let start = out.len();
-        self.route.write_href(out, html);
+        write_route(self.route, out, html);
         // A route's address has no `#`, and its query (if any) is its own parameters.
         out.push_str(match (out[start..].contains('?'), html) {
             (false, _) => "?",
@@ -2563,6 +2624,7 @@ pub trait FromQuery: Sized + 'static {
     /// The value, from what the request sent. A failure refuses the page with a 400, as a
     /// parameter that does not read does; make one with `serde::de::Error::custom`, its message
     /// starting with the parameter's name as a field's does (`"listing: two different listings"`).
+    /// It is the `detail` a JSON client reads; `fields` names only a parameter Corten refuses.
     fn from_query(read: Self::Read) -> Result<Self, crate::form::FormError>;
 }
 
@@ -2706,7 +2768,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// whose variants each hold a route (an app's screens) derives it:
 ///
 /// ```
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[derive(Route)] #[route("/inventory")] struct Inventory;
 /// #[derive(Route)] #[route("/pull-sheet/{id}")] struct PullSheet<'a> { id: &'a str, sort: Option<&'a str> }
@@ -2731,7 +2793,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// Each variant holds one link; a unit variant has no URL:
 ///
 /// ```compile_fail
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[derive(Route)] #[route("/inventory")] struct Inventory;
 ///
@@ -2743,7 +2805,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// Nor is a variant that holds a link and more (the data belongs in the route):
 ///
 /// ```compile_fail
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[derive(Route)] #[route("/inventory")] struct Inventory;
 ///
@@ -2754,15 +2816,16 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 ///
 /// Where one enum of every page's route would join code that should stay apart (a shared
 /// component whose pages live in separate feature modules), its prop is a function that returns a
-/// boxed link, and `href={..}` takes the box as it is:
+/// boxed link, and `href={..}` takes the box as it is. The link's own lifetime (`'h`) lets it borrow
+/// what the page's data holds, apart from the function's:
 ///
 /// ```
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[derive(Route)] #[route("/pull-sheet")] struct PullSheet<'a> { sort: Option<&'a str> }
 ///
 /// #[component]
-/// fn SortLinks<'a>(link: &'a dyn Fn(&'static str) -> Box<dyn Href + 'a>) -> impl Render {
+/// fn SortLinks<'a, 'h>(link: &'a dyn Fn(&'static str) -> Box<dyn Href + 'h>) -> impl Render {
 ///     html! { <a href={link("price")}>"Price"</a> <a href={&link("name")}>"Name"</a> }
 /// }
 ///
@@ -2785,7 +2848,7 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 /// Text is not a link, so a `&str` is not a `&dyn Href`:
 ///
 /// ```compile_fail,E0277
-/// use corten::{prelude::*, Href};
+/// use corten::prelude::*;
 ///
 /// #[component]
 /// fn Filter<'a>(action: &'a dyn Href) -> impl Render {
@@ -2797,12 +2860,21 @@ impl<T: Pairs + ?Sized> Pairs for &T {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a link",
     label = "a link goes here",
-    note = "a link is a `#[derive(Route)]` value or a reference to a route, `route.at(id)`, a `#[derive(Href)]` enum of routes, an `Elsewhere`, a `Uri` or a `Local`; another link held by reference is a `&dyn Href`",
+    note = "a link is a `#[derive(Route)]` value, `route.at(id)`, a `&dyn Href`, a `Box<dyn Href>`, an `Elsewhere`, a `Uri` or a `Local`, each itself or by reference, or a `#[derive(Href)]` enum of routes; of any other link a reference, as a component's prop is, is passed as `to as &dyn Href`",
     note = "text is not a link: a path from outside the code is `Local::parse(text)` (`None` when it is not a path on this site); a `Box` of a route is passed as the route itself, or boxed as `Box<dyn Href>`"
 )]
 pub trait Href {
-    /// Writes the URL; with `html`, escaped for an attribute's value (`&` as `&amp;`).
+    /// Writes the URL; with `html`, escaped for an attribute's value (`&` as `&amp;`). Where a link
+    /// goes into a page, Corten asks one written by hand with `html` false and escapes what it wrote.
     fn write_link(&self, out: &mut String, html: bool);
+
+    /// Writes the URL escaped for HTML, whatever [`Href::write_link`] does with its `html`.
+    #[doc(hidden)]
+    fn __write_link_html(&self, out: &mut String) {
+        let start = out.len();
+        self.write_link(out, false);
+        crate::view::escape_from(out, start);
+    }
 
     /// Calls `f` with the URL.
     fn with_href<T>(&self, f: impl FnOnce(&str) -> T) -> T
@@ -2838,6 +2910,21 @@ pub fn no_prefetch(name: &str, prefetch: bool, out: &mut String) {
     }
 }
 
+/// `link`, known only by its bound, as the attribute `name` (with its leading space), escaped as a
+/// handler's argument is: its plain URL is written, and copied only if it needs an escape.
+pub(crate) fn write_link_attr(link: &(impl Href + ?Sized), name: &str, out: &mut String) {
+    out.push_str(name);
+    out.push_str("=\"");
+    let start = out.len();
+    link.write_link(out, false);
+    if crate::ascii::any(&out.as_bytes()[start..], crate::ascii::html) {
+        let url = out.split_off(start);
+        crate::view::escape_into(&url, out);
+    }
+    out.push('"');
+    no_prefetch(name, link.prefetch(), out);
+}
+
 /// The URL of any [`Href`] as a header value: `Location` for a redirect.
 pub(crate) fn header_value(to: &(impl Href + ?Sized)) -> Result<http::HeaderValue, http::header::InvalidHeaderValue> {
     // A Uri can hold UTF-8 in its path or query. Keep those bytes as sent before http 1.6,
@@ -2859,22 +2946,17 @@ pub fn link(to: &(impl Href + ?Sized)) -> String {
     out
 }
 
-macro_rules! dyn_href {
-    ($($ty:ty),*) => {$(
-        impl crate::view::AttrValue for $ty {
-            fn write_attr(&self, name: &str, out: &mut String) {
-                out.push_str(name);
-                out.push_str("=\"");
-                self.write_link(out, true);
-                out.push('"');
-                no_prefetch(name, self.prefetch(), out);
-            }
-        }
-
-        /// A link held by reference (a component's prop), so an enum of links can hold one.
-        impl Href for &$ty {
+/// A link held by reference is one, as a component's prop is, so an enum of links can hold it and a
+/// handler's call can take it. Each type alone: one for every `&L` would meet the one for routes.
+macro_rules! held_by_reference {
+    ($([$($generics:tt)*] $ty:ty),* $(,)?) => {$(
+        impl<$($generics)*> Href for &$ty {
             fn write_link(&self, out: &mut String, html: bool) {
                 (**self).write_link(out, html)
+            }
+
+            fn __write_link_html(&self, out: &mut String) {
+                (**self).__write_link_html(out)
             }
 
             fn as_text(&self) -> Option<&str> {
@@ -2885,10 +2967,40 @@ macro_rules! dyn_href {
                 (**self).prefetch()
             }
         }
+    )*};
+}
+held_by_reference!(
+    [] (dyn Href + '_),
+    [] (dyn Href + Send + '_),
+    [] (dyn Href + Send + Sync + '_),
+    [] Box<dyn Href + '_>,
+    [] Box<dyn Href + Send + '_>,
+    [] Box<dyn Href + Send + Sync + '_>,
+    [R: Route + ?Sized, I: crate::view::Id] At<'_, R, I>,
+    [] Local,
+    [] http::Uri,
+    [] Elsewhere<'_>,
+);
+
+macro_rules! dyn_href {
+    ($($ty:ty),*) => {$(
+        impl crate::view::AttrValue for $ty {
+            fn write_attr(&self, name: &str, out: &mut String) {
+                out.push_str(name);
+                out.push_str("=\"");
+                self.__write_link_html(out);
+                out.push('"');
+                no_prefetch(name, self.prefetch(), out);
+            }
+        }
 
         impl Href for Box<$ty> {
             fn write_link(&self, out: &mut String, html: bool) {
                 (**self).write_link(out, html)
+            }
+
+            fn __write_link_html(&self, out: &mut String) {
+                (**self).__write_link_html(out)
             }
 
             fn as_text(&self) -> Option<&str> {
@@ -3000,6 +3112,16 @@ impl Local {
     /// The whole address, as text.
     pub(crate) fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// `route`'s URL, escaped for HTML with `html`.
+#[inline]
+fn write_route(route: &(impl Route + ?Sized), out: &mut String, html: bool) {
+    if html {
+        route.__write_href_html(out)
+    } else {
+        route.write_href(out, false)
     }
 }
 
@@ -3431,7 +3553,11 @@ impl Href for Elsewhere<'_> {
 
 impl<R: Route + ?Sized> Href for R {
     fn write_link(&self, out: &mut String, html: bool) {
-        self.write_href(out, html)
+        write_route(self, out, html)
+    }
+
+    fn __write_link_html(&self, out: &mut String) {
+        self.__write_href_html(out)
     }
 
     fn prefetch(&self) -> bool {
@@ -3575,7 +3701,13 @@ impl fmt::Write for Encode<'_> {
 /// its default); a `#[route(query)]` field's set each of its fields the same way; a
 /// `#[route(prefix = "dim.")]` field from each parameter with the prefix, taken off. A word an
 /// enum does not have (an old bookmark) reads as missing, and a prefixed entry holding one is
-/// left out; a request whose parameters otherwise do not fit is a `400 Bad Request`.
+/// left out; a request whose parameters otherwise do not fit is a `400 Bad Request`, whose Problem
+/// Details, for a JSON client, name the first of them and what was expected in `fields`.
+///
+/// A route that owns its fields comes as itself, with what it derives and its links:
+/// `req.redirect(&url::Items { page: None, ..at.clone() })`. One that borrows any (`&'static str`
+/// too) comes as a struct of the same fields. A request makes the route, its private fields included,
+/// so holding one proves nothing about who built it.
 ///
 /// So the link and the handler cannot disagree about a parameter's name or type, and a handler
 /// of a route with a parameter in its path must take the route's `Params`: in a
@@ -3722,6 +3854,27 @@ impl fmt::Write for Encode<'_> {
 ///
 /// async fn relay<R: FromUrl>(_: Params<R>, _: Request) -> &'static str {
 ///     "upstream"
+/// }
+/// # fn main() {}
+/// ```
+///
+/// A handler that is a type's own is named by the type. A module of routes has no `Self`, even
+/// inside an `impl`'s function, so `Self::..` does not compile, also where every type has a handler
+/// of that name:
+///
+/// ```compile_fail
+/// use std::future::{ready, Ready};
+///
+/// trait Shown {
+///     const SHOW: fn() -> Ready<&'static str> = || ready("shown");
+/// }
+///
+/// impl<T> Shown for T {}
+///
+/// #[corten::routes]
+/// mod url {
+///     #[route("/", get = Self::SHOW)]
+///     pub struct Home;
 /// }
 /// # fn main() {}
 /// ```
@@ -3907,6 +4060,122 @@ impl<R: FromUrl + ?Sized> std::ops::DerefMut for Params<R> {
     }
 }
 
+impl<R: Route + FromUrl + ?Sized> Params<R>
+where
+    R::Path: __private::ReadPath,
+{
+    /// The path parameters of `R`, read from a request for `R` or for any route under it, for an
+    /// [`crate::Identify`] whose caller depends on the address (a member of the team in
+    /// `/t/{team}`, on every page of the team):
+    ///
+    /// ```
+    /// use corten::{http::request::Parts, prelude::*};
+    ///
+    /// #[corten::routes(caller = Member)]
+    /// mod url {
+    ///     #[route("/t/{team}", get = home)]
+    ///     pub struct Team<'a> { pub team: &'a str }
+    ///
+    ///     #[route("/t/{team}/board/{id}", get = board)]
+    ///     pub struct Board<'a> { pub team: &'a str, pub id: u32 }
+    /// }
+    ///
+    /// #[derive(Clone, Hash)]
+    /// struct Member { team: String }
+    ///
+    /// impl<S: Sync> Identify<S> for Member {
+    ///     async fn identify(parts: &Parts, _state: &S) -> Result<Self, Refused> {
+    ///         let Params(at) = Params::<url::Team<'_>>::of(parts)?;
+    ///         // A real app asks its store whether the viewer is in this team.
+    ///         if at.team == "red" { Ok(Member { team: at.team }) } else { Err(Refused::not_found()) }
+    ///     }
+    /// }
+    ///
+    /// async fn home(Caller(member): Caller<Member>, _: Params<url::Team<'_>>) -> String {
+    ///     member.team
+    /// }
+    ///
+    /// async fn board(Caller(member): Caller<Member>, board: Params<url::Board<'_>>) -> String {
+    ///     format!("{} {}", member.team, board.id)
+    /// }
+    /// # let _ = App::new(url::router()).router();
+    /// ```
+    ///
+    /// The route matched must be written as `R` is, then nothing or more segments, with the same
+    /// parameter names: `/t/{team}/board/{id}` is under `/t/{team}`, `/team/{x}` and
+    /// `/t/{slug}/board` are not. The values are the matched path's, as the handler's own
+    /// [`Params`] reads them, whatever a middleware did to `parts.uri` since, so read the address
+    /// with this and not from there. `R`'s query fields are read as if none were sent: the query is
+    /// the matched route's.
+    ///
+    /// 1. On a route that is not under `R` it is a refusal no request can mend, the app's mistake:
+    ///    a 500 that `Option<Caller<T>>` answers too, with the reason in the log. So it is in a
+    ///    layer outside the app, which runs before a route is matched, for an `R` that needs a
+    ///    query field, and on a request whose [`Signal`](crate::Signal) an extractor or a
+    ///    middleware took out or replaced. In an app that another app's handler hands its request
+    ///    to, a layer outside it reads the other app's address: read it there only for an app that
+    ///    is not served that way. An `unstaged` route of such an app has the other's signal, so an
+    ///    extractor of your own there reads no caller ([`Unstaged`](crate::answer::Unstaged)).
+    /// 2. A value that is not its parameter's type (`/orgs/seven` for a `u32`) names nothing, so
+    ///    it is [`Refused::not_found`](crate::Refused::not_found), as a value that names no record
+    ///    is. A handler whose own `Params` comes before its `Caller` answers its 400 first.
+    /// 3. With no route matched (an unknown URL, which a middleware sees too) it is
+    ///    `Refused::not_found` as well. The error page's request has no matched route either: its
+    ///    `Option<Caller<T>>` is the caller the handler or a middleware found, and `None` when
+    ///    neither looked.
+    ///
+    /// A route with no parameters has none to read:
+    ///
+    /// ```compile_fail,E0599
+    /// use corten::{http::request::Parts, prelude::*};
+    ///
+    /// #[derive(Route)]
+    /// #[route("/teams")]
+    /// struct Teams;
+    ///
+    /// fn read(parts: &Parts) {
+    ///     let _ = Params::<Teams>::of(parts);
+    /// }
+    /// ```
+    pub fn of(parts: &http::request::Parts) -> Result<Self, crate::Refused> {
+        let signal = parts.extensions.get::<crate::Signal>();
+        let Some(matched) = parts.extensions.get::<crate::router::MatchedPath>() else {
+            return Err(match signal {
+                Some(_) => crate::Refused::not_found(),
+                None => crate::Refused::misplaced(format!(
+                    "Params::of reads the parameters of {:?} from the route the app matched, and this request has none: it was read in a layer outside the app",
+                    R::WRITTEN
+                )),
+            });
+        };
+        // Without it a lookup is kept with the request, which another app may be handed next, and
+        // the route is not known as the app writes it.
+        let Some(shared) = signal.and_then(crate::Signal::shared) else {
+            return Err(crate::Refused::misplaced(format!(
+                "Params::of reads the parameters of {:?} from a request that has its app's Signal, and this one's is gone: an extractor or a middleware took it out or replaced it, or the route's handler runs outside the app's stages",
+                R::WRITTEN
+            )));
+        };
+        // As the app writes it: the router matches a route without the text after its parameters.
+        let route =
+            shared.text_after.iter().copied().find(|route| written_fits(matched.as_str(), route)).unwrap_or(matched.as_str());
+        let Some(own) = matched.under(R::WRITTEN, route) else {
+            return Err(crate::Refused::misplaced(format!(
+                "Params::of reads the parameters of {:?} on the route {route:?}, which is not under it: a caller found by an address is for the routes that start with it",
+                R::WRITTEN
+            )));
+        };
+        let path = <R::Path as __private::ReadPath>::from_match(&own).map_err(|_| crate::Refused::not_found())?;
+        R::__read(path, "").map(Params).map_err(|error| match error.is_in_path() {
+            true => crate::Refused::not_found(),
+            false => crate::Refused::misplaced(format!(
+                "Params::of reads the path of {:?} and not a query, which it needs: {error}",
+                R::WRITTEN
+            )),
+        })
+    }
+}
+
 impl<R: FromUrl + ?Sized, S: Send + Sync> crate::extract::FromRequestParts<S> for Params<R>
 where
     R::Path: __private::ReadPath,
@@ -3926,7 +4195,8 @@ where
 }
 
 /// Why [`Params`] refused a request: a path or query parameter that does not fit its field, a
-/// 400 in plain text, as axum's rejections are. Boxed, so a request that fits moves nothing large.
+/// 400 in plain text, as axum's rejections are, which a JSON client gets as Problem Details with the
+/// parameter's name and what was expected of it in `fields`. Boxed, so a request that fits moves nothing large.
 #[derive(Debug)]
 pub struct ParamsRejection(Box<crate::response::Response>);
 
@@ -3937,8 +4207,13 @@ impl ParamsRejection {
         let status = http::StatusCode::BAD_REQUEST;
         // A path parameter is said as axum's `Path` said it, a query one as its `Query` did.
         let what = if error.is_in_path() { "Invalid URL" } else { "Failed to deserialize query string" };
-        let rejection = crate::form::FormRejection::invalid(status, what, error);
-        ParamsRejection(Box::new(rejection.into_response()))
+        let parameter = error.parameter().cloned();
+        let mut res = crate::form::FormRejection::invalid(status, what, error).into_response();
+        // For the failure as JSON ([`crate::api::render_json_failure`]).
+        if let Some(parameter) = parameter {
+            parameter.refuse(&mut res);
+        }
+        ParamsRejection(Box::new(res))
     }
 
     /// The route's parameters cannot be read from the request as it now is: the app's fault.
@@ -3984,7 +4259,7 @@ impl crate::response::IntoResponse for ParamsRejection {
     note = "Params<R> reads the parameters of a #[derive(Route)] struct with fields, each owned or a reference (&'a str, &'a [T], &'a T)"
 )]
 pub trait FromUrl {
-    /// The route's fields, owned.
+    /// The route itself when it owns its fields, else a struct of them, owned.
     type Params;
     /// Its path parameters, in the order the path names them ([`__private::ReadPath`]).
     type Path;
@@ -3992,14 +4267,12 @@ pub trait FromUrl {
     /// route-derived MCP tool's body may not also name, checked when the crate compiles. Written by
     /// the derive for a route that names a tool (`#[route(.., tool = "..")]`), empty for another.
     const __URL_KEYS: &'static [__private::Key] = &[];
-    /// Each of its own fields' doc comment, by the name its path or query reads it by, for a
-    /// route-derived MCP tool's input. Written for a route that names a tool, as `__URL_KEYS` is.
-    const __URL_DOCS: &'static [(&'static str, &'static str)] = &[];
     /// The fields, from the path's parameters and the query string.
     fn __read(path: Self::Path, query: &str) -> Result<Self::Params, crate::form::FormError>;
 
-    /// Its parameters as an OpenAPI document describes them (`corten::openapi`): each path
-    /// parameter, query parameter and set's. Written by the derive.
+    /// Its parameters as an OpenAPI document describes them (`corten::openapi`), and as a
+    /// route-derived MCP tool's input takes them: each path parameter, query parameter and set's,
+    /// with its field's doc comment. Written by the derive.
     #[inline]
     fn __describe(_: &mut __private::Parameters) {}
 }
@@ -4179,13 +4452,35 @@ impl<S: Clone + Send + Sync + 'static, K> Methods<S, K> {
         Methods(self.0.named(name), self.1, self.2, std::marker::PhantomData)
     }
 
-    /// Used by `#[corten::routes]` for a route that says `without(..)`, once it has checked the
-    /// route's `get` handler against those words (`__private::without`): the stages the route
-    /// goes without, a bit each ([`crate::stage`]). Not a public API.
+    /// Used by `#[corten::routes]` for a route that says `without(..)`, once it has checked each of
+    /// the route's handlers against those words (`__private::without`): the stages the route
+    /// goes without, a bit each ([`crate::stage`]). It checks nothing itself: the handlers' types
+    /// are gone from the methods, so a call written by hand has only what startup refuses. Not a
+    /// public API.
     #[doc(hidden)]
     pub fn __without(mut self, words: u8) -> Self {
         self.0.words = crate::stage::Words::of(words);
+        // Held here too: the check's word is for a form's post, whoever wrote the call.
+        assert!(
+            !self.0.words.has(crate::stage::Words::SAME_ORIGIN) || self.0.posts_alone(),
+            "corten: a route says without(same_origin), which lets a form on any site post to it, so post is its only handler"
+        );
+        assert!(!self.0.words.has(crate::stage::Words::UNCHECKED_ORIGIN), "corten: unchecked_origin is no word of without(..)");
         self
+    }
+
+    /// Used by `#[corten::routes]` for a route that says `unchecked_origin`, once it has checked the
+    /// route's handler (`__private::unchecked_origin`): the server behind the route makes the
+    /// same-origin check. Like `__without`, it checks nothing of the handler itself, whose type is
+    /// gone from the methods: a call written by hand gives any handler, one that answers for itself
+    /// too, other sites' writes with the visitor's cookies and credentials. Not a public API.
+    #[doc(hidden)]
+    pub fn __unchecked_origin(self) -> Self {
+        assert!(
+            self.0.any_alone() && self.0.words.is_empty(),
+            "corten: a route says unchecked_origin, which goes with any = .., the route's only handler, and with no without(..)"
+        );
+        Methods(self.0.unchecked(), self.1, self.2, std::marker::PhantomData)
     }
 }
 
@@ -4347,11 +4642,25 @@ pub(crate) struct UnstagedRoute {
     pub(crate) declared_in: Option<&'static str>,
 }
 
-/// A route that says `without(..)`: where it is written and declared, and what it goes without.
+/// A route that says `without(..)` or `unchecked_origin`: where it is written and declared, and what
+/// it goes without.
 pub(crate) struct NamedRoute {
     pub(crate) written: &'static str,
     pub(crate) declared_in: Option<&'static str>,
     pub(crate) words: crate::stage::Words,
+}
+
+impl NamedRoute {
+    /// How it says so, for a refusal at startup.
+    pub(crate) fn says(&self) -> String {
+        format!("says {}", self.words.written())
+    }
+
+    /// It says `unchecked_origin`: a relay, which leaves every path of another scope to that scope
+    /// as it answers ([`crate::app::Scopes::yields`]), so it may be written to match some.
+    pub(crate) fn relays(&self) -> bool {
+        self.words.has(crate::stage::Words::UNCHECKED_ORIGIN)
+    }
 }
 
 impl UnstagedRoutes {
@@ -4383,10 +4692,9 @@ impl UnstagedRoutes {
         self.0.iter().map(|route| route.written)
     }
 
-    /// Each route that says `without(..)`, as written, with the module that declares it and how
-    /// it says so.
-    pub(crate) fn named_routes(&self) -> impl Iterator<Item = (&'static str, Option<&'static str>, String)> + '_ {
-        self.1.iter().map(|route| (route.written, route.declared_in, format!("says {}", route.words.written())))
+    /// Each route that says `without(..)` or `unchecked_origin`.
+    pub(crate) fn named_routes(&self) -> impl Iterator<Item = &NamedRoute> {
+        self.1.iter()
     }
 }
 
@@ -4730,7 +5038,7 @@ impl<const HSTS: bool> crate::router::Stages for Lane<HSTS> {
     fn run(self: std::sync::Arc<Self>, req: crate::http::Request, route: &crate::router::Route) -> crate::router::Answering {
         if let Some(mut res) = self.hosts.asked(&req).refusal() {
             res.headers_mut().insert(http::header::CACHE_CONTROL, crate::cache::PRIVATE);
-            return Box::pin(std::future::ready(unstaged_headers::<HSTS>(res)));
+            return Box::pin(std::future::ready(unstaged_headers::<HSTS>(res, true)));
         }
         if HSTS {
             // Only a `GET`'s answer reaches the writer with the body the block rides on: the
@@ -4738,6 +5046,10 @@ impl<const HSTS: bool> crate::router::Stages for Lane<HSTS> {
             if let Some(wire) = self.wire.filter(|_| *req.method() == http::Method::GET) {
                 return Box::pin(laned(self, route.call(req), wire));
             }
+        }
+        // Its answer, unlike a `GET`'s whole one, may be joined to one a cache holds.
+        if *req.method() == http::Method::HEAD {
+            return Box::pin(laned(self, route.call(req), OfHead));
         }
         Box::pin(laned(self, route.call(req), ()))
     }
@@ -4755,7 +5067,17 @@ trait LaneLines: Send + 'static {
 impl LaneLines for () {
     #[inline]
     fn give<const HSTS: bool>(self, res: crate::response::Response) -> crate::response::Response {
-        unstaged_headers::<HSTS>(res)
+        unstaged_headers::<HSTS>(res, true)
+    }
+}
+
+/// The lines of `()`, for the answer to a `HEAD`.
+struct OfHead;
+
+impl LaneLines for OfHead {
+    #[inline]
+    fn give<const HSTS: bool>(self, res: crate::response::Response) -> crate::response::Response {
+        unstaged_headers::<HSTS>(res, false)
     }
 }
 
@@ -4819,7 +5141,7 @@ fn wired<const HSTS: bool>(mut res: crate::response::Response, wire: crate::secu
         res.extensions_mut().insert(crate::security::PolicyOwed(wire));
         return res;
     }
-    unstaged_headers::<HSTS>(res)
+    unstaged_headers::<HSTS>(res, true)
 }
 
 /// `res` with `nosniff`, `sandbox`, `Strict-Transport-Security` in a lane whose app says
@@ -4827,12 +5149,17 @@ fn wired<const HSTS: bool>(mut res: crate::response::Response, wire: crate::secu
 /// [`crate::NoStore`] answer (a relayed upstream's caching headers included). One that sets a
 /// cookie is marked [`crate::cache::Personal`] too, as a staged answer that sets one is: a staged
 /// middleware of another Corten app that relays it inline and takes the cookie off still settles it
-/// as one visitor's.
-fn unstaged_headers<const HSTS: bool>(mut res: crate::response::Response) -> crate::response::Response {
+/// as one visitor's. Where a cache could join the answer to one it gives everyone
+/// ([`crate::cache::joins_shared`], which `whole` is for) it loses the cookie, and a `304` or a
+/// `HEAD`'s `200` then goes out as everyone's does.
+fn unstaged_headers<const HSTS: bool>(mut res: crate::response::Response, whole: bool) -> crate::response::Response {
     use http::header;
     use http::HeaderValue;
     let kept_out = crate::cache::Typed::is_no_store(&res);
-    let cookie = res.headers().contains_key(header::SET_COOKIE);
+    let mut cookie = res.headers().contains_key(header::SET_COOKIE);
+    if cookie && crate::cache::joins_shared(&res, whole, true) {
+        cookie = crate::cache::drop_joined_cookies(&mut res);
+    }
     let headers = res.headers_mut();
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.append(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
@@ -5148,6 +5475,15 @@ pub mod __private {
     /// browser can post a report to (`Policy::report_to`).
     pub trait Posts {}
 
+    /// A route that serves its API's OpenAPI document (`openapi = ApiDoc` on its module), which
+    /// another module of the API may add its operations to.
+    #[diagnostic::on_unimplemented(
+        message = "`{Self}` does not serve an OpenAPI document",
+        label = "openapi names the route that serves the API's document",
+        note = "the module that declares it says so: #[corten::routes(api = ApiRoot, openapi = ApiDoc)], and the API's other modules name it by its path, openapi = crate::api::ApiDoc"
+    )]
+    pub trait ServesDocument {}
+
     /// A route that says `patches`, whose `get` handler [`patches`] checked: what
     /// [`super::PatchRoute`] is made of.
     #[diagnostic::on_unimplemented(
@@ -5173,25 +5509,41 @@ pub mod __private {
     {
     }
 
-    /// `without(..)`: the route's `get` handler takes only what a route without those stages may
-    /// read (`DEADLINE`, `ERROR_PAGES`: [`crate::stage::WithoutDeadline`],
-    /// [`crate::stage::WithoutErrorPages`]) beside its route's `P`, reads no body, and does not answer what keeps them
+    /// `without(..)`: a handler of the route takes only what a route without those stages may
+    /// read (`DEADLINE`, `ERROR_PAGES`, `SAME_ORIGIN`: [`crate::stage::WithoutDeadline`],
+    /// [`crate::stage::WithoutErrorPages`], [`crate::stage::WithoutSameOrigin`]) beside its route's
+    /// `P`, reads no body where the deadline is gone, and does not answer what keeps the first two
     /// ([`crate::Answer::KEEPS_STAGES`]). A `const` that runs nothing but its assertion: the
     /// bounds are the check, at the handler's name in `#[route(..)]`, and the answer's when the
     /// const is evaluated, which `cargo check` does too.
     #[inline]
-    pub const fn without<H, T, S, P, J, const DEADLINE: bool, const ERROR_PAGES: bool>(_: &H)
+    pub const fn without<H, T, S, P, J, const DEADLINE: bool, const ERROR_PAGES: bool, const SAME_ORIGIN: bool>(_: &H)
     where
         H: RouteHandler<T, S> + crate::answer::Signature<T>,
         <H as RouteHandler<T, S>>::Handler: Handler<T, S>,
         <H as crate::answer::Signature<T>>::Out: crate::Answer,
-        <H as crate::answer::Signature<T>>::Args: crate::stage::AllRead<DEADLINE, ERROR_PAGES> + crate::answer::Holds<P, J>,
-        T: crate::stage::ReadsNoBody,
+        <H as crate::answer::Signature<T>>::Args:
+            crate::stage::AllRead<DEADLINE, ERROR_PAGES> + crate::stage::AllCross<SAME_ORIGIN> + crate::answer::Holds<P, J>,
+        (S, T): crate::stage::ReadsNoBody<DEADLINE>,
     {
         assert!(
             !((DEADLINE || ERROR_PAGES) && <<H as crate::answer::Signature<T>>::Out as crate::Answer>::KEEPS_STAGES),
             "corten: the route says without(deadline) or without(error_pages), and its handler answers a document, a live stream, a feed, a relay or a switch, which keeps them (Answer::KEEPS_STAGES): answer text, JSON or a file, or leave those words out"
         );
+    }
+
+    /// `unchecked_origin`: the route's handler passes the request on to the server that makes the
+    /// check, takes only what says nothing of who is asking beside it
+    /// ([`crate::stage::UncheckedOrigin`]), and its route's `P`. A `const` that runs nothing, as
+    /// [`without`] is. What it answers is held where `RelayRequest`'s handlers are.
+    #[inline]
+    pub const fn unchecked_origin<H, T, S, P, J>(_: &H)
+    where
+        T: crate::stage::PassesOn,
+        H: RouteHandler<T, S> + crate::answer::Signature<T>,
+        <H as RouteHandler<T, S>>::Handler: Handler<T, S>,
+        <H as crate::answer::Signature<T>>::Args: crate::stage::AllUnchecked + crate::answer::Holds<P, J>,
+    {
     }
 
     /// A routes module's `prefetch = cheap`: the function, named where the module is declared (as
@@ -5214,7 +5566,16 @@ pub mod __private {
     fn unsuffixed<T: serde::de::DeserializeOwned>(text: &str, suffix: &str) -> Result<T, FormError> {
         let value =
             text.strip_suffix(suffix).ok_or_else(|| FormError::in_path(format!("`{text}` does not end in `{suffix}`")))?;
-        crate::form::de::in_path(value).map_err(|e| crate::form::de::not_in_path(value, std::any::type_name::<T>(), e))
+        crate::form::de::in_path(value).map_err(|e| crate::form::de::not_in_path("", value, std::any::type_name::<T>(), e))
+    }
+
+    /// The error of [`Unsuffixed::unsuffixed`], given its parameter's name.
+    #[cold]
+    pub fn of_parameter(error: FormError, name: &'static str) -> FormError {
+        match error.parameter().map(|parameter| parameter.message.clone()) {
+            Some(message) => error.about(name, message),
+            None => error,
+        }
     }
 
     /// `T`, named with a lifetime of the `FromUrl` impl, so a bound on it (that a field reads
@@ -5263,9 +5624,22 @@ pub mod __private {
         Name(&'static str),
         Prefix(&'static str),
         Set(&'static [Key]),
+        /// Names a request may leave out: an `Option`'s, a list's, one with a serde default.
+        Optional(&'static [Key]),
         /// A name read and never written (`#[route(read_only)]`): no other parameter may have it,
         /// but a link does not write it.
         ReadOnly(&'static str),
+    }
+
+    impl Key {
+        /// `keys`, as names a request may leave out unless `required`.
+        pub const fn when(required: bool, keys: &'static [Key]) -> Key {
+            if required {
+                Key::Set(keys)
+            } else {
+                Key::Optional(keys)
+            }
+        }
     }
 
     /// The names a `#[route(query)]` set reads, which a route that includes it checks against its
@@ -5315,21 +5689,32 @@ pub mod __private {
         serde_json::json!({ "type": "string" })
     }
 
+    /// A parameter with its field's doc comment as its description, unless it has none.
+    #[cfg(feature = "types")]
+    fn described(mut parameter: serde_json::Value, doc: &str) -> serde_json::Value {
+        let doc = doc.trim_ascii();
+        if !doc.is_empty() {
+            parameter["description"] = doc.into();
+        }
+        parameter
+    }
+
     impl Parameters {
-        /// `{name}` in the path.
+        /// `{name}` in the path, whose field's doc comment is `doc`.
         #[cfg_attr(not(feature = "types"), allow(unused_variables))]
-        pub fn path(&mut self, name: &'static str, schema: Schema) {
+        pub fn path(&mut self, name: &'static str, doc: &'static str, schema: Schema) {
             #[cfg(feature = "types")]
             {
                 let schema = (schema.0)(&mut self.generator);
-                self.list.push(serde_json::json!({ "name": name, "in": "path", "required": true, "schema": schema }));
+                let parameter = serde_json::json!({ "name": name, "in": "path", "required": true, "schema": schema });
+                self.list.push(described(parameter, doc));
             }
         }
 
-        /// `name=` in the query: `required` when a request without it is refused, a list as one
-        /// `name=` per item.
+        /// `name=` in the query, whose field's doc comment is `doc`: `required` when a request
+        /// without it is refused, a list as one `name=` per item.
         #[cfg_attr(not(feature = "types"), allow(unused_variables))]
-        pub fn query(&mut self, name: &'static str, required: bool, schema: Schema) {
+        pub fn query(&mut self, name: &'static str, required: bool, doc: &'static str, schema: Schema) {
             #[cfg(feature = "types")]
             {
                 if self.required_only && !required {
@@ -5340,7 +5725,7 @@ pub mod __private {
                 if required {
                     parameter["required"] = serde_json::Value::Bool(true);
                 }
-                self.list.push(parameter);
+                self.list.push(described(parameter, doc));
             }
         }
 
@@ -5357,8 +5742,7 @@ pub mod __private {
     /// itself (the levels, first found first: an optional `UrlValue`'s words or a list of a
     /// `UrlValue`'s, a `UrlValue`'s words or an `Option`'s value's schema, the type's own schema,
     /// the miss; an `Option` of a list of a `UrlValue` takes the list's JSON schema); and
-    /// `(&&Probe::<T>::new()).__required()`, false for an `Option` or a list, which a request
-    /// may leave out.
+    /// `Probe::<T>::__REQUIRED`, false for an `Option` or a list, which a request may leave out.
     pub struct Probe<T: ?Sized>(std::marker::PhantomData<fn() -> T>);
 
     impl<T: ?Sized> Probe<T> {
@@ -5456,33 +5840,20 @@ pub mod __private {
         }
     }
 
+    /// Whether a request must send a parameter of this type: true for every type but the two whose
+    /// own constants below are found first.
     pub trait Required {
-        fn __required(&self) -> bool;
+        const __REQUIRED: bool = true;
     }
 
-    impl<T: ?Sized> Required for Probe<T> {
-        #[inline]
-        fn __required(&self) -> bool {
-            true
-        }
+    impl<T: ?Sized> Required for Probe<T> {}
+
+    impl<T> Probe<Option<T>> {
+        pub const __REQUIRED: bool = false;
     }
 
-    pub trait LeftOut {
-        fn __required(&self) -> bool;
-    }
-
-    impl<T> LeftOut for &Probe<Option<T>> {
-        #[inline]
-        fn __required(&self) -> bool {
-            false
-        }
-    }
-
-    impl<T> LeftOut for &Probe<Vec<T>> {
-        #[inline]
-        fn __required(&self) -> bool {
-            false
-        }
+    impl<T> Probe<Vec<T>> {
+        pub const __REQUIRED: bool = false;
     }
 
     /// How many names `keys` has, sets flattened; only those a link writes when `written`.
@@ -5490,7 +5861,7 @@ pub mod __private {
         let (mut n, mut i) = (0, 0);
         while i < keys.len() {
             n += match &keys[i] {
-                Key::Set(inner) => count(inner, written),
+                Key::Set(inner) | Key::Optional(inner) => count(inner, written),
                 Key::ReadOnly(_) if written => 0,
                 _ => 1,
             };
@@ -5504,7 +5875,7 @@ pub mod __private {
         let mut i = 0;
         while i < keys.len() {
             match &keys[i] {
-                Key::Set(inner) => {
+                Key::Set(inner) | Key::Optional(inner) => {
                     let c = count(inner, written);
                     if n < c {
                         return nth(inner, n, written);
@@ -5796,13 +6167,52 @@ pub mod __private {
     ///     fn into_handler(self) -> Self::Handler { || ready("hello") }
     /// }
     /// ```
+    ///
+    /// So must its declared arguments, which a route's checks read (`without(..)`, `unstaged`, a
+    /// module's `caller`). One that says what its handler takes is a handler:
+    ///
+    /// ```
+    /// use corten::{answer::Signature, extract::FromRequest, route::__private::RouteHandler, Signal};
+    /// use std::future::{ready, Ready};
+    /// struct Waits;
+    /// impl<M> Signature<(M, Signal)> for Waits {
+    ///     type Args = (Signal,);
+    ///     type Out = &'static str;
+    /// }
+    /// impl<M: 'static> RouteHandler<(M, Signal), ()> for Waits
+    /// where
+    ///     Signal: FromRequest<(), M>,
+    /// {
+    ///     type Handler = fn(Signal) -> Ready<&'static str>;
+    ///     fn into_handler(self) -> Self::Handler { |_| ready("hello") }
+    /// }
+    /// ```
+    ///
+    /// And one that leaves an argument out is not:
+    ///
+    /// ```compile_fail,E0271
+    /// use corten::{answer::Signature, extract::FromRequest, route::__private::RouteHandler, Signal};
+    /// use std::future::{ready, Ready};
+    /// struct Waits;
+    /// impl<M> Signature<(M, Signal)> for Waits {
+    ///     type Args = ();
+    ///     type Out = &'static str;
+    /// }
+    /// impl<M: 'static> RouteHandler<(M, Signal), ()> for Waits
+    /// where
+    ///     Signal: FromRequest<(), M>,
+    /// {
+    ///     type Handler = fn(Signal) -> Ready<&'static str>;
+    ///     fn into_handler(self) -> Self::Handler { |_| ready("hello") }
+    /// }
+    /// ```
     #[diagnostic::on_unimplemented(
         message = "`{Self}` cannot serve this route",
         label = "not a handler for these routes",
-        note = "a handler is an async fn whose arguments are extractors (Req, Params, Form, ..), with a State<T> only for the module's #[corten::routes(state = T)], and whose result is a response"
+        note = "a handler is an async fn whose arguments are extractors (Req, Params, Form, ..), with a State<T> only for the module's #[corten::routes(state = T)], and whose result is a response (`Relay` or a `Result` of one where it takes `RelayRequest`)"
     )]
     pub trait RouteHandler<T, S>: crate::answer::Signature<T> {
-        type Handler: Handler<T, S, Output = Self::Out>;
+        type Handler: Handler<T, S, Output = Self::Out> + crate::answer::Signature<T, Args = Self::Args>;
         fn into_handler(self) -> Self::Handler;
     }
 
@@ -5841,6 +6251,11 @@ pub mod __private {
                 fn into_handler(self) -> F {
                     self
                 }
+            }
+
+            impl<S, M: crate::stage::FromTheHead<S, $last>, $($ty,)* $last> crate::stage::ReadsNoBody<true>
+                for (S, (M, $($ty,)* $last,))
+            {
             }
         };
     }

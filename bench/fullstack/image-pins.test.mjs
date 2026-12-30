@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
@@ -17,10 +17,16 @@ const rustDockerfiles = [
   "bench/catalog/corten/Dockerfile",
   "bench/live/apps/corten/Dockerfile",
   "bench/marketplace/corten/Dockerfile",
-  "bench/nodelay/app/Dockerfile",
   "bench/live/apps/corten/Dockerfile.parity",
   "bench/live/apps/leptos/Dockerfile",
   "bench/live/apps/topcoat/Dockerfile",
+];
+
+/** Comparison apps, which take a release the day it is out (CONTRIBUTING.md, Comparison apps). */
+const comparisonDockerfiles = [
+  ...rustDockerfiles.filter((file) => !file.includes("/corten/")),
+  "bench/fullstack/apps/ntex/Dockerfile",
+  "bench/fullstack/apps/proa/Dockerfile",
 ];
 
 /** Docker's logical instruction lines, without comments or continuation whitespace. */
@@ -41,7 +47,9 @@ for (const file of rustDockerfiles) {
     assert.doesNotMatch(targets[0].id, /^[a-z][a-z0-9_-]*-target$/, "the id cannot collide with a generated app's <name>-target");
     assert.equal(targets[0].sharing, "locked", "builds of the same app take turns");
   });
+}
 
+for (const file of new Set([...rustDockerfiles, ...comparisonDockerfiles])) {
   test(`${file}: cargo shares its whole home, including the package-cache lock`, () => {
     let home;
     let runs = 0;
@@ -54,7 +62,9 @@ for (const file of rustDockerfiles) {
       assert.ok(!mounts.some((mount) => /\/usr\/local\/(?:cargo|rustup)(?:\/|$)/.test(mount.target)), "do not cache only the registry or hide the installed tools/toolchain");
       const cargo = mounts.filter((mount) => mount.type === "cache" && mount.target === "/var/cache/cargo");
       assert.equal(cargo.length, 1, "mount the whole cargo home");
-      assert.equal(cargo[0].id ?? cargo[0].target, "/var/cache/cargo", "one downloaded-crate cache across apps");
+      // What a comparison app's build leaves in this home never reaches one of Corten's builds.
+      assert.equal(cargo[0].id ?? cargo[0].target, comparisonDockerfiles.includes(file) ? "bench-comparison.cargo" : "/var/cache/cargo",
+        "one downloaded-crate cache for comparison apps, and another for Corten's");
       assert.equal(cargo[0].sharing ?? "shared", "shared", "Cargo's own package-cache lock coordinates downloads");
       assert.equal(/\bCARGO_HOME=(\S+) cargo\b/.exec(line)?.[1] ?? home, "/var/cache/cargo", "cargo uses the mounted home");
       if (/\bcargo install\b/.test(line)) assert.match(line, / --root \/usr\/local\/cargo(?: |$)/, "installed CLI binaries stay in the tools image, outside the cache mount");
@@ -62,6 +72,24 @@ for (const file of rustDockerfiles) {
     assert.ok(runs > 0, "the build's cargo commands were checked");
   });
 }
+
+// A comparison app takes a release the day it is out (CONTRIBUTING.md, Comparison apps), and what a
+// build leaves in a cache reaches every build that mounts it. A mount without an id has its target's.
+test("no comparison app shares a build cache with a Corten build", () => {
+  const corten = new Set(), comparison = new Map();
+  const files = ["bench", "examples"].flatMap((folder) => readdirSync(join(repo, folder), { recursive: true, encoding: "utf8" })
+    .map((file) => `${folder}/${file.replaceAll("\\", "/")}`))
+    .filter((file) => /\/(?:[\w-]+\.)?Dockerfile(?:\.\w+)?$/.test(file) && !/\/(?:node_modules|target)\/|\.dockerignore$/.test(file));
+  for (const file of [...files, "crates/corten-cli/template/Dockerfile"]) {
+    for (const mount of instructionsOf(readFileSync(join(repo, file), "utf8")).flatMap(mountsOf).filter((mount) => mount.type === "cache")) {
+      const id = mount.id ?? mount.target;
+      if (/^bench\/(?:fullstack|live)\/apps\/(?!corten\/)/.test(file)) comparison.set(id, file);
+      else corten.add(id);
+    }
+  }
+  assert.ok(corten.size > 0 && comparison.size > 0, "both kinds of image were found");
+  for (const [id, file] of comparison) assert.ok(!corten.has(id), `${file} shares ${id} with a Corten build`);
+});
 
 test("unrelated Rust app images never share a target cache id", () => {
   const ids = new Map();
@@ -76,8 +104,8 @@ test("unrelated Rust app images never share a target cache id", () => {
 });
 
 test("server recipes use the refreshed production toolchain", () => {
-  const python = "python:3.15.3-slim@sha256:b70a7fb3e60ceaf202ec9643be7d05cfddd334840ec58c54cda64242d743e41d";
-  const maven = "maven:3.10-eclipse-temurin-27@sha256:6cf6dbf7adbc1b36134edad7a1f0f0b3c1b2426f0ad9d1816e8aced6cee814c8";
+  const python = "python:3.15.3-slim@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a";
+  const maven = "maven:3.10-eclipse-temurin-27@sha256:d83a21e811015316979636601b39ad091a98b3dd544268e4ebb3521401daa6b4";
   for (const [name, expected] of Object.entries({ spring: maven, django: python, fastapi: python })) {
     const dockerfile = readFileSync(join(repo, "bench/fullstack/apps", name, "Dockerfile"), "utf8");
     const image = /^FROM (\S+)/m.exec(dockerfile)?.[1];
@@ -99,7 +127,7 @@ test("ASP.NET production images and Catalog checks use the same pinned SDK", () 
   const [aspnet, aot, live] = ["fullstack/apps/aspnet", "fullstack/apps/aspnet-aot", "live/apps/aspnet"]
     .map((app) => instructionsOf(readFileSync(join(repo, "bench", app, "Dockerfile"), "utf8"))
       .filter((line) => line.startsWith("FROM ")));
-  const sdk = "mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:2a660309f71c98a08ed4f643fa97af262918c1ceb692121c05b08ad9b5e36e01";
+  const sdk = "mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:d50f6bd1a60bcc7a16eb0ea542e5663a7ddba5308a35f106c53e5c4465873831";
   assert.match(sdk, /^mcr\.microsoft\.com\/dotnet\/sdk:11\.0\.101@sha256:[0-9a-f]{64}$/);
   for (const recipe of [aspnet, aot, live]) {
     assert.equal(recipe.length, 2);

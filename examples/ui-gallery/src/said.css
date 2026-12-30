@@ -1,0 +1,3 @@
+/* Room for the longest message (a third line needs a screen under 350 px), so the list below does not move under a drag. */
+.said { min-height: 1lh; }
+@media (max-width: 48rem) { .said { min-height: 2lh; } }

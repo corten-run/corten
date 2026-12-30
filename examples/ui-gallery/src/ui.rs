@@ -291,7 +291,7 @@ pub(crate) mod tests {
         // Its lines joined, so the sentence may wrap anywhere.
         let guide = include_str!("../../../docs/guide/kit.md").split_whitespace().collect::<Vec<_>>().join(" ");
         let stated = guide.split_once(SAYS).expect("the guide's Size says what the kit costs").1;
-        // "59,156 bytes, 8,580 with brotli and 9,740 with gzip, what ..." to the sentence's end.
+        // "<raw> bytes, <n> with brotli and <n> with gzip, what ..." to the sentence's end.
         let numbers: Vec<usize> = stated
             .split(['.', ':'])
             .next()

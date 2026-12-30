@@ -25,17 +25,18 @@
 //! Each route's handlers are its operations, named by the handler (`operationId: price`), with
 //! the route's doc comment as their summary (its first paragraph) and description:
 //!
-//! 1. `Params<R>` gives the route's path and query parameters, each with its type's JSON Schema
-//!    (a `u32` is an integer), and required unless it is an `Option`, a list or has a serde
-//!    default. A parameter whose type has no schema fails the document, naming the type, as a
-//!    body's does.
+//! 1. `Params<R>` gives the route's path and query parameters, each with its field's doc comment
+//!    as its description and its type's JSON Schema (a `u32` is an integer), and required unless
+//!    it is an `Option`, a list or has a serde default. A parameter whose type has no schema fails
+//!    the document, naming the type, as a body's does.
 //! 2. `Json<T>` as an argument is the request body, `application/json`, with `T`'s schema as
 //!    it is read; as the answer (`JsonResult<T>`) the 200 response, with `T`'s schema as it is
 //!    written.
 //! 3. Every operation's `default` response is the API's failure: a Problem Details document
-//!    (RFC 9457, `application/problem+json`), or the API's own JSON when it sets
-//!    [`crate::Api::errors`]. An answer that may carry a failure of its own adds it: JSON for a
-//!    `JsonResponse` or a `JsonResult` (its `JsonError::Own`), any content for a `Relay`.
+//!    (RFC 9457, `application/problem+json`; its `fields` name the inputs and parameters
+//!    refused), or the API's own JSON when it sets [`crate::Api::errors`]. An answer that may
+//!    carry a failure of its own adds it: JSON for a `JsonResponse` or a `JsonResult` (its
+//!    `JsonError::Own`), any content for a `Relay`.
 //! 4. A credential is a security scheme ([`Operation::api_key`], [`Operation::bearer`]), which
 //!    an `Option<..>` of the argument makes optional, as it does a body, a parameter or a header.
 //! 5. What the types cannot say is described as what it is and no more: a `JsonResponse` or a
@@ -300,6 +301,66 @@
 //!     corten::openapi::sync(concat!(env!("CARGO_MANIFEST_DIR"), "/openapi.json"), doc.text());
 //! }
 //! ```
+//!
+//! An API of several routes modules has one document. The module that serves it names the route as
+//! above, and each of the others names that route by its path, which adds its operations:
+//!
+//! ```
+//! mod prices {
+//!     #[corten::routes(api = ApiRoot, openapi = ApiDoc)]
+//!     pub mod api {
+//!         #[route("/api")]
+//!         pub struct ApiRoot;
+//!
+//!         #[route("/api/openapi.json")]
+//!         pub struct ApiDoc;
+//!
+//!         #[route("/api/prices", get = prices)]
+//!         pub struct Prices;
+//!     }
+//!
+//!     async fn prices() -> &'static str { "0.50" }
+//! }
+//!
+//! mod orders {
+//!     #[corten::routes(api = crate::prices::api::ApiRoot, openapi = crate::prices::api::ApiDoc)]
+//!     pub mod api {
+//!         #[route("/api/orders", get = orders)]
+//!         pub struct Orders;
+//!     }
+//!
+//!     async fn orders() -> &'static str { "none" }
+//! }
+//!
+//! # fn main() {
+//! let _ = corten::App::new(corten::Routes::new()).api(|api| orders::api::api(prices::api::api(api))).router();
+//! # }
+//! ```
+//!
+//! A debug build says at startup which modules of an API with a document name none. A path to a
+//! route that serves no document does not compile:
+//!
+//! ```compile_fail,E0277
+//! mod prices {
+//!     #[corten::routes(api = ApiRoot, openapi = ApiDoc)]
+//!     pub mod api {
+//!         #[route("/api")]
+//!         pub struct ApiRoot;
+//!
+//!         #[route("/api/openapi.json")]
+//!         pub struct ApiDoc;
+//!     }
+//! }
+//!
+//! #[corten::routes(api = crate::prices::api::ApiRoot, openapi = crate::prices::api::ApiRoot)]
+//! mod orders {
+//!     #[route("/api/orders", get = orders)]
+//!     pub struct Orders;
+//! }
+//!
+//! async fn orders() -> &'static str { "none" }
+//! # fn main() {}
+//! ```
 
 use std::{
     path::Path,
@@ -482,7 +543,8 @@ impl Operation<'_> {
     }
 
     /// Describes the required body an extractor reads, with its media type and an inline JSON
-    /// Schema, kept as supplied. Call from [`Argument::describe`]. An operation has one request
+    /// Schema, kept as supplied but for its references to itself (`#/$defs/Status`), which are
+    /// pointed at where the document has it. Call from [`Argument::describe`]. An operation has one request
     /// body; a later call replaces it. This does not check the request or read the body.
     ///
     /// Give a concrete media type without parameters, such as `"application/vnd.example.packet"`.
@@ -647,7 +709,7 @@ macro_rules! raw_body {
         })*
     };
 }
-raw_body!(bytes::Bytes, String, crate::body::Body, crate::http::Request);
+raw_body!(bytes::Bytes, String, crate::body::Body, crate::http::Request, crate::RelayRequest);
 
 /// Nothing a client sends that the document shows: what the server holds or works out.
 macro_rules! nothing {
@@ -819,17 +881,42 @@ pub struct Document {
     named: Vec<(String, &'static str, &'static str, &'static str)>,
     /// The media types of failures operations may write themselves (`FailureOr..`).
     own_failures: std::collections::BTreeSet<&'static str>,
+    /// The API's modules whose routes are not in it, which a debug build says.
+    undescribed: Vec<&'static str>,
 }
+
+/// Adds a module's operations to a document. Not a public API.
+#[doc(hidden)]
+pub type Describe = fn(&mut Document);
 
 /// The document an API serves, made into its JSON once the router knows the API's settings.
 pub(crate) struct Served {
+    /// The path of the route that serves it.
+    path: &'static str,
     document: std::sync::Mutex<Option<Document>>,
     json: OnceLock<bytes::Bytes>,
 }
 
 impl Served {
-    pub(crate) fn new(document: Document) -> Arc<Self> {
-        Arc::new(Served { document: std::sync::Mutex::new(Some(document)), json: OnceLock::new() })
+    pub(crate) fn new(path: &'static str, document: Document) -> Arc<Self> {
+        Arc::new(Served { path, document: std::sync::Mutex::new(Some(document)), json: OnceLock::new() })
+    }
+
+    /// Once every module of the API is added: `more` gives the operations of those that name this
+    /// document by its path, and `undescribed` is the modules that name none. A module that names
+    /// another API's document is a startup panic.
+    pub(crate) fn complete(&self, more: &[(&'static str, Describe)], undescribed: &[&'static str]) {
+        let mut document = self.document.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(document) = document.as_mut() else { return };
+        for (path, describe) in more {
+            assert!(
+                *path == self.path,
+                "corten: a routes module of the API whose OpenAPI document is at {} names another API's, at {path}: openapi names the document of the API the module's routes are in",
+                self.path
+            );
+            describe(document);
+        }
+        document.undescribed.extend(undescribed);
     }
 
     /// Makes the JSON, its failures in the API's own shape when `own_errors`. Panics, naming
@@ -837,6 +924,10 @@ impl Served {
     pub(crate) fn finish(&self, own_errors: bool) {
         self.json.get_or_init(|| {
             let document = self.document.lock().unwrap_or_else(|e| e.into_inner()).take();
+            #[cfg(debug_assertions)]
+            for module in document.iter().flat_map(|d| &d.undescribed) {
+                tracing::info!("corten: the routes of {module} are not in the OpenAPI document at {}: openapi = .. on the module, with that route by its path (crate::api::ApiDoc), adds them", self.path);
+            }
             document.map(|d| d.json(own_errors)).unwrap_or_default().into()
         });
     }
@@ -891,6 +982,7 @@ impl Document {
         }
         responses.insert("Failure".into(), failure);
         describe_explicit_failures(&mut self.paths, &responses);
+        each_body(&mut self.paths, |at, schema| place_refs(schema, at));
         let mut parts = json!({ "schemas": schemas, "responses": responses });
         if !self.schemes.is_empty() {
             parts["securitySchemes"] = Value::Object(self.schemes);
@@ -912,8 +1004,8 @@ const RESPONSE_REF: &str = "#/components/responses/";
 /// OpenAPI will not use `default` at an explicit status. Carry the formats from that
 /// operation's default response into each of its explicit error statuses.
 fn describe_explicit_failures(paths: &mut Map<String, Value>, defaults: &Map<String, Value>) {
-    for path in paths.values_mut() {
-        for operation in path.as_object_mut().expect("a path holds operations").values_mut() {
+    for (path, operations) in paths {
+        for (method, operation) in operations.as_object_mut().expect("a path holds operations") {
             let responses = operation["responses"].as_object_mut().expect("an operation has responses");
             let name = responses["default"]["$ref"]
                 .as_str()
@@ -934,6 +1026,7 @@ fn describe_explicit_failures(paths: &mut Map<String, Value>, defaults: &Map<Str
                     }
                     // Every concrete key takes precedence over a relay's wildcard, including
                     // an exact format carried over from the default response.
+                    // The answer's own schema first, so its references can follow it.
                     let mut schemas = vec![&entry["schema"]];
                     for format in [formats.get(media), formats.get("*/*")].into_iter().flatten() {
                         let schema = &format["schema"];
@@ -942,6 +1035,9 @@ fn describe_explicit_failures(paths: &mut Map<String, Value>, defaults: &Map<Str
                         }
                     }
                     if schemas.len() > 1 {
+                        let mut schemas: Vec<Value> = schemas.into_iter().cloned().collect();
+                        let at = body_at(path, method, &format!("responses/{status}"), media);
+                        place_refs(&mut schemas[0], &format!("{at}/anyOf/0"));
                         entry["schema"] = json!({ "anyOf": schemas });
                     }
                 }
@@ -950,8 +1046,92 @@ fn describe_explicit_failures(paths: &mut Map<String, Value>, defaults: &Map<Str
     }
 }
 
+/// Calls `each` with the schema of every body in the document, and where it is.
+fn each_body(paths: &mut Map<String, Value>, each: impl Fn(&str, &mut Value)) {
+    for (path, operations) in paths {
+        for (method, operation) in operations.as_object_mut().expect("a path holds operations") {
+            let bodies = |within: &str, body: &mut Value| {
+                for (media, entry) in body.get_mut("content").and_then(Value::as_object_mut).into_iter().flatten() {
+                    each(&body_at(path, method, within, media), &mut entry["schema"]);
+                }
+            };
+            if let Some(body) = operation.get_mut("requestBody") {
+                bodies("requestBody", body);
+            }
+            for (status, response) in operation["responses"].as_object_mut().expect("an operation has responses") {
+                bodies(&format!("responses/{status}"), response);
+            }
+        }
+    }
+}
+
+/// Where the schema of a body is in the document, as a reference to it.
+fn body_at(path: &str, method: &str, within: &str, media: &str) -> String {
+    format!("#/paths/{}/{method}/{within}/content/{}/schema", token(path), token(media))
+}
+
+/// A name as a step of a JSON Pointer in a URI's fragment (RFC 6901, 3 and 6).
+fn token(name: &str) -> String {
+    const KEPT: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS
+        .add(b' ')
+        .add(b'"')
+        .add(b'#')
+        .add(b'%')
+        .add(b'<')
+        .add(b'>')
+        .add(b'[')
+        .add(b'\\')
+        .add(b']')
+        .add(b'^')
+        .add(b'`')
+        .add(b'{')
+        .add(b'|')
+        .add(b'}');
+    percent_encoding::utf8_percent_encode(&name.replace('~', "~0").replace('/', "~1"), KEPT).to_string()
+}
+
+/// Points the references of a body's schema to itself (`#`, `#/$defs/Status`) at `at`, where the
+/// schema is in the document: a reference that starts with `#` is read from the document's root,
+/// where a schema an app wrote or generated for the body alone has nothing. A reference to what the
+/// schema does not hold (`#/components/schemas/Price`) is the document's, and one inside a schema
+/// with an `$id` is read from that schema (JSON Schema 2020-12, 8.2.1), so both stay.
+fn place_refs(schema: &mut Value, at: &str) {
+    fn walk(schema: &mut Value, root: &Value, at: &str) {
+        match schema {
+            Value::Object(map) if !map.get("$id").is_some_and(Value::is_string) => {
+                for (key, value) in map {
+                    match (key.as_str(), value) {
+                        ("$ref", Value::String(target)) => {
+                            let Some(pointer) = target.strip_prefix('#') else { continue };
+                            let decoded = percent_encoding::percent_decode_str(pointer).decode_utf8_lossy();
+                            if root.pointer(&decoded).is_some() {
+                                *target = format!("{at}{pointer}");
+                            }
+                        }
+                        // Data, not schemas.
+                        ("const" | "enum" | "default" | "example" | "examples", _) => {}
+                        // Schemas by names of the app's, which may be any of the words above.
+                        (
+                            "properties" | "patternProperties" | "dependentSchemas" | "$defs" | "definitions",
+                            Value::Object(named),
+                        ) => {
+                            named.values_mut().for_each(|schema| walk(schema, root, at));
+                        }
+                        (_, value) => walk(value, root, at),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|item| walk(item, root, at)),
+            _ => {}
+        }
+    }
+    let root = schema.clone();
+    walk(schema, &root, at);
+}
+
 /// The schema of a Problem Details document as Corten writes one, with the members a refusal
-/// of a form's input adds (`fields`, `form`).
+/// of a form's input, a well-formed JSON body that does not fit its type or a path or query
+/// parameter that does not fit its own adds (`fields`, `form`).
 fn problem() -> Value {
     json!({
         "description": "A failure, as Problem Details (RFC 9457)",
@@ -991,7 +1171,8 @@ fn snake(name: &str) -> String {
 }
 
 /// Rebase references from the schema generator at emission. Caller-supplied body schemas
-/// do not pass through here: their references can point into their own nested resources.
+/// do not pass through here: [`place_refs`] reads theirs, which can point into their own nested
+/// resources.
 fn component_refs(value: &mut Value) {
     match value {
         Value::Object(map) => {
@@ -1033,6 +1214,7 @@ pub mod __private {
             schemes: Map::new(),
             named: Vec::new(),
             own_failures: Default::default(),
+            undescribed: Vec::new(),
         }
     }
 
@@ -1138,7 +1320,12 @@ mod tests {
     #[derive(serde::Deserialize, crate::Route)]
     #[route(query)]
     struct Paging {
+        /// The page of the list,
+        /// from 1.
         page: Option<u32>,
+        /// The id to start after, a name the path has too.
+        #[doc(hidden)]
+        id: Option<u32>,
     }
 
     /// A list's order, written in its URL.
@@ -1192,7 +1379,9 @@ mod tests {
         /// In the currency asked for.
         #[route("/api/items/{id}/price", get = price)]
         pub struct ItemPrice {
+            /// The item's id.
             pub id: u32,
+            /// A currency's ISO 4217 code.
             pub currency: Option<String>,
             pub market: String,
             #[serde(default)]
@@ -1285,12 +1474,30 @@ mod tests {
         assert_eq!(
             price["parameters"],
             json!([
-                { "name": "id", "in": "path", "required": true, "schema": { "type": "integer", "format": "uint32", "minimum": 0 } },
-                { "name": "currency", "in": "query", "schema": { "type": "string" } },
+                {
+                    "name": "id",
+                    "in": "path",
+                    "required": true,
+                    "description": "The item's id.",
+                    "schema": { "type": "integer", "format": "uint32", "minimum": 0 }
+                },
+                { "name": "currency", "in": "query", "description": "A currency's ISO 4217 code.", "schema": { "type": "string" } },
                 { "name": "market", "in": "query", "required": true, "schema": { "type": "string" } },
                 { "name": "fresh", "in": "query", "schema": { "type": "boolean" } },
-                { "name": "page", "in": "query", "schema": { "type": "integer", "format": "uint32", "minimum": 0 } },
-            ])
+                {
+                    "name": "page",
+                    "in": "query",
+                    "description": "The page of the list,\nfrom 1.",
+                    "schema": { "type": "integer", "format": "uint32", "minimum": 0 }
+                },
+                {
+                    "name": "id",
+                    "in": "query",
+                    "description": "The id to start after, a name the path has too.",
+                    "schema": { "type": "integer", "format": "uint32", "minimum": 0 }
+                },
+            ]),
+            "each by its field's doc comment, a set's and a #[doc(hidden)] field's too"
         );
         assert_eq!(
             price["responses"]["200"]["content"]["application/json"]["schema"],
@@ -1514,6 +1721,106 @@ mod tests {
             operation.response_body(status, "Packet", media, json!({}));
             assert_eq!(operation.responses[status.as_str()]["content"], json!({ (media): { "schema": {} } }));
         }
+    }
+
+    /// What an argument that may be left out reads is not required, and a credential named twice is
+    /// one way to call the operation.
+    #[test]
+    fn an_optional_argument_s_header_is_not_required_and_a_credential_is_listed_once() {
+        struct Traced;
+        impl super::Argument for Traced {
+            fn describe(operation: &mut super::Operation<'_>) {
+                operation.header("x-trace", true, "");
+            }
+        }
+        let mut parameters = crate::route::__private::Parameters::default();
+        let mut schemes = serde_json::Map::new();
+        let mut operation = super::Operation {
+            method: "get",
+            parameters: &mut parameters,
+            schemes: &mut schemes,
+            security: Vec::new(),
+            body: None,
+            responses: serde_json::Map::new(),
+            own_failure: None,
+        };
+        <Option<Traced> as super::Argument>::describe(&mut operation);
+        operation.security.clear();
+        for _ in 0..2 {
+            operation.require("x-key", json!({ "type": "apiKey", "in": "header", "name": "x-key" }));
+        }
+        assert_eq!((operation.security.len(), operation.security[0].0.len()), (1, 1));
+        assert_eq!(parameters.list, [json!({ "name": "x-trace", "in": "header", "schema": { "type": "string" } })]);
+    }
+
+    /// Each status an operation states above 399 has the default failure's formats too, a 5xx as a
+    /// 4xx: one the status describes the same way is not repeated, and a relay's wildcard, which
+    /// every named type goes before, is left as it is.
+    #[test]
+    fn a_stated_failure_has_the_default_one_s_formats_once() {
+        let problem = json!({ "type": "object" });
+        let content = |media: &str, schema: &Value| json!({ "content": { media: { "schema": schema } } });
+        let json = "application/problem+json";
+        let defaults = json!({ "Own": content(json, &problem), "Relay": content("*/*", &json!({})) });
+        let mut paths = json!({
+            "/own": { "get": { "responses": {
+                "default": { "$ref": "#/components/responses/Own" },
+                "409": content(json, &problem),
+                "503": { "content": {} },
+            } } },
+            "/relay": { "get": { "responses": {
+                "default": { "$ref": "#/components/responses/Relay" },
+                "502": content("*/*", &json!({ "type": "string" })),
+            } } },
+        });
+        super::describe_explicit_failures(paths.as_object_mut().unwrap(), defaults.as_object().unwrap());
+        let responses = |path: &str| paths[path]["get"]["responses"].clone();
+        assert_eq!(responses("/own")["409"], content(json, &problem));
+        assert_eq!(responses("/own")["503"], content(json, &problem));
+        assert_eq!(responses("/relay")["502"], content("*/*", &json!({ "type": "string" })));
+    }
+
+    /// A document checked out with Windows line endings is up to date.
+    #[test]
+    fn a_document_s_line_endings_do_not_make_it_out_of_date() {
+        let dir = crate::tests::Scratch::new("openapi-lines");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("openapi.json");
+        std::fs::write(&path, "{\r\n}\r\n").unwrap();
+        super::sync(&path, "{\n}\n");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\r\n}\r\n");
+    }
+
+    /// OpenAPI ignores a parameter for each of these headers, however it is written, so none is
+    /// described as one.
+    #[test]
+    fn a_header_openapi_ignores_is_refused_as_a_parameter() {
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        let mut parameters = crate::route::__private::Parameters::default();
+        let mut schemes = serde_json::Map::new();
+        let mut operation = super::Operation {
+            method: "get",
+            parameters: &mut parameters,
+            schemes: &mut schemes,
+            security: Vec::new(),
+            body: None,
+            responses: serde_json::Map::new(),
+            own_failure: None,
+        };
+        for name in ["accept", "Content-Type", "AUTHORIZATION"] {
+            assert!(catch_unwind(AssertUnwindSafe(|| operation.header(name, true, ""))).is_err(), "{name}");
+        }
+        operation.header("x-request-id", false, "");
+        assert_eq!(parameters.list, [json!({ "name": "x-request-id", "in": "header", "schema": { "type": "string" } })]);
+    }
+
+    /// `~` and `/` are the two characters a JSON Pointer's step escapes, `~` first (RFC 6901 3), and
+    /// a path's braces are encoded in a URI's fragment.
+    #[test]
+    fn a_path_is_one_step_of_a_reference() {
+        assert_eq!(super::token("/~ash/{id}"), "~1~0ash~1%7Bid%7D");
+        assert_eq!(super::token("~1"), "~01");
     }
 
     /// A feed is described as server-sent events, which no route in the tested document answers
