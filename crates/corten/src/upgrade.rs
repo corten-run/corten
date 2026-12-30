@@ -192,7 +192,7 @@ impl Upgrade {
         });
         let Some(on) = on else {
             return Err(Error::corten(
-                "this connection cannot switch protocols: an HTTP/1.1 connection served by corten::serve can (not HTTP/2, not a test's app.test())",
+                "this connection cannot switch protocols: an HTTP/1.1 connection of corten::serve or a corten::Server can (not HTTP/2, not a test's app.test())",
             )
             .with_status(StatusCode::BAD_REQUEST));
         };
@@ -496,9 +496,9 @@ pub(crate) struct TunnelCommit(Registered);
 /// against the request as it came over the wire ([`Offer::accepts`]); one that changes any of
 /// them starts nothing. A 101 with a helper's marker (Corten's, or in tests that of hyper's
 /// reference connection) that does not commit its own request's switch starts nothing and is
-/// replaced with a refusal ([`has_commit`]). One that
-/// carries its own connection's valid marker and also a marker of the other connection's kind
-/// commits by its own; the foreign marker authorizes nothing and starts nothing.
+/// replaced with a refusal. One that carries its own connection's valid marker and also a marker
+/// of the other connection's kind commits by its own; the foreign marker authorizes nothing and
+/// starts nothing.
 #[derive(Clone)]
 struct Commit(Native, Selection, Subprotocol);
 
@@ -672,17 +672,6 @@ impl Drop for Offered {
     fn drop(&mut self) {
         drop(self.native.0.close());
     }
-}
-
-/// Whether a 101 carries a helper's marker (Corten's, or in tests that of hyper's reference
-/// connection): on HTTP/1.1 its access event waits for the connection, which sends it as this
-/// request's switch or replaces it ([`Commit`]).
-pub(crate) fn has_commit<B>(res: &http::Response<B>) -> bool {
-    #[cfg(test)]
-    if res.extensions().get::<HyperCommit>().is_some() {
-        return true;
-    }
-    res.extensions().get::<Commit>().is_some()
 }
 
 impl<W, H: Default> Offer<W, H> {
@@ -930,7 +919,7 @@ fn rounds(state: &mut [u32; 5], words: &[u32; 20], k: u32, mix: impl Fn(u32, u32
 /// flushed through the transport (`docs/design.md#limit-protocol-switch`).
 /// The callback gets its own [`Signal`]. It and its clones observe [`crate::Abort::Shutdown`]
 /// at process drain, at the stop of the server that accepted the connection (the `stop` a
-/// [`crate::Server`] was given with the app or its router), or when that server's serving
+/// [`crate::Server`] was given), or when that server's serving
 /// future is dropped while the process goes on (a `tokio::select!` or a timeout around
 /// [`crate::serve`]), even after the callback returns. Shutdown does not wait for the callback.
 ///

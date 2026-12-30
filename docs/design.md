@@ -8504,11 +8504,14 @@ rules something out.
     `App::access_log(true)` emits an `INFO` event with target `corten::access`, with method,
     path without the query, the route that answered when one did, final status, final body's known size
     (or `"stream"`) and elapsed time until the response is ready. A final informational status
-    replaced by an empty `500` is logged as `500` with zero bytes. This includes a `101` to an
-    ordinary HTTP/1.0 request on Corten's connection. For a `101` to a switch request or an answer
+    replaced by an empty `500` is logged as `500` with zero bytes. For a `101`, or an answer
     that would open a `CONNECT` tunnel, the own connection can still replace the status. The
-    router defers the event until the connection knows the final status
-    ([Choice 78](#choice-own-http1)); the event records it once, with zero bytes. A response
+    router leaves the event in the answer's extensions until the connection knows the final status
+    ([Choice 78](#choice-own-http1)); the event records it once, with zero bytes, in the tracing
+    span the router answered in, if there was one. Where no connection of Corten's settles that answer (a tower
+    service around the router replaced it or edited its status, another server has it, or its
+    connection failed before writing the head), the event is written as the answer's last copy
+    drops, with the router's own status, which is what the line of any other answer has there. A response
     future dropped before it is ready writes nothing; a ready response's line is not changed by a later
     disconnect. It sees the host check's
     `421` and `400`, cross-site refusals, error-page replacements, conditional `304`s, compression and
@@ -8517,8 +8520,7 @@ rules something out.
     a `1xx`, a `2xx` to `CONNECT`) counts zero. The existing subscriber still owns formatting,
     escaping and routing, including a filter on the line's fields: the check before a request
     names them. No access-log format or dependency is added. With logging off, the wrapper is
-    absent: it reads no clock and keeps no route. Corten's own HTTP/1.0 requests carry a marker
-    so an enabled wrapper can distinguish their status rule from hyper's.
+    absent: it reads no clock and keeps no route.
     Ordinary enabled requests keep the route beside the answer's future, without a response
     extension, second wrapper or URI clone; the route's name is the router's own `Arc<str>`,
     counted, not copied. Only an app with tower layers
@@ -8604,11 +8606,13 @@ rules something out.
     1.100.0 and Callgrind 3.24.0 (no allocator preload). Three 1,200-minus-200 pairs per route and
     subscriber setting alternated commit order. `0a90cf296` is the request-bodies merge base,
     `3996135e7` is the immediate parent of `c4bc4b1cd`, and `d170f412a` changes the access check.
-    The GET skips the second method comparison, and only native offers and CONNECT requests
-    marked by the own connection need the response-status check for deferral. An ordinary GET
-    still looks for its marker before the extractor could take it. Neither measured route has
-    a native marker. These figures are instructions per request, median [min, max], not socket
-    or output costs, and are compared within this run, not against the older toolchain:
+    At `d170f412a` the GET skipped the second method comparison, and only native offers and
+    CONNECT requests marked by the own connection needed the response-status check for deferral;
+    an ordinary GET looked for its marker before the extractor could take it, and neither measured
+    route had one. Since 2026-12-29 no request is asked for a marker but a `CONNECT`: the event of
+    every `101` waits for the connection. These figures are instructions per request, median
+    [min, max], not socket or output costs, and are compared within this run, not against the
+    older toolchain:
 
     | Route | Access event | `0a90cf296` | `3996135e7` | `c4bc4b1cd` | `d170f412a` |
     | --- | --- | ---: | ---: | ---: | ---: |
@@ -8670,7 +8674,13 @@ rules something out.
     route tool's call and its event (the tool, a call the endpoint's deadline ends, a path an
     API answers) by `a_route_tool_s_call_writes_its_event_under_the_access_log` and
     `a_route_tool_s_call_its_route_did_not_answer_writes_what_is_known`, and what it costs, at
-    `e4a0955de8` against `9c8dc5d90d` as above (the other costs were not taken again).
+    `e4a0955de8` against `9c8dc5d90d` as above (the other costs were not taken again);
+    2026-12-29, one event for each `101` of a router inside a tower service, where the service
+    keeps, replaces, edits or copies the answer, calls the router on another task or rebuilds the
+    request, each in the service's span, by
+    `access_logging_counts_a_101_once_whatever_a_service_around_the_router_does`
+    at `3fd35f1782` (the costs were not taken again: the event waits for a `101` or a `CONNECT`
+    alone, and any other request does one marker look less).
 
 62. <a id="choice-changelog-fragments"></a>**Unreleased changelog entries are per-change
     Markdown bullets.** Pull requests add separate files rather than edit the same list. The
@@ -13957,10 +13967,11 @@ rules something out.
     finished answer may flush; at shutdown or idle expiry a still-pending readiness sends empty
     503 with private no-store and closes. A complete head that is ready on the boundary may
     dispatch. Corten drops response trailers and uses standard reason phrases. It never changes a
-    raw 101 into a switch without the required acceptance: CONNECT gets 501, an HTTP/1.0 or
-    unmarked HTTP/1.1 switch offer gets an empty 500 and a closing connection, and an App request
-    without an HTTP/1.1 offer sends its head and closes. Standalone ignores unmarked upgrade offers
-    and replaces a service 101 with an empty 500 and a closing connection.
+    raw 101 into a switch without the required acceptance: CONNECT gets 501, and any other
+    request an empty 500 and a closing connection, whether it offered a switch or not. The only
+    101 sent is a committed switch, by one rule for App and standalone: a 101 to a client that
+    asked for no switch names a protocol nobody will speak. Standalone makes the same offer, and
+    a Corten router inside the service is what can take it.
 
     Batching is the default. `App::strict_pipelining(true)` makes each next handler wait for the
     previous final answer to be written and flushed. It does not prove that the client read the
@@ -14167,7 +14178,9 @@ rules something out.
     channel's sender is dropped, where the type of a `corten::live` stream does not say whether
     it ends);
     platform (RFC 9110 and RFC 9112 for the tunnel boundary and differences
-    from hyper, and RFC 9931 for closing refused CONNECT); platform (RFC 9110 section 15.2 and
+    from hyper, and RFC 9931 for closing refused CONNECT); platform (RFC 9110 section 7.8: a server
+    must not switch to a protocol the client did not offer, and ignores `Upgrade` in an HTTP/1.0
+    request); platform (RFC 9110 section 15.2 and
     RFC 1122 section 4.2.2.13 for the FIN probe, and Linux's `tcp_reset`, which leaves `EPIPE` in
     `SO_ERROR` for a socket that has read its peer's FIN); platform (RFC 9112 sections 6.3 and
     9.6 and RFC 9110 section 8.6 for the answer heads tightened past the reference); reasoned
@@ -14290,7 +14303,9 @@ rules something out.
     without a waker that clears readiness after a short read (use it instead); an app is found
     to need the plain look on a kqueue platform (read Tokio's guard there and measure it).
 
-    Last checked: 2026-12-26, the two always-inlined reads at `b955dc5a11`, each attribute alone,
+    Last checked: 2026-12-29, RFC 9110 section 7.8 for the one rule for a `101`, as built at
+    `733793ce7e`; 2026-12-26, the
+    two always-inlined reads at `b955dc5a11`, each attribute alone,
     the cost by function and the sizes at `d639d3f344`, and how long a `live_watch` stream
     outlives its client, unmarked and marked, at `d639d3f344`; 2026-12-25, the marked-body FIN controls and wrapper propagation for [#3699 A relayed event stream keeps its upstream request open for up to a minute after the client closes, and an app cannot say that the stream ends with its client](https://github.com/corten-run/corten/issues/3699) at `f76e1cf57859`; 2026-12-05,
     the default waiver, hosted Request Cost and live-byte comparison at
@@ -18264,17 +18279,18 @@ by design; where it is known, a limit says what would lift it or why it is so.
     Details), and a panic is logged and answered 500 (plain, or the API's JSON under its prefix).
     This limit is on routes served by `App`.
 13. <a id="limit-protocol-switch"></a>Corten's `Upgrade` extractor switches WebSockets or
-    relays only over HTTP/1.1 on the connection of an `App`: one `serve` serves, or one a
-    `Server` is given as the app or as the router taken out of it (`corten::Serve`). A router
+    relays only over HTTP/1.1 on a connection of Corten's: that of an app `serve` serves, or of a
+    `Server` given the app, the router taken out of it (`corten::Serve`) or a tower
+    service that holds such a router. A router
     alone is offered no tunnel: the connection refuses its `CONNECT`, as a tower service's,
     before the router or a layer around it has the request, since `App::connect`'s handler may
-    open its connection to the target before it asks for the tunnel. A `Server` given a tower
-    service refuses protocol switches,
-    also where the service holds a Corten router,
-    and HTTP/2's extended `CONNECT` is not supported. Handing off for such a service is designed
-    ahead of its code in [Router layers](router-layers.md#protocol-handoff-without-app); its
-    first step, the stop a callback's `Signal` hears of (below), is built, and until another
-    lands the rest of this Limit stands as written. On
+    open its connection to the target before it asks for the tunnel. A tower service with no
+    Corten router switches nothing: the extractor it may call answers `500` for want of the
+    stages that hold a switch to the app's origins. That guards against a mistake, not against a
+    service that puts an `App`'s `Signal` in the request on purpose, which is then held to that
+    app's origins. HTTP/2's extended `CONNECT` is not
+    supported. Tunnels for a `Server`'s service or router are designed
+    ahead of their code in [Router layers](router-layers.md#protocol-handoff-without-app). On
     Corten's connection a helper's work starts only for the final 101 the connection sends after
     middleware. It must carry this request's `Switch` and the helper's selection; a `Switch`
     dropped, replaced or lost to an error or a panic starts nothing. An invalid helper 101 gives

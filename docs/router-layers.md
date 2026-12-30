@@ -273,7 +273,7 @@ of a relay that says `unchecked_origin` takes it (`stage::UncheckedOrigin`):
 | `ClientZone` (optional only) | `deadline` | Yes | No | No | `App::client_zone`, read from the signal |
 | `Nonce` | `deadline` | No | No | No | The stage that makes the signal makes the nonce's slot |
 | `Req` | Both | No | No | No | A page's context: its notice cookie, nonce, layout and error page. It is what a handler redirects with, and its cookies are gone where the check is |
-| `Upgrade` | Both | Yes | No | No, until [handoff](#handoff-steps) step 4 decides it | A protocol switch is held to what a write is, with the scope's origins; the standalone `Server` refuses switches until handoff step 2 |
+| `Upgrade` | Both | Yes | No | No, until [handoff](#handoff-steps) step 4 decides it | A protocol switch is held to what a write is, with the scope's origins; it is offered on the standalone `Server` too (handoff step 2) |
 | `LiveSince`, `feed::Since` | Both | Yes | No | No | A live stream or a feed needs the signal and the app's shutdown, and is one client's |
 | `Option<T>`, `Result<T, T::Rejection>` | What `T` keeps | As `T` | No | As `T` | |
 | An app's own extractor | Both, unless the app implements a word's trait for it | Yes, unless the app implements `stage::WithoutSameOrigin` for it | No | No, unless the app implements `stage::Standalone` for it | It is given the request's parts, or the whole request |
@@ -517,9 +517,10 @@ and until HttpArena has answered the entry keeps the default stages and `/pipeli
 
 This section answers
 [#3048 Design protocol handoff for standalone Server](https://github.com/corten-run/corten/issues/3048).
-Like the rest of the page it is a design: only its first step, the stop path, is built
-([Handoff steps](#handoff-steps)), and the standalone `Server`, which is a `Server` given a
-tower service, still refuses `CONNECT` and never sends a `101`. A `Server` given an `App` or
+Like the rest of the page it is a design. Its first two steps, the stop path and switches, are
+built ([Handoff steps](#handoff-steps)), and the standalone `Server`, which is a `Server` given a
+tower service, still refuses `CONNECT`; "today" below is the commit named at the end of this
+paragraph. A `Server` given an `App` or
 the `Router` taken out of one is not standalone in this page's sense: it serves them on the
 app's connection ([Built beside the steps](#built-beside-the-steps))
 ([design Limit 13](design.md#limit-protocol-switch)). File and line references are all at
@@ -1145,6 +1146,26 @@ to the issue that stays open for them.
    (`docs/guide/app.md:3403-3404`), its access-log paragraph, where "a `101` sent as such"
    is then only a committed switch (`docs/guide/app.md:571-575`), and the comment on the
    commit's arm (`h1.rs:2038-2039`).
+
+   Built. The standalone connection reads a head as `App`'s does, so it keeps the offer while
+   the head waits for the service, and its answer check is gone. A `101` that commits no
+   switch goes through the one commit on both connections. On HTTP/1.0, which has no switch,
+   the encoder puts the empty `500` in its place as before, now on a standalone connection too,
+   so that one answer there has no `Cache-Control` line where it had one. The access event of
+   every `101` travels with the answer to the connection, which writes it with the status it
+   sends, and is written with the router's own status if a service around the router drops it.
+   37 of the switch tests in `tests/h1_switch.rs` run a second time with the app's
+   router a tower service on a `Server` (`behind_a_service`).
+
+   Reading: counted, `3fd35f1782` against `eaa42406a7`, instructions a request, medians of five
+   windows. `server-tower-get` 6,740 to 6,631 (-1.62%), its answer check gone; the 14 other cases
+   read are lower too, by 0.02% to 0.33%, and `get-10-log-own` by 2.78% and two allocations, since
+   an HTTP/1.0 request no longer carries a marker for the access log. The kit has no case for two
+   requests, read with copies of it. A WebSocket switch through a router in a tower service costs
+   34,967 and 29 allocations, where `switch-own` on `App` costs 34,120 and 28; the base refused it.
+   An offer that nothing takes (`Upgrade: websocket` to a service with no Corten router, answered
+   `200`) costs 9,529 where it cost 8,176, 1,353 more (+16.5%), and 7 allocations where it made 3:
+   the connection now makes the offer, as `App`'s does, before it can know that no route takes it.
 3. Tunnels on `Server`, and one rule for the offer. The transport's `CONNECT` branch goes
    (`security.rs:2834-2837`), and the `tunnels` setting with it: every connection makes the
    tunnel offer for every HTTP/1.1 authority-form `CONNECT` (item 1 of
@@ -1387,8 +1408,9 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    has no content (RFC 9110 9.3.6); the target is authority form (RFC 9112 3.2.3); a refused
    `CONNECT` closes (RFC 9931 section 8); the WebSocket handshake (RFC 6455 4.2). Each as
    the code and [design Choice 78](design.md#choice-own-http1) cite it; none was read again
-   for this page. That a server does not switch to a protocol the client did not offer
-   (RFC 9110 7.8) is from memory of the text, and step 2 reads it before it relies on it.
+   for this page. That a server does not switch to a protocol the client did not offer is
+   RFC 9110 7.8's MUST NOT, read for step 2 on 2026-12-29. So is what the same section says of
+   HTTP/1.0, whose `Upgrade` line a server MUST ignore.
 3. Reasoned: admission in one place cannot disagree with itself; a tunnel's admission is a
    type a service cannot name, so it cannot forge one; a switch's admission is a check at
    run time, the deadline stage's context (`upgrade.rs:161-164`), which a service with no
@@ -1486,13 +1508,11 @@ Medians of 12 pairs, the three builds in turn on one host of 32 processors, one 
 each build: a diagnostic, not a gate. Instructions are about 1% more in both. The first form of
 the copies (`1f2130967a`), on another such host, read -1.95% to +0.53%.
 
-What it takes from the steps above. Of step 2, one half of the first of its two breaking
-notes: a Corten router given to a `Server` now switches, since it is served on `App`'s
-connection, which makes the offer and commits already, and its callback hears that server's
-stop (step 1). A router inside a service on a `Server` is still a tower service to it: no
-offer is made, and a route that takes `Upgrade` answers `400`. So step 2 keeps all it lists:
-the standalone connection's offer and commit, the one rule for a `101`, and `Server`'s answer
-check going. Step 3 is as it was: no service on a `Server` is asked about a `CONNECT`.
+What it took from the steps above. Of step 2, one half of the first of its two breaking
+notes: a Corten router given to a `Server` switches, since it is served on `App`'s
+connection, which made the offer and committed already, and its callback hears that server's
+stop (step 1). A router inside a service on a `Server` switches since step 2, on the
+standalone connection. Step 3 is as it was: no service on a `Server` is asked about a `CONNECT`.
 
 Reading: measured. A router given to a `Server` changes connection, so its connection's task
 and the service in it are other types (1,232 bytes to 1,024 optimized, in a task cell of 1,408
@@ -1543,6 +1563,14 @@ gives the counts and the cycles.
    `CONNECT` on each, the drain's bound, whether a relay reads the same request through
    each, and clones of one router on two servers: the work, the kept pages and the live
    streams of each at the stop of one, and the router served again.
+7. 2026-12-29, step 2 as built: RFC 9110 7.8, read in the RFC Editor's text; the counts of the
+   step's record; and, by test on a `Server` given a tower service with a Corten router in it,
+   37 of the switch tests of `tests/h1_switch.rs`, the callback's signal at that server's stop, at its
+   serving future dropped and during its drain, the socket's close when the callback drops it
+   after the server has returned, an offer that waits for the service (its later bytes, the stop,
+   the idle expiry), and one access event for each `101`. The cycles of a tower service's request,
+   plain and with an offer that nothing takes, are on
+   [#3821 Switch protocols for a tower service on a Server](https://github.com/corten-run/corten/pull/3821).
 
 ## The order it is built in
 

@@ -1147,7 +1147,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// Returns true if a transport refusal has already been written and the connection must close.
     #[inline(never)]
     fn receive(&mut self, held: &mut impl PendingHead) -> Result<bool, Refusal> {
-        if let Some((asked, received)) = self.parse::<_, false>(&mut ReceiveHead)? {
+        if let Some((asked, received)) = self.parse(&mut ReceiveHead)? {
             let Ok(req) = received.into_inner();
             if let Some(status) = crate::security::transport_refusal(&req) {
                 let mut headers = HeaderMap::new();
@@ -1163,7 +1163,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// Dispatches a complete head in place. Only the handler's future and the facts needed to
     /// write its answer leave here, not another copy of the request's parts.
     #[inline(never)]
-    fn parse<S: tower_service::Service<http::Request<Body>>, const SWITCHES: bool>(
+    fn parse<S: tower_service::Service<http::Request<Body>>>(
         &mut self,
         service: &mut S,
     ) -> Result<Option<(Asked, S::Future)>, Refusal> {
@@ -1273,19 +1273,14 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         };
         #[cfg(test)]
         DEFERRED_HEADS.set(DEFERRED_HEADS.get() + usize::from(head.held));
-        // The thread's spare map, which a request before this one gave back. One the head already
-        // put a value in (an HTTP/1.0 request's) keeps its own.
-        if head.parts.extensions.is_empty() {
-            head.parts.extensions = head::spare_extensions();
-        }
+        // The thread's spare map, which a request before this one gave back. The head has put
+        // nothing in the map it was made with.
+        debug_assert!(head.parts.extensions.is_empty());
+        head.parts.extensions = head::spare_extensions();
         // Noted for the service's call with the request alone, until it returns or unwinds, and
         // the field lines with it.
         let mut forget = Forget::note(head.names, head.held);
-        if SWITCHES {
-            head.offer(&mut self.switch, self.tunnels);
-        } else if let Some(said) = &mut body {
-            said.switches = false;
-        }
+        head.offer(&mut self.switch, self.tunnels);
         // A refused head returned above; the arm for one is that answer again, not a panic.
         let (parts, keep_alive) = match built {
             Ok(Head { parts, keep_alive, .. }) => (parts, keep_alive),
@@ -2250,6 +2245,9 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                     // a task still holds, and that task's read fails.
                     self.feed = None;
                     self.ends = true;
+                    if let Some(access) = answer.extensions_mut().remove::<crate::access::Deferred>() {
+                        access.write(head::final_status(answer.status(), asked.http11));
+                    }
                 }
                 answering.set(None);
                 return Poll::Ready(Ok(self.write_head::<false>(answer, asked, closing, turn, policy)));
@@ -2474,19 +2472,15 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                         // HTTP without closing the transport, so do not add a `close` option.
                         asked.keep_alive = true;
                         if let Some(access) = access {
-                            access.write(answer);
+                            access.write(answer.status());
                         }
                         return Ok(());
                     }
                     refuse(answer, StatusCode::BAD_REQUEST, None)
                 }
-                // A 101 to a request that offered no switch goes as it is, unless it carries a
-                // helper's marker: that is another request's switch.
-                _ if crate::upgrade::has_commit(answer) => refuse(answer, StatusCode::INTERNAL_SERVER_ERROR, INVALID),
-                _ => {
-                    self.feed = None;
-                    return Ok(());
-                }
+                // The request offered no switch, so no 101 answers it: neither one that carries
+                // another request's switch nor one written without Corten's helper.
+                _ => refuse(answer, StatusCode::INTERNAL_SERVER_ERROR, INVALID),
             }
         };
         self.switch = None;
@@ -2494,7 +2488,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
         self.ends = true;
         self.unkept = true;
         if let Some(access) = access {
-            access.write(answer);
+            access.write(answer.status());
         } else if let Some(warning) = warning {
             tracing::warn!(target: "corten::h1", app_status = status.as_u16(), wire_status = answer.status().as_u16(), "{warning}");
         }
@@ -3197,7 +3191,7 @@ where
                         // What `parse` gave ends with this statement, before the refusal's wait:
                         // matched there, it was kept across that wait, with room of its own for a
                         // request and its handler's future in every connection's future.
-                        let refusal = match conn.parse::<_, true>(&mut service) {
+                        let refusal = match conn.parse(&mut service) {
                             Ok(Some(started)) => {
                                 // Whether a plan answered the request just called for, or its held
                                 // lines went in its map: read here, not in `parse`, whose answer
@@ -3874,7 +3868,7 @@ mod tests {
         conn.defers = head::READS_PLANNED;
         conn.planned = ANSWERED;
         conn.inbox = Inbox::holding(b"GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: probe\r\n\r\n");
-        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.parse::<_, false>(&mut Panics).map(drop)));
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.parse(&mut Panics).map(drop)));
         let unwound = unwound.expect_err("the service's call unwound through the parse");
         assert_eq!(unwound.downcast_ref::<&str>(), Some(&"the service panics"), "noted and held for the call");
         assert_eq!(NAMES.get(), 0);
@@ -3903,8 +3897,7 @@ mod tests {
         PLANNED.set(0);
         conn.planned = ANSWERED;
         conn.inbox = Inbox::holding(b"GET / HTTP/1.1\r\nHost: localhost\r\nUser-Agent: probe\r\n\r\n");
-        let unwound =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.parse::<_, false>(&mut FillsThenPanics).map(drop)));
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| conn.parse(&mut FillsThenPanics).map(drop)));
         let unwound = unwound.expect_err("the service's call unwound through the parse");
         assert_eq!(unwound.downcast_ref::<&str>(), Some(&"the service panics after the fill"));
         assert_eq!(PLANNED.get(), 0, "no fill is noted for another connection");
