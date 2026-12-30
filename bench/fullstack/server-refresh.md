@@ -67,6 +67,58 @@ Held by an upstream requirement:
 These are inputs to future builds: do not read a change in one of these rows across this date as
 Corten's or the runner's. Saved results keep theirs, and this makes no performance claim.
 
+## TypeScript 7 and the JavaScript apps, 2026-12-30
+
+All six JavaScript apps move to TypeScript
+[7.1.2](https://www.npmjs.com/package/typescript/v/7.1.2) (2026-12-17T21:07Z): Next.js, React Router
+and TanStack Start from 5.9.3, and Astro, Nuxt and SvelteKit from 6.0.3. No app is held back. Only
+Next.js type-checks while it builds. TypeScript 7 no longer has the compiler API that `next build`
+used, and Next.js 16.5.3 runs `tsc` itself instead. The other five builds compile TypeScript with
+their own tools. The compiler brings one new package per platform, `@typescript/typescript-*`, and no
+install script.
+
+Three apps' tests called that API to compile a page. React Router's and TanStack Start's now use
+Vite's transform, and Next.js's use Next's own.
+
+The compiler changes nothing that Nuxt, React Router, TanStack Start or Next.js sends to a browser:
+the built client files are the same as before, apart from the identifiers Next.js makes for each
+build. React Router's image is 11.4 MB larger, since `npm prune --omit=dev` keeps the compiler, an
+optional peer of its server packages. The server does not load it.
+
+These also move:
+
+- **Astro** 7.5.4 to [7.5.5](https://github.com/withastro/astro/releases/tag/astro%407.5.5)
+  (2026-12-29T21:57Z), with `@astrojs/runtime` 0.1.7 (2026-12-29T21:57Z). It now escapes `<` in
+  dynamic attribute values. The client files are unchanged.
+- **SvelteKit**'s Svelte 5.63.0 to
+  [5.64.0](https://github.com/sveltejs/svelte/releases/tag/svelte%405.64.0) (2026-12-30T13:57Z). It
+  writes interpolated attributes straight into the server's template and skips a cleanup walk when a
+  page has nothing to clean up. The client's scripts are 122,021 bytes instead of 121,358. aria-query
+  and axobject-query leave the lock. Client Heavy's Svelte keeps the 72-hour wait.
+- **React Router** and **TanStack Start** take isbot 5.2.11 (2026-12-29T19:08Z), from 5.2.10 and
+  5.2.8: new patterns for the check each page request makes.
+- **Nuxt**'s tracer takes minimatch 11.0.31 (2026-12-29T16:50Z), past
+  [GHSA-p9q2-3w37-w9wr](https://github.com/isaacs/minimatch/security/advisories/GHSA-p9q2-3w37-w9wr),
+  with `@isaacs/nonrecursive-glob-match` 1.1.14 (2026-12-28T22:05Z). It runs only while the app
+  builds.
+
+Do not read a change in Astro's, SvelteKit's, React Router's or TanStack Start's rows across this
+date as Corten's or the runner's.
+
+Still held on 2026-12-30, each by the newest release of the package that asks for it, and each used
+only while the app builds:
+
+- Astro's css-what 7 and domutils 3: svgo 4.1.0 asks for css-what `^7.0.0` and css-select `^6.0.0`.
+  Only css-select 7.0.0 takes the fixed versions.
+- Nuxt's minimatch 10
+  ([#2310 Nuxt's archiver build dependency still requires minimatch 10 through readdir-glob 3](https://github.com/corten-run/corten/issues/2310)):
+  nitropack 2.14.0 asks for archiver `^8.0.0`, and archiver 8.0.0 for readdir-glob `^3.0.0`.
+- Nuxt's tar 7
+  ([#2686 Nuxt benchmarks still resolve tar 7 through node-pre-gyp after the compatible security refresh](https://github.com/corten-run/corten/issues/2686)):
+  `@vercel/nft` 1.11.23 asks for node-pre-gyp `^2.0.0`, and node-pre-gyp 2.0.3 for tar `^7.4.0`.
+
+These are inputs to future builds. Saved results keep theirs, and this makes no performance claim.
+
 ## Ruby 4.1.0 and Nuxt's node-forge, 2026-12-29
 
 Both Rails apps move from Ruby 4.0.10 to [4.1.0](https://github.com/ruby/ruby/releases/tag/v4.1.0)
