@@ -21,7 +21,7 @@ does not keep it: [Handoff steps](#handoff-steps)); until then its
 its `without(..)` names, or, with `unstaged`, none.
 
 It answers
-[#3047 Design a typed router that is safe to serve without App](https://github.com/corten-run/corten/issues/3047)
+[#3047 Serve a typed router without App: Router::of(policy)](https://github.com/corten-run/corten/issues/3047)
 and steps 2 to 5 of
 [#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030).
 The goal is that an app composes only what it uses, with `App` the default composition and no

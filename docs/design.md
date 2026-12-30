@@ -3052,7 +3052,7 @@ rules something out.
     and comparing a path with some of the app's routes and not all.
 
     `Router::of(policy)` serves an API with no `App`
-    ([#3047 Design a typed router that is safe to serve without App](https://github.com/corten-run/corten/issues/3047)).
+    ([#3047 Serve a typed router without App: Router::of(policy)](https://github.com/corten-run/corten/issues/3047)).
     It is an `App` that holds nothing but its APIs, marked while its router is built: every route
     takes the stack, the stage future and the connection it takes in an app, the deadline and the
     body limit start from an app's defaults, and no request reads the mark. It has none of Corten's own
