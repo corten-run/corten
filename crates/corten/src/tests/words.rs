@@ -3,7 +3,7 @@
 //! tables in docs/router-layers.md, and the startup refusals of guarantees 5 and 9.
 
 use super::*;
-use crate::stage::{UncheckedOrigin, WithoutDeadline, WithoutErrorPages, WithoutSameOrigin};
+use crate::stage::{Standalone, UncheckedOrigin, WithoutDeadline, WithoutErrorPages, WithoutSameOrigin};
 
 /// An API whose routes name each word, beside one that names none.
 #[crate::routes(api = WordsApi)]
@@ -525,6 +525,7 @@ trait Keeps {
     const WITHOUT_ERROR_PAGES: bool = false;
     const WITHOUT_SAME_ORIGIN: bool = false;
     const UNCHECKED_ORIGIN: bool = false;
+    const STANDALONE: bool = false;
 }
 
 struct Deadline<T: ?Sized>(std::marker::PhantomData<T>);
@@ -555,8 +556,16 @@ impl<T: ?Sized + UncheckedOrigin> Unchecked<T> {
 }
 impl<T: ?Sized> Keeps for Unchecked<T> {}
 
-/// `(WithoutDeadline, WithoutErrorPages, WithoutSameOrigin, UncheckedOrigin)` for a reader.
-type Row = (bool, bool, bool, bool);
+struct Lone<T: ?Sized>(std::marker::PhantomData<T>);
+#[allow(dead_code)]
+impl<T: ?Sized + Standalone> Lone<T> {
+    const STANDALONE: bool = true;
+}
+impl<T: ?Sized> Keeps for Lone<T> {}
+
+/// `(WithoutDeadline, WithoutErrorPages, WithoutSameOrigin, UncheckedOrigin, Standalone)` for a
+/// reader.
+type Row = (bool, bool, bool, bool, bool);
 
 /// A reader's [`Row`].
 macro_rules! row {
@@ -566,6 +575,7 @@ macro_rules! row {
             Pages::<$ty>::WITHOUT_ERROR_PAGES,
             Site::<$ty>::WITHOUT_SAME_ORIGIN,
             Unchecked::<$ty>::UNCHECKED_ORIGIN,
+            Lone::<$ty>::STANDALONE,
         )
     };
 }
@@ -633,7 +643,8 @@ fn impls_of(trait_names: &[&str]) -> std::collections::BTreeSet<String> {
 #[test]
 fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
     // (reader, a route without the deadline may take it, one without the error page may, one
-    // without the same-origin check may, one that leaves that check to the server behind it may).
+    // without the same-origin check may, one that leaves that check to the server behind it may, a
+    // `standalone` module may).
     #[cfg_attr(not(feature = "feed"), allow(unused_mut))]
     let mut rows: Vec<(&str, Row)> = vec![
         ("Params", row!(crate::Params<ApiItem<'static>>)),
@@ -663,52 +674,52 @@ fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
         ("Result", row!(Result<crate::Signal, std::convert::Infallible>)),
         // A reader of the head is a reader of the whole request too (`FromRequest` for every
         // `FromRequestParts`), and its row is its own.
-        ("T", (true, true, true, false)),
+        ("T", (true, true, true, false, false)),
     ];
     #[cfg(feature = "json")]
     rows.extend([("Json", row!(crate::Json<()>)), ("Violations", row!(crate::security::Violations))]);
     #[cfg(feature = "feed")]
     rows.push(("Since", row!(corten_feed::Since)));
     // But for the closed list of what a relay's handler takes, which has the readers alone.
-    assert_eq!(row!(Option<crate::Signal>), (false, true, true, false));
+    assert_eq!(row!(Option<crate::Signal>), (false, true, true, false, true));
     assert_eq!(row!(Option<crate::Req>), row!(crate::Req));
-    assert_eq!(row!(Result<http::Uri, std::convert::Infallible>), (true, true, true, false));
+    assert_eq!(row!(Result<http::Uri, std::convert::Infallible>), (true, true, true, false, true));
     assert_eq!(row!(Option<crate::Caller<Viewer>>), row!(crate::Caller<Viewer>));
     let expected: Vec<(&str, Row)> = vec![
-        ("Params", (true, true, true, true)),
-        ("State", (true, true, true, true)),
-        ("Method", (true, true, true, true)),
-        ("Uri", (true, true, true, true)),
-        ("Version", (true, true, true, true)),
-        ("Signal", (false, true, true, true)),
-        ("Bytes", (false, true, true, false)),
-        ("String", (false, true, true, false)),
-        ("Body", (false, true, true, false)),
-        ("Form", (false, true, true, false)),
-        ("Upload", (false, true, true, false)),
-        ("HeaderMap", (true, true, false, false)),
-        ("Request", (false, false, false, false)),
-        ("RelayRequest", (false, false, false, true)),
-        ("Caller", (true, false, false, false)),
-        ("ConnectionInfo", (true, true, false, false)),
-        ("ClientIp", (false, true, false, false)),
-        ("ClientZone", (false, true, false, false)),
-        ("Nonce", (false, true, true, false)),
-        ("Req", (false, false, true, false)),
-        ("Upgrade", (false, false, false, false)),
-        ("LiveSince", (false, false, false, false)),
-        ("Option", (true, true, true, false)),
-        ("Result", (false, true, true, false)),
-        ("T", (true, true, true, false)),
-        ("Json", (false, true, true, false)),
-        ("Violations", (false, true, true, false)),
-        ("Since", (false, false, false, false)),
+        ("Params", (true, true, true, true, true)),
+        ("State", (true, true, true, true, true)),
+        ("Method", (true, true, true, true, true)),
+        ("Uri", (true, true, true, true, true)),
+        ("Version", (true, true, true, true, true)),
+        ("Signal", (false, true, true, true, true)),
+        ("Bytes", (false, true, true, false, true)),
+        ("String", (false, true, true, false, true)),
+        ("Body", (false, true, true, false, true)),
+        ("Form", (false, true, true, false, true)),
+        ("Upload", (false, true, true, false, true)),
+        ("HeaderMap", (true, true, false, false, true)),
+        ("Request", (false, false, false, false, true)),
+        ("RelayRequest", (false, false, false, true, false)),
+        ("Caller", (true, false, false, false, true)),
+        ("ConnectionInfo", (true, true, false, false, true)),
+        ("ClientIp", (false, true, false, false, true)),
+        ("ClientZone", (false, true, false, false, false)),
+        ("Nonce", (false, true, true, false, false)),
+        ("Req", (false, false, true, false, false)),
+        ("Upgrade", (false, false, false, false, false)),
+        ("LiveSince", (false, false, false, false, false)),
+        ("Option", (true, true, true, false, true)),
+        ("Result", (false, true, true, false, true)),
+        ("T", (true, true, true, false, false)),
+        ("Json", (false, true, true, false, true)),
+        ("Violations", (false, true, true, false, false)),
+        ("Since", (false, false, false, false, false)),
     ];
     for (reader, row) in &rows {
         let (_, want) = expected.iter().find(|(name, _)| name == reader).expect("every row is in the table");
         assert_eq!(
             row, want,
-            "{reader}: (without deadline, without error pages, without the same-origin check, unchecked_origin)"
+            "{reader}: (without deadline, without error pages, without the same-origin check, unchecked_origin, served alone)"
         );
     }
     // Of Corten's readers of the head, those an error page's request keeps the visitor's address for:

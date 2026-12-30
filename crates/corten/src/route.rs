@@ -1273,6 +1273,31 @@ pub use corten_macros::UrlValue;
 /// # fn main() { let _ = corten::App::new(Routes::new()).area(|area| audit::area(admin::area(area))); }
 /// ```
 ///
+/// An API's module whose handlers need no app says `standalone`: a [`crate::Router::of`] serves it with
+/// no [`crate::App`], and an app mounts it as any other. Its handlers take what
+/// [`crate::stage::Standalone`] lists and answer no page, live stream, feed, relay or switch:
+///
+/// ```
+/// use corten::{prelude::*, security::Policy, Router};
+///
+/// #[corten::routes(api = Prices, standalone)]
+/// mod prices {
+///     #[route("/prices")]
+///     pub struct Prices;
+///
+///     #[route("/prices/{id}", get = price)]
+///     pub struct Price { pub id: u32 }
+/// }
+///
+/// async fn price(price: Params<prices::Price>) -> String {
+///     format!("{} costs $0.50", price.id)
+/// }
+/// # fn main() {
+/// let router = Router::of(Policy::new().host("prices.example")).api(prices::api);
+/// # let _ = router.router();
+/// # }
+/// ```
+///
 /// A route of the module outside the area's prefix does not compile:
 ///
 /// ```compile_fail
@@ -5544,6 +5569,23 @@ pub mod __private {
         <H as RouteHandler<T, S>>::Handler: Handler<T, S>,
         <H as crate::answer::Signature<T>>::Args: crate::stage::AllUnchecked + crate::answer::Holds<P, J>,
     {
+    }
+
+    /// `standalone`: a handler of the module takes only what a request has without an app
+    /// ([`crate::stage::Standalone`]) beside its route's `P`, and answers no document, live stream,
+    /// feed, relay or switch ([`crate::Answer::KEEPS_STAGES`]). Checked as [`without`] is.
+    #[inline]
+    pub const fn standalone<H, T, S, P, J>(_: &H)
+    where
+        H: RouteHandler<T, S> + crate::answer::Signature<T>,
+        <H as RouteHandler<T, S>>::Handler: Handler<T, S>,
+        <H as crate::answer::Signature<T>>::Out: crate::Answer,
+        <H as crate::answer::Signature<T>>::Args: crate::stage::AllStandalone + crate::answer::Holds<P, J>,
+    {
+        assert!(
+            !<<H as crate::answer::Signature<T>>::Out as crate::Answer>::KEEPS_STAGES,
+            "corten: the module says standalone, and this handler answers a document, a live stream, a feed, a relay or a switch, which only an App serves (Answer::KEEPS_STAGES): answer text, JSON or a file, or leave standalone out"
+        );
     }
 
     /// A routes module's `prefetch = cheap`: the function, named where the module is declared (as

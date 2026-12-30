@@ -425,6 +425,34 @@ impl Policy {
         self
     }
 
+    /// The default policy with what a deploy sets in the environment, as an [`crate::App`] reads it:
+    /// the names in `HOSTS` ([`Policy::host`]; `*` for any host, [`Policy::any_host`]) and the
+    /// proxies in `PROXIES` ([`Policy::proxy`]), each comma separated. An app adds them to its
+    /// policy by itself, so this is for a router served without one ([`crate::Router::of`]), which
+    /// reads neither. An entry [`Policy::host`] or [`Policy::proxy`] would refuse is a startup panic.
+    ///
+    /// ```
+    /// use corten::security::Policy;
+    ///
+    /// let policy = Policy::from_env().host("prices.example").hsts();
+    /// # let _ = policy;
+    /// ```
+    pub fn from_env() -> Self {
+        Policy::new().and_env()
+    }
+
+    /// This policy with the names in `HOSTS` and the proxies in `PROXIES` added.
+    pub(crate) fn and_env(mut self) -> Self {
+        let read = |name| std::env::var(name).unwrap_or_default();
+        for name in read("HOSTS").split(',').map(str::trim).filter(|name| !name.is_empty()) {
+            self = if name == "*" { self.any_host() } else { self.host(name) };
+        }
+        for network in read("PROXIES").split(',').map(str::trim).filter(|network| !network.is_empty()) {
+            self = self.proxy(network);
+        }
+        self
+    }
+
     /// The proxies [`Policy::proxy`] trusts.
     pub(crate) fn proxies(&self) -> &[crate::client::Network] {
         &self.proxies

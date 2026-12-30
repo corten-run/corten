@@ -2,7 +2,8 @@
 //! typed route (`#[derive(Route)]`) with the handlers that serve it, so a route with no handler
 //! does not compile; `router()` puts each handler at its route's path, or with
 //! `#[corten::routes(area = Admin)]`, `area(area)` does in that area, and with
-//! `#[corten::routes(api = ApiRoot)]`, `api(api)` in that API. An area's or API's own prefix
+//! `#[corten::routes(api = ApiRoot)]`, `api(api)` in that API, which a router without an app may
+//! serve too when the module says `standalone`. An area's or API's own prefix
 //! route may have no handler. An area's is then only the prefix its routes are under, with no
 //! `href`; an API's stays a route, for an endpoint added at it by hand (`Api::route`).
 
@@ -188,6 +189,9 @@ struct Args {
     /// The route that serves the API's OpenAPI document: one of this module's (`openapi = ApiDoc`),
     /// or another module's by its path (`openapi = crate::api::ApiDoc`).
     openapi: Option<TokenStream>,
+    /// `standalone`: the API's handlers need no app, so `Router::of` may serve them; where it is
+    /// written.
+    standalone: Option<Span>,
 }
 
 /// Where a module's routes go: the app, an area or an API.
@@ -195,15 +199,28 @@ struct Args {
 enum Kind {
     Area,
     Api,
+    /// An API whose module says `standalone`: a router without an app may serve it too.
+    Standalone,
+}
+
+/// The container `area = ..` or `api = ..` names, with the route at its prefix.
+fn container(area: Option<TokenStream>, api: Option<TokenStream>, standalone: Option<Span>) -> Option<(Kind, TokenStream)> {
+    let kind = if standalone.is_some() { Kind::Standalone } else { Kind::Api };
+    area.map(|a| (Kind::Area, a)).or_else(|| api.map(|a| (kind, a)))
 }
 
 /// Reads the arguments into `out`, which keeps those before a mistake.
 fn parse_args(args: TokenStream, out: &mut Args) -> Result<(), Error> {
-    const USAGE: &str = "#[corten::routes] takes the state the handlers share, the area or API the routes are in, the caller every handler takes and an API's OpenAPI document route, if any: #[corten::routes(state = Db, area = Admin, caller = Staff)] or #[corten::routes(api = ApiRoot, openapi = ApiDoc)]";
+    const USAGE: &str = "#[corten::routes] takes the state the handlers share, the area or API the routes are in, the caller every handler takes and an API's OpenAPI document route, if any: #[corten::routes(state = Db, area = Admin, caller = Staff)] or #[corten::routes(api = ApiRoot, openapi = ApiDoc)]; an API that a router without an app may serve (Router::of) says so: #[corten::routes(api = ApiRoot, standalone)]";
     let tokens: Vec<TokenTree> = args.into_iter().collect();
     for part in tokens.split(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == ',')) {
         match part {
             [] => {}
+            [TokenTree::Ident(word)] if word.to_string() == "standalone" => {
+                if out.standalone.replace(word.span()).is_some() {
+                    return err(word.span(), "standalone is given twice");
+                }
+            }
             [TokenTree::Ident(key), TokenTree::Punct(eq), value @ ..] if eq.as_char() == '=' && !value.is_empty() => {
                 let slot = match key.to_string().as_str() {
                     "state" => &mut out.state,
@@ -220,6 +237,12 @@ fn parse_args(args: TokenStream, out: &mut Args) -> Result<(), Error> {
             }
             [first, ..] => return err(first.span(), USAGE),
         }
+    }
+    if let (None, Some(at)) = (&out.api, out.standalone) {
+        return err(
+            at,
+            "standalone says a router without an app may serve the module's routes, which only an API's can be, so it goes with api: #[corten::routes(api = ApiRoot, standalone)]",
+        );
     }
     if let (None, Some(document)) = (&out.api, &out.openapi) {
         let span = document.clone().into_iter().next().map_or(Span::call_site(), |t| t.span());
@@ -241,10 +264,10 @@ fn parse_args(args: TokenStream, out: &mut Args) -> Result<(), Error> {
 pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error> {
     let mut given = Args::default();
     parse_args(args, &mut given)?;
-    let Args { state, area, api, caller, openapi } = given;
+    let Args { state, area, api, caller, openapi, standalone } = given;
     let document_name = openapi.as_ref().map(|d| d.to_string().replace(' ', ""));
     // The routes' container: an area or an API, with the struct at its prefix.
-    let within = area.map(|a| (Kind::Area, a)).or_else(|| api.map(|a| (Kind::Api, a)));
+    let within = container(area, api, standalone);
     let prefix_name = within.as_ref().map(|(_, p)| p.to_string().replace(' ', ""));
     let tokens: Vec<TokenTree> = item.into_iter().collect();
     let Some(TokenTree::Group(body)) = tokens.last().cloned().filter(|_| is_mod(&tokens)) else {
@@ -257,7 +280,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     let TokenTree::Ident(module) = tokens[tokens.len() - 2].clone() else { unreachable!("is_mod checked") };
     let area = matches!(within, Some((Kind::Area, _)));
     let (mut items, routed) = scan(body.stream(), prefix_name.as_deref(), area, document_name.as_deref())?;
-    if matches!(within, Some((Kind::Api, _))) {
+    if matches!(within, Some((Kind::Api | Kind::Standalone, _))) {
         if let Some((action, _)) = routed.iter().flat_map(|r| &r.actions).next() {
             return err(
                 action.span(),
@@ -392,7 +415,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     // away, and only an API has allowed origins. Outside one, the app's error page answers a
     // deadline (a document drawn for who is asking), so a route without the deadline goes without
     // the error page too (docs/router-layers.md, guarantee 6).
-    let in_api = matches!(within, Some((Kind::Api, _)));
+    let in_api = matches!(within, Some((Kind::Api | Kind::Standalone, _)));
     for route in &routed {
         let Some(without) = &route.without else { continue };
         let name = &route.name;
@@ -603,6 +626,24 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 check.extend(respan(q(";", &[]), at));
                 checks.extend(check);
             }
+            // `standalone`: every handler of the module checked, at its name too, to take and answer
+            // only what a router without an app has.
+            if standalone.is_some() {
+                let mut check = respan(
+                    q(
+                        "const _: () = ::corten::route::__private::standalone::<_, _, __A0, __A1, _>",
+                        &[state_ty.clone(), params.clone()],
+                    ),
+                    at,
+                );
+                let mut argument = respan(q("&", &[]), at);
+                argument.extend(handler.clone());
+                let mut argument = Group::new(Delimiter::Parenthesis, argument);
+                argument.set_span(at);
+                check.extend([TokenTree::Group(argument)]);
+                check.extend(respan(q(";", &[]), at));
+                checks.extend(check);
+            }
             if route.patches.is_some() && method.to_string() == "get" {
                 let mut check = respan(
                     q("const _: () = ::corten::route::__private::patches::<_, _, __A0>", std::slice::from_ref(&state_ty)),
@@ -657,6 +698,8 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
         // app serves it outside the stages, its host check aside.
         let template = if route.unstaged.is_some() {
             ".__unstaged_route::<__A0::__A1>(::corten::route::__private::UnstagedMethods::with_state(__A2, __A3.clone()))"
+        } else if standalone.is_some() {
+            ".__standalone_route::<__A0::__A1>(::corten::Methods::with_state(__A2, __A3.clone()))"
         } else if within.is_some() {
             ".route::<__A0::__A1>(::corten::Methods::with_state(__A2, __A3.clone()))"
         } else {
@@ -906,8 +949,8 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
 pub fn stand_in(args: TokenStream, item: TokenStream) -> TokenStream {
     let mut given = Args::default();
     let _ = parse_args(args, &mut given);
-    let Args { state, area, api, .. } = given;
-    let within = area.map(|a| (Kind::Area, a)).or_else(|| api.map(|a| (Kind::Api, a)));
+    let Args { state, area, api, standalone, .. } = given;
+    let within = container(area, api, standalone);
     let tokens: Vec<TokenTree> = item.into_iter().collect();
     let Some(TokenTree::Group(body)) = tokens.last().cloned().filter(|_| is_mod(&tokens)) else { return TokenStream::new() };
     let TokenTree::Ident(module) = tokens[tokens.len() - 2].clone() else { unreachable!("is_mod checked") };
@@ -1097,29 +1140,43 @@ fn expand_within(
 ) -> TokenStream {
     let (container, function, doc) = match kind {
         Kind::Area => ("Area", "area", "in their area, each at its path with its handlers: `.area(admin::area)`, `.area(|area| admin::area(area).components(&[..]))`. A route outside the area's prefix is a compile error."),
+        Kind::Standalone => ("Api", "api", "in their API, each at its path with its handlers, every failure answered as JSON, in an app or served without one: `App::new(pages).api(prices::api)`, `Router::of(policy).api(prices::api)`. A route outside the API's prefix is a compile error."),
         Kind::Api => ("Api", "api", "in their API, each at its path with its handlers, every failure answered as JSON: `.api(prices::api)`, `.api(|api| prices::api(api).allow_origin(..))`. A route outside the API's prefix is a compile error."),
     };
     let container = Ident::new(container, Span::call_site());
     let function = Ident::new(function, Span::call_site());
     let at = prefix.clone().into_iter().last().map_or_else(Span::call_site, |t| t.span());
-    let names = [TokenTree::Ident(container.clone()).into(), TokenTree::Ident(function.clone()).into(), prefix.clone()];
+    // A `standalone` module's function takes its API wherever it is served, so it has a parameter
+    // for where (`Api`'s second); any other's takes an app's, which is the default. Named as the
+    // state's is, since a generic parameter has no hygiene.
+    let (place, places) = match kind {
+        Kind::Standalone => (q(", __CortenPlace", &[]), q("<__CortenPlace>", &[])),
+        Kind::Area | Kind::Api => Default::default(),
+    };
+    let names = [
+        TokenTree::Ident(container.clone()).into(),
+        TokenTree::Ident(function.clone()).into(),
+        prefix.clone(),
+        place.clone(),
+        places.clone(),
+    ];
     let doc = TokenTree::Literal(proc_macro::Literal::string(&format!("The routes of this module {doc}")));
     let mut item = q("#[doc = __A0]", &[doc.into()]);
     item.extend(match &state {
         None => q(
             "#[allow(dead_code)]
-            pub fn __A1(routes: ::corten::__A0<__A2>) -> ::corten::__A0<__A2> {
-                <__CortenRoutes as __CortenWithin<(), __A2>>::__within(routes, ())
+            pub fn __A1 __A4(routes: ::corten::__A0<__A2 __A3>) -> ::corten::__A0<__A2 __A3> {
+                <__CortenRoutes as __CortenWithin<(), ::corten::__A0<__A2 __A3>>>::__within(routes, ())
             }",
             &names,
         ),
         Some(_) => q(
             "#[allow(dead_code)]
-            pub fn __A1<__CortenState>(routes: ::corten::__A0<__A2>, state: __CortenState) -> ::corten::__A0<__A2>
+            pub fn __A1<__CortenState __A3>(routes: ::corten::__A0<__A2 __A3>, state: __CortenState) -> ::corten::__A0<__A2 __A3>
             where
-                __CortenRoutes: __CortenWithin<__CortenState, __A2>,
+                __CortenRoutes: __CortenWithin<__CortenState, ::corten::__A0<__A2 __A3>>,
             {
-                <__CortenRoutes as __CortenWithin<__CortenState, __A2>>::__within(routes, state)
+                <__CortenRoutes as __CortenWithin<__CortenState, ::corten::__A0<__A2 __A3>>>::__within(routes, state)
             }",
             &names,
         ),
@@ -1132,10 +1189,10 @@ fn expand_within(
         pub struct __CortenRoutes;
 
         #[doc(hidden)]
-        pub trait __CortenWithin<S, P> {
-            fn __within(routes: ::corten::__A0<P>, state: S) -> ::corten::__A0<P>;
+        pub trait __CortenWithin<S, R> {
+            fn __within(routes: R, state: S) -> R;
         }",
-        &[TokenTree::Ident(container.clone()).into()],
+        &[],
     ));
     let mut module_body = Group::new(Delimiter::Brace, items);
     module_body.set_span(body.span());
@@ -1149,15 +1206,15 @@ fn expand_within(
     let is_prefix = respan(q("__A0::__CortenPrefix: ::corten::Prefix", &[TokenTree::Ident(module.clone()).into()]), at);
     out.extend(q(
         "#[automatically_derived]
-        impl __A0::__CortenWithin<__A2, __A0::__CortenPrefix> for __A0::__CortenRoutes
+        impl __A8 __A0::__CortenWithin<__A2, ::corten::__A3<__A0::__CortenPrefix __A7>> for __A0::__CortenRoutes
         where
             __A6,
         {
             #[allow(unused_variables)]
             fn __within(
-                __A4: ::corten::__A3<__A0::__CortenPrefix>,
+                __A4: ::corten::__A3<__A0::__CortenPrefix __A7>,
                 __A5: __A2,
-            ) -> ::corten::__A3<__A0::__CortenPrefix> {
+            ) -> ::corten::__A3<__A0::__CortenPrefix __A7> {
                 __A4 __A1
             }
         }",
@@ -1169,6 +1226,8 @@ fn expand_within(
             bound("routes"),
             bound("state"),
             is_prefix,
+            place,
+            places,
         ],
     ));
     out

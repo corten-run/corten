@@ -30,6 +30,9 @@
 //! 14. A handler that takes `RelayRequest` and answers for itself is told what such a handler
 //!     answers, and one that takes it before its last argument, or on a route without a stage, is
 //!     refused.
+//! 15. `standalone` on a module that is no API's, twice or with a value, and a handler of a
+//!     `standalone` module that takes or answers what only an app has, are each refused with a
+//!     message that says what to write (#3047).
 //!
 //! Each app is built with `cargo`, offline, from the workspace's lock, in the target directory
 //! `link_clash` builds in, so they share the dependencies' builds.
@@ -760,4 +763,35 @@ fn a_relay_that_leaves_the_check_to_no_server_says_why() {
     let of_corten_s = app("", word, "request: RelayRequest").replace("\"/old\"", "\"/corten/old\"");
     let (ok, stderr) = build_main("unchecked-message", &of_corten_s);
     assert!(!ok && stderr.contains("is under a path of Corten's own (/corten/..)"), "{stderr}");
+}
+
+/// A module that says `standalone` where it cannot be served without an app is told why, at the
+/// word or at the handler, with the way out.
+#[test]
+fn a_module_that_cannot_be_served_without_an_app_says_why() {
+    let app = |module: &str, args: &str, answer: &str| {
+        format!(
+            "use corten::{{prelude::*, security::Policy, Router}};\n\n#[corten::routes({module})]\nmod prices {{\n    #[route(\"/prices\")]\n    pub struct Prices;\n\n    #[route(\"/prices/list\", get = list)]\n    pub struct List;\n}}\n\n#[allow(unused_variables)]\nasync fn list({args}) -> {answer} {{\n    todo!()\n}}\n\nfn main() {{\n    let _ = Router::of(Policy::new()).api(prices::api);\n}}\n"
+        )
+    };
+    let word = "api = Prices, standalone";
+    let (ok, stderr) = build_main("standalone-message", &app(word, "ip: corten::ClientIp", "String"));
+    assert!(ok, "{stderr}");
+    let goes_with_api = "so it goes with api: #[corten::routes(api = ApiRoot, standalone)]";
+    for (module, args, answer, messages) in [
+        ("standalone", "", "String", ["may serve the module's routes", goes_with_api]),
+        ("area = Prices, standalone", "", "String", ["may serve the module's routes", goes_with_api]),
+        ("api = Prices, standalone, standalone", "", "String", ["standalone is given twice", "error"]),
+        ("api = Prices, standalone = true", "", "String", ["says so: #[corten::routes(api = ApiRoot, standalone)]", "error"]),
+        (word, "req: Req", "String", ["so its handlers cannot take `", "leave `standalone` out of #[corten::routes(..)]"]),
+        (word, "", "HtmlResult", ["this handler answers a document", "or leave standalone out"]),
+    ] {
+        let (ok, stderr) = build_main("standalone-message", &app(module, args, answer));
+        assert!(!ok, "{module} ({args}) -> {answer} compiled");
+        // A long note is wrapped where the terminal's width says.
+        let said = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+        for message in messages {
+            assert!(said.contains(message), "{module} ({args}) -> {answer}: no {message:?} in {stderr}");
+        }
+    }
 }

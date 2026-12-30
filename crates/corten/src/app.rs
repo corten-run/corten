@@ -529,6 +529,9 @@ pub struct App<M = ()> {
     /// `None` leaves the process's budget as it is.
     #[cfg(feature = "compress-rust")]
     compressed_streams: Option<usize>,
+    /// It is what serves [`crate::Router::of`]: its APIs and nothing else that answers, and nothing
+    /// read from the environment. Read while the router is built and never by a request.
+    alone: bool,
     middleware: M,
 }
 
@@ -655,8 +658,9 @@ impl Default for Connections {
 }
 
 /// Corten's HTTP/1 server and connection limits. It serves what [`Serve`] names: an infallible
-/// tower service, an [`App`] or the [`Router`] taken out of one. An app is served as [`serve`]
-/// serves it ([`App::server`]), and its router as [`App::router`] says.
+/// tower service, an [`App`], the [`Router`] taken out of one, or an API with no app ([`Alone`]).
+/// An app is served as [`serve`] serves it ([`App::server`]), an API with no app the same way, and
+/// a router as [`App::router`] says.
 ///
 /// For a tower service it drives the service on each connection, without an [`App`]. No
 /// application policy is added: the service owns origin checks, response security, cache
@@ -944,14 +948,15 @@ impl Server {
 /// What a [`Server`] serves: an [`App`], with everything [`serve`] gives it, at a stop of the
 /// caller's own; a [`Router`] taken out of its app ([`App::router`]), on the same connection,
 /// with its routes' deadlines kept, the work its own requests' handlers finish told and waited
-/// for, and its tasks not run; or any infallible tower service
+/// for, and its tasks not run; an API with no app ([`Alone`], what [`Router::of`] makes), as an
+/// app is; or any infallible tower service
 /// (`Service<Request, Response = Response, Error = Infallible>`, `Clone + Send`, its future
 /// `Send`), a clone for each connection, with no application policy added.
 ///
 /// Sealed: what a connection needs of what it serves is not an interface an app implements. A
 /// service with another error type is not one, nor is a [`Router`] inside a tower layer of the
 /// app's own, whose error is the router's: [`crate::RouterError`] gives the two ways on, the
-/// layer on the app ([`App::layer`]) or the router's error mapped.
+/// layer on the app ([`App::layer`], [`Alone::layer`]) or the router's error mapped.
 ///
 /// ```compile_fail
 /// use corten::{App, Routes, Server};
@@ -970,7 +975,7 @@ impl Server {
 /// ```
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not something a `corten::Server` serves",
-    label = "not an `App`, a `Router` or an infallible tower service",
+    label = "not an `App`, a `Router`, an `Alone` or an infallible tower service",
     note = "a tower service is served when it is `Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static` with a `Send` future"
 )]
 pub trait Serve: serving::Sealed {}
@@ -1410,6 +1415,10 @@ mod oracle;
 mod stack;
 pub(crate) use stack::Floor;
 
+#[path = "app_alone.rs"]
+mod alone;
+pub use alone::Alone;
+
 impl App {
     /// The app with these routes (a `#[corten::routes]` module's `router()`) and every default.
     pub fn new(routes: Routes) -> Self {
@@ -1448,6 +1457,7 @@ impl App {
             invalidation: None,
             #[cfg(feature = "compress-rust")]
             compressed_streams: None,
+            alone: false,
             middleware: (),
         }
     }
@@ -1496,6 +1506,7 @@ impl App {
             invalidation: self.invalidation,
             #[cfg(feature = "compress-rust")]
             compressed_streams: self.compressed_streams,
+            alone: self.alone,
             middleware,
         }
     }
@@ -1708,7 +1719,12 @@ impl<M: Middleware> App<M> {
     /// shell and no nonce; the deadline, the request signal,
     /// compression and the same-origin check on writes stay. See [`crate::api`]. `"/"` makes the
     /// whole app an API (Corten's own routes, like the health checks, keep their behavior).
-    pub fn api<P: Prefix>(mut self, build: impl FnOnce(Api<P>) -> Api<P>) -> Self {
+    pub fn api<P: Prefix>(self, build: impl FnOnce(Api<P>) -> Api<P>) -> Self {
+        self.mounting(build)
+    }
+
+    /// [`App::api`], wherever the API is served: `K` is what bounds the routes `build` can add.
+    fn mounting<P: Prefix, K>(mut self, build: impl FnOnce(Api<P, K>) -> Api<P, K>) -> Self {
         const {
             assert!(
                 crate::api::plain_prefix(P::PREFIX, true),
@@ -2506,10 +2522,18 @@ impl<M: Middleware> App<M> {
         if let Some(bytes) = self.compressed_streams {
             crate::compress::set_stream_budget(bytes);
         }
-        let dev = self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
+        let alone = self.alone;
+        let dev = !alone && self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;
         // What a server given the router alone keeps of the app (`Server`, `Serve`).
         let kept = Arc::new(crate::router::Kept { drain: self.drain_with(Duration::ZERO), tasks: !self.tasks.is_empty() });
+        if alone {
+            // Every path is an API's, so one no route has is answered as an API answers it.
+            if !self.apis.iter().any(|(mount, _)| mount.prefix == "/") {
+                self.apis.push((Mount::new("/".to_owned(), &Api::<(), Alone>::new()), Table::new()));
+            }
+            alone::proxies_unread(&self.policy);
+        }
         // An API inside another takes what it leaves unset from the nearest one around it, which
         // took its own first (outermost first); then the innermost comes first, so the first
         // whose prefix holds a path is the request's.
@@ -2621,15 +2645,17 @@ impl<M: Middleware> App<M> {
             head.push_str(&format!(r#"<link rel="stylesheet" href="{href}">"#));
         }
         let mut routes = self.routes;
-        // Corten's own routes: an API prefix does not take them over.
+        // Corten's own routes: an API prefix does not take them over. A router alone has none.
         let mut own = Own {
-            exact: vec!["/health/live", "/health/ready"],
-            prefixes: vec!["/corten/".to_string()],
+            exact: if alone { Vec::new() } else { vec!["/health/live", "/health/ready"] },
+            prefixes: if alone { Vec::new() } else { vec!["/corten/".to_string()] },
             companions: (self.apis.iter().flat_map(|(mount, _)| mount.own.iter().cloned()))
                 .chain(self.areas.iter().flat_map(|area| area.companions.iter().cloned()))
                 .collect(),
         };
-        routes = routes.merge(crate::runtime_routes());
+        if !alone {
+            routes = routes.merge(crate::runtime_routes());
+        }
         let mut offline = None;
         if let Some(pwa) = self.pwa {
             let pwa = pwa.resolve(assets.as_deref());
@@ -2702,7 +2728,7 @@ impl<M: Middleware> App<M> {
             .chain(self.areas.iter().map(|area| &area.pages[..]))
             .chain(std::iter::once(&api_paths[..]))
             .any(|routes| crate::route::chosen(routes, favicon).is_some());
-        if !taken {
+        if !taken && !alone {
             own.exact.push(favicon);
             routes = routes.merge(crate::assets::favicon(assets.as_ref(), true));
         }
@@ -2747,6 +2773,7 @@ impl<M: Middleware> App<M> {
             }
         }
         routes = routes.merge(match self.ready {
+            _ if alone => Table::new(),
             None => crate::health(|| async { true }),
             Some(ready) => {
                 let limit = self.ready_within;
@@ -2824,7 +2851,7 @@ impl<M: Middleware> App<M> {
                 shared.sections.push((section.prefixes.clone(), link));
             }
         }
-        let policy = proxies_from_env(hosts_from_env(self.policy));
+        let policy = if alone { self.policy } else { self.policy.and_env() };
         let hosts = policy.host_check();
         shared.proxies = policy.proxies().to_vec();
         shared.allowed_origins = policy.allowed_origins().to_vec();
@@ -7127,25 +7154,6 @@ const READY_WITHIN: Duration = Duration::from_millis(800);
 #[cold]
 fn not_ready_in_time(limit: Duration) {
     tracing::warn!(limit_ms = limit.as_millis() as u64, "corten: the ready check did not answer in time");
-}
-
-/// `policy` with the proxies in `PROXIES` (comma separated, as given to [`Policy::proxy`]).
-fn proxies_from_env(mut policy: Policy) -> Policy {
-    let Ok(proxies) = std::env::var("PROXIES") else { return policy };
-    for network in proxies.split(',').map(str::trim).filter(|network| !network.is_empty()) {
-        policy = policy.proxy(network);
-    }
-    policy
-}
-
-/// `policy` with the names in `HOSTS` (comma separated, as given to [`Policy::host`]; `*` for any
-/// host), which a deploy sets where it sets `HOST` and `PORT`.
-fn hosts_from_env(mut policy: Policy) -> Policy {
-    let Ok(hosts) = std::env::var("HOSTS") else { return policy };
-    for name in hosts.split(',').map(str::trim).filter(|name| !name.is_empty()) {
-        policy = if name == "*" { policy.any_host() } else { policy.host(name) };
-    }
-    policy
 }
 
 fn load_assets(

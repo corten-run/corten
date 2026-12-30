@@ -66,6 +66,9 @@
 //!    so a middleware, what it provides ([`crate::Signal::provide`]), a layout's reads and the error
 //!    page find no one either.
 //!
+//! A word of a module's, `standalone`, takes no stage away: it holds an API's handlers to what a
+//! router with no [`crate::App`] can serve ([`Standalone`], [`crate::Router::of`]).
+//!
 //! The words are named once and checked when the crate compiles:
 //!
 //! ```
@@ -865,6 +868,460 @@ pub trait WithoutErrorPages {}
 )]
 pub trait WithoutSameOrigin {}
 
+/// A reader a handler of a `standalone` module may take
+/// (`#[corten::routes(api = ApiRoot, standalone)]`), whose routes a router with no [`crate::App`]
+/// may serve ([`crate::Router::of`]): one that needs nothing an app makes. Corten implements it for
+/// [`crate::Params`], `State`, `Method`, `Uri`, `Version`, `HeaderMap`, the whole `Request`,
+/// [`crate::Signal`], [`crate::Caller`], [`crate::ClientIp`], [`crate::ConnectionInfo`], the readers
+/// of a body (`Bytes`, `String`, `Body`, [`crate::Json`], [`crate::Form`], [`crate::Upload`]), and
+/// `Option` or `Result` of one of them. An app implements it for an extractor of its own that needs
+/// nothing an app makes: no page's context, nonce or time zone.
+///
+/// An [`crate::App`] mounts such a module as it does any other:
+///
+/// ```
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// async fn figure(_: corten::ClientIp, body: String) -> String {
+///     body
+/// }
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", post = figure)]
+///     pub struct Figure;
+/// }
+/// # fn main() { let _ = (Router::of(Policy::new()).api(api::api).router(), App::new(Routes::new()).api(api::api).router()); }
+/// ```
+///
+/// A handler that takes anything else does not compile: a page's context, its nonce, the visitor's
+/// time zone, a live stream's or a feed's place, a protocol switch, a page's policy reports, or an
+/// extractor of the app's own that the app does not implement this for.
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure(_: corten::Req) -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure(_: corten::security::Nonce) -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure(_: Option<corten::ClientZone>) -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure(_: corten::LiveSince) -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure(_: corten::upgrade::Upgrade) -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+#[cfg_attr(feature = "feed", doc = "```compile_fail,E0277")]
+#[cfg_attr(not(feature = "feed"), doc = "```ignore")]
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure(_: corten::feed::Since) -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+#[cfg_attr(feature = "json", doc = "```compile_fail,E0277")]
+#[cfg_attr(not(feature = "json"), doc = "```ignore")]
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", post = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure(_: corten::security::Violations) -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use corten::{extract::FromRequestParts, http::request::Parts, prelude::*};
+/// use corten::{security::Policy, Router};
+///
+/// struct Tenant(String);
+///
+/// impl<S: Send + Sync> FromRequestParts<S> for Tenant {
+///     type Rejection = std::convert::Infallible;
+///
+///     async fn from_request_parts(parts: &mut Parts, _: &S) -> std::result::Result<Self, Self::Rejection> {
+///         Ok(Tenant(parts.uri.path().to_owned()))
+///     }
+/// }
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure(_: Tenant) -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+/// With the trait implemented for it, it does:
+///
+/// ```
+/// use corten::{extract::FromRequestParts, http::request::Parts, prelude::*};
+/// use corten::{security::Policy, Router};
+///
+/// struct Tenant(String);
+///
+/// impl<S: Send + Sync> FromRequestParts<S> for Tenant {
+///     type Rejection = std::convert::Infallible;
+///
+///     async fn from_request_parts(parts: &mut Parts, _: &S) -> std::result::Result<Self, Self::Rejection> {
+///         Ok(Tenant(parts.uri.path().to_owned()))
+///     }
+/// }
+///
+/// impl corten::stage::Standalone for Tenant {}
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure(_: Tenant) -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+/// Nor does one that answers what only an app serves ([`crate::Answer::KEEPS_STAGES`]), whatever it
+/// takes: a document, a live stream, a feed, another server's answer or a protocol switch.
+///
+/// ```compile_fail,E0080
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure() -> corten::HtmlResult {
+///     unimplemented!()
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure() -> corten::LiveResponse {
+///     unimplemented!()
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+#[cfg_attr(feature = "feed", doc = "```compile_fail,E0080")]
+#[cfg_attr(not(feature = "feed"), doc = "```ignore")]
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure, rows = u8)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure() -> corten::feed::FeedResponse<u8> {
+///     unimplemented!()
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure() -> corten::Result<corten::Relay> {
+///     unimplemented!()
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+/// ```compile_fail,E0080
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure() -> corten::upgrade::Switch {
+///     unimplemented!()
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+/// Nor does a relay's request, whatever its handler answers, nor an `unstaged` route's handler that
+/// takes what this list has not:
+///
+/// ```compile_fail,E0277
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure(_: corten::RelayRequest) -> corten::Result<corten::Relay> {
+///     unimplemented!()
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+/// ```compile_fail,E0277
+/// use corten::{extract::FromRequestParts, http::request::Parts, prelude::*};
+/// use corten::{security::Policy, Router};
+///
+/// struct Tenant(String);
+///
+/// impl<S: Send + Sync> FromRequestParts<S> for Tenant {
+///     type Rejection = std::convert::Infallible;
+///
+///     async fn from_request_parts(parts: &mut Parts, _: &S) -> std::result::Result<Self, Self::Rejection> {
+///         Ok(Tenant(parts.uri.path().to_owned()))
+///     }
+/// }
+///
+/// impl corten::answer::Unstaged for Tenant {}
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure, unstaged)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure(_: Tenant) -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+/// A router with no app takes no module that leaves the word out, though its handlers would pass, and
+/// no route added by hand, which nothing has checked:
+///
+/// ```compile_fail,E0631
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// #[corten::routes(api = ApiRoot)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure() -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
+/// ```
+///
+/// ```compile_fail,E0599
+/// use corten::prelude::*;
+/// use corten::{security::Policy, Router};
+///
+/// #[derive(Route)]
+/// #[route("/api/other")]
+/// struct Other;
+///
+/// #[corten::routes(api = ApiRoot, standalone)]
+/// mod api {
+///     #[route("/api")]
+///     pub struct ApiRoot;
+///
+///     #[route("/api/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure() -> &'static str {
+///     "42"
+/// }
+/// # fn main() { let _ = Router::of(Policy::new()).api(|api| api::api(api).route::<Other>(get(figure))).router(); }
+/// ```
+///
+/// The word goes with `api = ..`, since a page needs an app:
+///
+/// ```compile_fail
+/// #[corten::routes(standalone)]
+/// mod url {
+///     #[route("/figure", get = figure)]
+///     pub struct Figure;
+/// }
+///
+/// async fn figure() -> &'static str {
+///     "42"
+/// }
+/// # fn main() {}
+/// ```
+#[diagnostic::on_unimplemented(
+    message = "a module that says `standalone` may be served without an App, so its handlers cannot take `{Self}`",
+    label = "`{Self}` is not known to work without an App",
+    note = "leave `standalone` out of #[corten::routes(..)] and mount the module with App::api, or take what a request has without an app (Params, State, HeaderMap, Caller, ClientIp, Signal, a body); an extractor of the app's own that needs nothing an App makes implements `corten::stage::Standalone`"
+)]
+pub trait Standalone {}
+
+/// Used by `#[corten::routes]`: every argument is [`Standalone`]. Not a public API.
+#[doc(hidden)]
+pub trait AllStandalone {}
+impl AllStandalone for () {}
+
 /// Used by `#[corten::routes]`: an argument a route that goes without the deadline
 /// (`DEADLINE`) or the error pages (`ERROR_PAGES`) may take. Not a public API.
 #[doc(hidden)]
@@ -1047,6 +1504,27 @@ impl WithoutSameOrigin for crate::security::Nonce {}
 impl WithoutSameOrigin for crate::Req {}
 impl<T: WithoutSameOrigin> WithoutSameOrigin for Option<T> {}
 impl<T: WithoutSameOrigin, E> WithoutSameOrigin for Result<T, E> {}
+
+impl<R: crate::route::FromUrl + ?Sized> Standalone for crate::route::Params<R> {}
+impl<T> Standalone for crate::extract::State<T> {}
+impl Standalone for http::Method {}
+impl Standalone for http::Uri {}
+impl Standalone for http::Version {}
+impl Standalone for http::HeaderMap {}
+impl Standalone for crate::handler::Request {}
+impl Standalone for crate::Signal {}
+impl Standalone for bytes::Bytes {}
+impl Standalone for String {}
+impl Standalone for crate::http::Body {}
+#[cfg(feature = "json")]
+impl<T> Standalone for crate::Json<T> {}
+impl<T> Standalone for crate::Form<T> {}
+impl<T> Standalone for crate::Upload<T> {}
+impl<T> Standalone for crate::Caller<T> {}
+impl<T> Standalone for crate::ConnectionInfo<T> {}
+impl Standalone for crate::ClientIp {}
+impl<T: Standalone> Standalone for Option<T> {}
+impl<T: Standalone, E> Standalone for Result<T, E> {}
 
 /// An argument the handler of a route that says `unchecked_origin` may take: one that says nothing of
 /// who is asking, and the [`RelayRequest`](crate::RelayRequest) it passes on. Any site can have the

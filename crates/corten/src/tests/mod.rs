@@ -664,6 +664,7 @@ pub type In31<T> = In<In<In<In<In<In<In<In8<In8<In8<T>>>>>>>>>>;
 pub type In32<T> = In<In31<T>>;
 
 mod actions;
+mod alone;
 mod api;
 mod app;
 mod assets;

@@ -123,7 +123,8 @@ pub trait Answer: IntoResponse + Sized {
     /// The answer keeps every stage a route's `without(..)` could take from it ([`crate::stage`]):
     /// a document (its deadline and its error page), a live stream or a feed (which end with the
     /// deadline stage's signal), a relay, or a protocol switch. A route that names `deadline` or
-    /// `error_pages` does not compile with such an answer. True unless an answer says otherwise:
+    /// `error_pages`, or is in a module that says `standalone` ([`crate::Router::of`]), does not
+    /// compile with such an answer. True unless an answer says otherwise:
     /// Corten's plain answers (text, a status, JSON, a file) say false, and an answer type of the
     /// app's own keeps the stages unless it says false or forwards the answer it wraps, as it
     /// forwards `PAGE`:
@@ -3008,6 +3009,7 @@ macro_rules! arities {
             crate::stage::AllRead<DEADLINE, ERROR_PAGES> for ($($ty,)*) {}
         impl<const SAME_ORIGIN: bool, $($ty: crate::stage::Crosses<SAME_ORIGIN>,)*> crate::stage::AllCross<SAME_ORIGIN> for ($($ty,)*) {}
         impl<$($ty: crate::stage::UncheckedOrigin,)*> crate::stage::AllUnchecked for ($($ty,)*) {}
+        impl<$($ty: crate::stage::Standalone,)*> crate::stage::AllStandalone for ($($ty,)*) {}
 
         holds!([] [$($ty)*] [0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15]);
     };
