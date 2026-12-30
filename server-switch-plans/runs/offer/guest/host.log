@@ -1,0 +1,7 @@
+23:04:44 START setup
+23:05:33 READY
+23:05:33 PLAN /root/first
+23:05:34 BUILD /root/first
+23:11:30 RUN /root/first (go 8ceb00111199af9abbd22e500699c08134c0df80)
+00:38:50 RUN-ENDED complete: every comparison complete; results/report.md
+00:38:50 END complete
