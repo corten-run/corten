@@ -179,6 +179,18 @@ ENV LD_PRELOAD=libjemalloc.so.2
 ENV MALLOC_CONF=background_thread:true,tcache_max:524288
 ```
 
+<a id="repeated-answers"></a>
+Each thread also holds answers it has sent more than once, with their compressed form, so a page
+that comes out byte for byte as before is not compressed again: up to 1 MiB a thread, set with
+`App::repeated_answers(bytes)` (`0` holds none; features `compress` or `compress-rust`). This is for
+pages that are not `Public`, which are made for every request; a `Public` one is
+[kept whole](#the-pages-the-app-keeps). What is held stays in memory after its answer is sent, one
+visitor's pages among them. It is sent only where the whole body is the same, and an answer that
+says `NoStore` is never held: use it for a page that must not stay in memory, or set the bound to
+`0`. An API's answers and those with an `ETag` of the app's own are not held either. Apps answered on
+the same threads share what each thread holds, and each keeps to its own bound as it adds to it
+([design Choice 102](../design.md#choice-repeated-answers)).
+
 <a id="stream-coders"></a>
 A compressed stream (a live stream, a feed, a streamed `Media`; features `compress` or
 `compress-rust`) holds its coder for as long as it is open, besides its connection's buffers. Each

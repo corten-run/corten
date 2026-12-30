@@ -394,10 +394,11 @@ export async function send(connection, name, count, depth = 1, reads, expected) 
       const answer = await connection.answer();
       const wrong = unexpected(name, answer, expected);
       if (wrong) throw new Error(`${name}: ${wrong}\n${answer.subarray(0, 400).latin1Slice()}`);
-      // A compressed body may differ between answers; an answer's length does not.
+      // A compressed body may differ between answers; an answer's length does not, but where each
+      // is a new page (`eachNew`), whose body `unexpected` has decoded and read.
       const same = masked(answer, name.startsWith("static-"));
       first ??= same;
-      if (same.length !== first.length) throw new Error(`${name}: an answer of another length than the first`);
+      if (same.length !== first.length && !cases[name]?.eachNew) throw new Error(`${name}: an answer of another length than the first`);
     }
   }
   return /** @type {Buffer} */ (first);

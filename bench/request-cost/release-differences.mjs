@@ -223,7 +223,7 @@ export function releaseAnswer(identity, side, name, bytes, native = false, optio
   return recorded(name, bytes, expected, options);
 }
 
-const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", "page-browser-own", "page-caller-browser", "page-304-browser", "page-caller-cookie", "page-layout", "prefill-f32-exact",
+const DOCUMENTS = new Set(["page", "page-prose", "page-public", "page-browser", "page-browser-own", "page-new-browser", "page-caller-browser", "page-304-browser", "page-caller-cookie", "page-layout", "prefill-f32-exact",
   "error-page", "error-page-private", "error-page-relayed", ...Object.keys(prefillChanges)]);
 // Their shell key is not `page`'s: a handler that reads its `Caller` has the caller in the key, and
 // the probe's error page and its layout that reads a count have layouts of their own.

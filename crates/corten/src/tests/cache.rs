@@ -12883,7 +12883,7 @@ async fn an_outer_coder_can_send_the_empty_member_when_a_get_borrows_an_inner_he
     let res = Response::builder().header(header::CONTENT_TYPE, "text/event-stream").body(body).unwrap();
     let mut offer = HeaderMap::new();
     offer.insert(header::ACCEPT_ENCODING, HeaderValue::from_static("gzip"));
-    let res = crate::compress::finish(res, crate::compress::negotiate(&offer), None, None);
+    let res = crate::compress::finish(res, crate::compress::negotiate(&offer), None, None, 0);
     assert_eq!(res.headers()[header::CONTENT_ENCODING], "gzip");
     let bytes = res.into_body().collect().await.unwrap().to_bytes();
     assert!(bytes.starts_with(&[0x1f, 0x8b]), "the empty gzip member is present");
@@ -13094,8 +13094,8 @@ async fn compression_distinguishes_held_bytes_from_exact_frame_bodies() {
     let mut frames = Frames::new(&[], None);
     frames.length = length;
     frames.frames.extend([left, right].map(|bytes| Ok(http_body::Frame::data(bytes))));
-    let whole = finish(make(Body::from(original.clone())), accepts, None, None);
-    let split = finish(make(Body::new(frames)), accepts, None, None);
+    let whole = finish(make(Body::from(original.clone())), accepts, None, None, 0);
+    let split = finish(make(Body::new(frames)), accepts, None, None, 0);
     for res in [&whole, &split] {
         assert_eq!(res.status(), StatusCode::OK);
         assert_eq!(res.headers()[header::CONTENT_TYPE], "text/plain");
@@ -13134,7 +13134,7 @@ async fn compression_leaves_empty_and_drained_bodies_uncoded() {
     assert_eq!(drained.frame().await.unwrap().unwrap().into_data().unwrap(), "held");
     for body in [Body::empty(), drained] {
         let res = Response::builder().header(header::CONTENT_TYPE, "text/plain").body(body).unwrap();
-        let answer = finish(res, accepts, None, None);
+        let answer = finish(res, accepts, None, None, 0);
         assert_eq!(answer.status(), StatusCode::OK);
         assert_eq!(answer.headers()[header::VARY], "accept-encoding");
         assert!(!answer.headers().contains_key(header::CONTENT_ENCODING));
@@ -13156,17 +13156,17 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     let mut request = http::HeaderMap::new();
     request.insert(header::ACCEPT_ENCODING, http::HeaderValue::from_static("br, zstd"));
     let accepts = negotiate(&request);
-    assert_eq!(finish(fresh(), accepts, None, None).headers()[header::CONTENT_ENCODING], "zstd");
-    finish(fresh(), accepts, None, None);
+    assert_eq!(finish(fresh(), accepts, None, None, 0).headers()[header::CONTENT_ENCODING], "zstd");
+    finish(fresh(), accepts, None, None, 0);
     raw.wait_stored();
-    let stored = finish(fresh(), accepts, None, None);
+    let stored = finish(fresh(), accepts, None, None, 0);
     assert_eq!(stored.headers()[header::CONTENT_ENCODING], "br");
     let stored = stored.into_body().collect().await.unwrap().to_bytes();
 
     let tagged = crate::cache::tag(fresh(), &[], None, crate::stage::Words::NONE, false).await;
     assert_eq!(tagged.body().held().unwrap().as_ptr(), raw.as_bytes().as_ptr());
     let tag = tagged.headers()[header::ETAG].clone();
-    let sent = finish(tagged, accepts, None, None);
+    let sent = finish(tagged, accepts, None, None, 0);
     assert_eq!(sent.headers()[header::CONTENT_ENCODING], "br");
     assert_eq!(sent.headers()[header::ETAG], tag);
     assert_eq!(sent.into_body().collect().await.unwrap().to_bytes(), stored);
@@ -13177,7 +13177,7 @@ async fn tag_leaves_a_held_values_stored_form_available_to_compression() {
     let shortened = original.slice(..original.len() - 1);
     assert_eq!(shortened.as_ptr(), original.as_ptr());
     *changed.body_mut() = Body::from(shortened.clone());
-    let sent = finish(changed, accepts, None, None);
+    let sent = finish(changed, accepts, None, None, 0);
     assert_eq!(sent.headers()[header::CONTENT_ENCODING], "zstd");
     let coded = sent.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(zstd::bulk::decompress(&coded, shortened.len()).unwrap(), shortened.as_ref());

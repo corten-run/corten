@@ -33,6 +33,9 @@
 //! with zstd 1 (a Linux container on a busy desktop, five runs, medians). brotli 11 would take
 //! about 194 ms (one run on Windows), too long for a value that changes while the app runs.
 //!
+//! A tagged answer that comes out the same as one the thread sent lately is not compressed again
+//! (`compress/repeated.rs`).
+//!
 //! Event streams ([`crate::live`], feeds) are compressed as one stream per connection, flushed
 //! after every event so it arrives at once, with the context kept between events: a redraw that
 //! repeats the last one costs tens of bytes. A stream is zstd 1 (a 64 KiB window, about 470 KiB
@@ -63,6 +66,7 @@ use http::{header, HeaderMap, HeaderValue, StatusCode};
 use crate::{assets::PendingMatch, body::Body, response::Response};
 
 mod deflate;
+pub(crate) mod repeated;
 
 /// Bodies smaller than this are sent as they are: compression would not save a packet.
 pub(crate) const MIN_SIZE: u64 = 1024;
@@ -932,12 +936,15 @@ impl BesideCoding {
 /// supported streams can be encoded.
 /// `given` is only supplied for an answer that brought no line but its type and a `Vary`,
 /// neither of which blocks coding, received its scope's default lines, and did not go through
-/// the page tag stage. CORS adds no coding blockers.
+/// the page tag stage. CORS adds no coding blockers. `repeats` is how many bytes of answers sent
+/// again this thread may hold with their compressed form ([`repeated`]); `0`, which an answer whose
+/// tag is not Corten's is given too, holds none.
 pub(crate) fn finish(
     mut res: Response,
     accepts: Accepts,
     pending: Option<Box<PendingMatch>>,
     given: Option<BesideCoding>,
+    repeats: usize,
 ) -> Response {
     // Another server's answer goes on as it came: its encoding is the upstream's (#205).
     if res.extensions().get::<crate::answer::Relayed>().is_some() {
@@ -990,7 +997,7 @@ pub(crate) fn finish(
     let (mut parts, mut body) = res.into_parts();
     // The same call chose the coding above, and nothing has changed the body since.
     let Some(bytes) = body.held_mut() else { return Response::from_parts(parts, body) };
-    let (encoded, coding) = encode_buffered(&parts.extensions, bytes, accepts, coding);
+    let (encoded, coding) = encode_buffered(&parts, bytes, accepts, coding, repeats);
     *bytes = encoded;
     parts.headers.insert(header::CONTENT_ENCODING, coding.header());
     parts.headers.remove(header::CONTENT_LENGTH);
@@ -1058,7 +1065,14 @@ pub(crate) fn encode_now(coding: Coding, bytes: &[u8]) -> Bytes {
     Bytes::from(encode(coding, bytes, Level::Fast))
 }
 
-fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accepts, coding: Coding) -> (Bytes, Coding) {
+fn encode_buffered(
+    parts: &http::response::Parts,
+    bytes: &Bytes,
+    accepts: Accepts,
+    coding: Coding,
+    repeats: usize,
+) -> (Bytes, Coding) {
+    let extensions = &parts.extensions;
     // A held value's stored form, only while the body is still its bytes: a handler or a
     // middleware that replaced the body keeps the extension, not the bytes it stood for.
     let stored = extensions.get::<Stored>().and_then(|Stored(held)| {
@@ -1069,7 +1083,10 @@ fn encode_buffered(extensions: &http::Extensions, bytes: &Bytes, accepts: Accept
     match stored {
         Some(made) => made,
         // A kept answer's bytes in this coding are made once ([`crate::kept`]).
-        None => (crate::kept::Kept::coded(extensions, bytes, coding, || encode_now(coding, bytes)), coding),
+        None => {
+            let encode = || repeated::coded(repeats, &parts.headers, bytes, coding, || encode_now(coding, bytes));
+            (crate::kept::Kept::coded(extensions, bytes, coding, encode), coding)
+        }
     }
 }
 
@@ -1545,7 +1562,7 @@ mod tests {
         async fn oneshot(self, req: Request) -> Result<Response, std::convert::Infallible> {
             let coding = negotiate(req.headers());
             let res = tower::ServiceExt::oneshot(self.0, req).await?;
-            Ok(finish(res, coding, None, None))
+            Ok(finish(res, coding, None, None, 0))
         }
     }
 
@@ -1656,7 +1673,7 @@ mod tests {
                     if coded { Bytes::from(encode(Coding::Gzip, b"sample", Level::Fast)) } else { Bytes::from_static(b"sample") };
                 let chunk = bytes.clone();
                 let body = Body::from_stream(futures_util::stream::once(async move { Ok::<_, std::io::Error>(chunk) }));
-                let res = finish(res.body(body).unwrap(), negotiate(&accept("gzip")), None, None);
+                let res = finish(res.body(body).unwrap(), negotiate(&accept("gzip")), None, None, 0);
                 if let Some(transfer) = transfer {
                     assert_eq!(res.headers()[header::TRANSFER_ENCODING], transfer);
                 }
@@ -1813,7 +1830,7 @@ mod tests {
                 for (name, value) in &lines {
                     res.headers_mut().append(name.clone(), value.clone());
                 }
-                finish(res, accepts, None, given)
+                finish(res, accepts, None, given, 0)
             };
             let ordered = |headers: &HeaderMap| {
                 headers
@@ -1851,7 +1868,7 @@ mod tests {
             if no_transform {
                 res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-transform"));
             }
-            finish(res, accepts, None, given)
+            finish(res, accepts, None, given, 0)
         };
         let blocked = finish_with(false, Some(BesideCoding(false)));
         assert!(!blocked.headers().contains_key(header::CONTENT_ENCODING), "a blocked answer given is kept");
@@ -1862,14 +1879,14 @@ mod tests {
         let mut transferred = Response::new(Body::from(Bytes::from_static(&[b'x'; 2048])));
         transferred.headers_mut().insert(HTML.0, HeaderValue::from_static(HTML.1));
         transferred.headers_mut().insert(header::TRANSFER_ENCODING, HeaderValue::from_static("gzip, chunked"));
-        let transferred = finish(transferred, accepts, None, Some(BesideCoding(true)));
+        let transferred = finish(transferred, accepts, None, Some(BesideCoding(true)), 0);
         assert_eq!(transferred.headers()[header::TRANSFER_ENCODING], "gzip, chunked");
         assert!(!transferred.headers().contains_key(header::CONTENT_ENCODING));
         // Bare `chunked` is framing, not a transformation: the body is compressed inside it.
         let mut chunked = Response::new(Body::from(Bytes::from_static(&[b'x'; 2048])));
         chunked.headers_mut().insert(HTML.0, HeaderValue::from_static(HTML.1));
         chunked.headers_mut().insert(header::TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
-        let chunked = finish(chunked, accepts, None, Some(BesideCoding(true)));
+        let chunked = finish(chunked, accepts, None, Some(BesideCoding(true)), 0);
         assert_eq!(chunked.headers()[header::TRANSFER_ENCODING], "chunked");
         assert_eq!(chunked.headers()[header::CONTENT_ENCODING], "gzip");
     }
@@ -2227,7 +2244,7 @@ mod tests {
             assert_eq!(buffered_size(size), coded, "{size}");
             let chunks = futures_util::stream::iter([Ok::<_, std::io::Error>(Bytes::from(vec![b'a'; size as usize]))]);
             let media = crate::response::IntoResponse::into_response(crate::Media::stream_sized("text/csv", size, chunks));
-            let res = finish(media, negotiate(&accept("gzip")), None, None);
+            let res = finish(media, negotiate(&accept("gzip")), None, None, 0);
             assert_eq!(res.headers().contains_key(header::CONTENT_ENCODING), coded, "a stream of {size}");
         }
     }
@@ -2241,7 +2258,7 @@ mod tests {
             let mut res = Response::new(body);
             res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
             res.headers_mut().insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-            let res = finish(res, negotiate(&accept("gzip")), None, None);
+            let res = finish(res, negotiate(&accept("gzip")), None, None, 0);
             assert!(res.headers().contains_key(header::CONTENT_ENCODING), "{kind}");
             assert!(!res.headers().contains_key(header::ACCEPT_RANGES), "{kind}");
         }
@@ -2551,7 +2568,7 @@ mod tests {
             let chunks = || futures_util::stream::iter([Ok::<_, std::io::Error>(payload.clone())]);
             let media = crate::response::IntoResponse::into_response(crate::Media::stream("text/csv", chunks()));
             for res in [buffered(), answer("text/event-stream", Body::from_stream(chunks())), policy(media)] {
-                let res = finish(res, negotiate(&accept("gzip")), None, None);
+                let res = finish(res, negotiate(&accept("gzip")), None, None, 0);
                 assert_eq!(
                     res.headers().get(header::CONTENT_ENCODING).map(|v| v.as_bytes()),
                     compress.then_some(&b"gzip"[..]),
@@ -2564,7 +2581,7 @@ mod tests {
             }
             for kind in ["text/plain", "text/event-stream"] {
                 let buffered = || answer(kind, Body::from(payload.clone()));
-                let full = finish(buffered(), negotiate(&accept("gzip")), None, None);
+                let full = finish(buffered(), negotiate(&accept("gzip")), None, None, 0);
                 let res =
                     crate::cache::tag(buffered(), &[HeaderValue::from_static("*")], None, crate::stage::Words::NONE, false).await;
                 assert_eq!(res.status(), StatusCode::NOT_MODIFIED, "{kind}, {lines:?}");
@@ -2588,7 +2605,7 @@ mod tests {
             assert!(scope.holds());
             h.insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
             let res = crate::cache::tag(res, has, known.then_some(&scope), crate::stage::Words::NONE, false).await;
-            finish(res, negotiate(&accept("gzip")), None, None)
+            finish(res, negotiate(&accept("gzip")), None, None, 0)
         }
 
         for known in [false, true] {
