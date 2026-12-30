@@ -77,7 +77,14 @@ async fn each_visitor_is_sent_their_own_page() {
             assert!(gunzip(&ask(&router, "/mine", "gzip", who).await.1).contains(who));
         }
     }
-    assert!(held() > 0);
+    // In turn, two pages whose tags have one place take it from each other and neither is held.
+    // One asked for again and again is, wherever it goes.
+    for who in ["session=ann", "session=bob"] {
+        for _ in 0..3 {
+            assert!(gunzip(&ask(&router, "/mine", "gzip", who).await.1).contains(who));
+        }
+        assert!(held() > 0);
+    }
 }
 
 #[tokio::test]

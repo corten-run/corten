@@ -17980,8 +17980,9 @@ rules something out.
      form, and from then on sends that form where the whole body is the same, byte for byte. It holds
      up to 1 MiB, `App::repeated_answers(bytes)` sets that and `0` holds none, and no answer takes
      more than an eighth of it. Apps answered on one thread share what it holds, and each makes room
-     down to its own bound when it adds an answer. `crates/corten/src/compress/repeated.rs` is all of
-     it.
+     down to its own bound when it adds an answer. A tag has one place among the 64, so two answers
+     with the same place that are sent in turn are compressed each time.
+     `crates/corten/src/compress/repeated.rs` is all of it.
 
      What it holds are answers made for one visitor, in memory after they are sent. The handler and
      every stage run for each request as before, and only then is the body they made looked for, so
