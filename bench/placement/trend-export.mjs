@@ -94,7 +94,6 @@ function screen(path, bytes, roots) {
     return { reason: "operator wrapper or duplicate page (not part of the run)" + (local ? "; machine-local path" : "") };
   }
   if (!rules.receipt.test(path)) throw Error("unexpected top-level file");
-  if (rules.source.test(path)) return { reason: "source tree: in Git at the measured commits" };
   if (path.startsWith("run/") && !rules.receiptName.test(basename(path)))
     throw Error("unexpected run file: " + path);
   const compressed = path.endsWith(".map.gz");
@@ -187,6 +186,11 @@ async function run(input, out, date) {
   }
   for (const path of builds) omissions.set(path, "-\t-\t" + path + "\tbuild directory");
   for (const path of [...files.keys()].sort()) {
+    const tree = path.match(rules.source)?.[0];
+    if (tree) {
+      omissions.set(tree, "-\t-\t" + tree + "\tsource tree: in Git at a measured commit");
+      continue;
+    }
     const { hash, size, packed, omitted } = files.get(path);
     const original = packed && read(path);
     for (const [root] of roots) if (path.includes(root)) throw Error("unscreened machine-local path in a file name");
@@ -221,7 +225,7 @@ counter CSVs and linker maps listed by hash, size and path
 in \`outside.tsv\`. It is not the original host bundle.
 
 \`omitted.tsv\` records omitted originals by digest and size, and screened
-replacements by path and reason only (- marks a build directory or a replaced
+replacements by path and reason only (- marks a build or source directory or a replaced
 file, whose original digest would confirm a guess at what was masked). Wrappers,
 binaries and each part's \`work/\` tree are excluded; that tree is \`git archive\` of
 a commit the row names. The screen masks the local paths, accounts, hosts,

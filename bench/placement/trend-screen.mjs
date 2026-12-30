@@ -5,9 +5,10 @@ export const version = "placement-trend/6";
 
 export const outside = /\.(?:body|headers|raw-headers|map(?:\.gz)?|perf\.tools\.log)$|\/(?:serve-[^/]+\.log|raw-[^/]+\.log|counts-[^/]+\.csv)$/;
 export const target = /^run\/(?:previous-head\/)?[^/]+\/target-[^/]+\//;
-// The commit's own files, which build.sh unpacks for each side with git archive. They are public
-// in Git at the commits the row names, so an export lists them by digest and leaves them out.
-export const source = /^run\/(?:previous-head\/)?[^/]+\/work\//;
+// A part's copy of the commit it built last, which build.sh unpacks there with git archive. The
+// files are public in Git at the commits the row names, so an export names the tree alone: no
+// file of it, and no digest that would confirm a guess at a stray one.
+export const source = /^run\/(?:previous-head\/)?(?:check-[^/]+|[^/]+-(?:pilot|gated))\/work\//;
 export const compiled = /\/bin\/(?:head|base)(?:-p\d+)?$|\.o$/;
 export const library = /\.rlib$/;
 export const wrapper = /^(?:drive\.(?:out|sh|log)|fetch\.out|status|trend-README\.md)$/;

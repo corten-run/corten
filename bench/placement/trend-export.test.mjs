@@ -61,7 +61,7 @@ test("bundle retains bin receipts; export screens both trees and binds the archi
   // A replacement keeps no original digest that would confirm a guess at what was masked.
   assert.match(omissions, /\n-\t-\tsetup\.out\tprivacy: original replaced/);
   assert.ok(!omissions.includes(digest(Buffer.from("Hit:1 https://mirror.example.test/debian\n"))));
-  for (const path of ["drive.sh", "run/plain-pilot/results/run-id", "run/check-plain/work/README.md", "run/check-plain/probe/src/main.rs",
+  for (const path of ["drive.sh", "run/plain-pilot/results/run-id", "run/check-plain/work/", "run/check-plain/probe/src/main.rs",
     "run/check-plain/bin/base", "run/check-plain/target-base/"]) {
     assert.ok(omissions.includes("\t" + path + "\t"));
     assert.ok(!present("out/export/" + name + "/" + path));
@@ -202,18 +202,19 @@ test("a Rust path after a generic in a log is not an address", t => {
 });
 
 for (const part of ["run/check-plain", "run/previous-head/plain-gated"]) {
-  test("a part's source tree is listed by digest and left out, whatever it holds: " + part, t => {
+  test("a part's source tree is named and left out, with no digest of a file in it: " + part, t => {
     const path = part + "/work/crates/corten/src/lib.rs", text = "    de::{Error}, 203.0.113.7, ada@example.com, /home/operator/\n";
     const { dir, get, run } = setup(t, { [path]: text });
     const result = run();
     assert.equal(result.status, 0, result.stderr);
-    assert.ok(get("out/git/" + name + "/omitted.tsv").includes(
-      [digest(text), text.length, path, "source tree: in Git at the measured commits"].join("\t") + "\n"));
-    assert.ok(!existsSync(join(dir, "out/export/" + name + "/" + path)));
+    const omissions = get("out/git/" + name + "/omitted.tsv");
+    assert.ok(omissions.includes("\n-\t-\t" + part + "/work/\tsource tree: in Git at a measured commit\n"));
+    assert.ok(!omissions.includes("lib.rs") && !omissions.includes(digest(text)));
+    assert.ok(!existsSync(join(dir, "out/export/" + name + "/" + part + "/work")));
   });
 }
 
-for (const path of ["run/work/lib.rs", "run/check-plain/results/work/lib.rs", "run/check-plain/works/lib.rs"]) {
+for (const path of ["run/work/lib.rs", "run/log/work/lib.rs", "run/previous-head/work/lib.rs", "run/check-plain/results/work/lib.rs", "run/check-plain/works/lib.rs"]) {
   test("only a part's own work directory is a source tree: " + path, t => {
     setup(t, { [path]: "nothing private\n" }).refuse(/unexpected run file/);
   });

@@ -70,10 +70,11 @@ rise a release can carry. Another count of rows would not either: revisit +2% wh
 comparison first has a lower bound above zero.
 
 The 2026-12-30 row was the first with one: `plain` at +0.85% to +1.50% against v0.7.2. The
-review on that day kept +2%. The rise is real, above the largest A/A bound of any release
-comparison (+0.84%), and its upper bound is under +2%, so the threshold did what it is for: it let
-a rise of about 1% ship with its figure on this page. What one row cannot show is a rise that
-builds: revisit when the same workload has a lower bound above zero in two releases in a row.
+review on that day kept +2%. The lower bound is just above the largest A/A bound of any release
+comparison (+0.84%), and the upper bound is under +2%. One pair does not establish the size of a
+rise: the two pairs of 2026-12-20 below read the same commits 1.3 points apart. Revisit when two
+releases in a row read a lower bound above zero on the same workload; an unread comparison
+neither counts nor starts the count again, and rows against one release count once.
 
 The standing trend still uses a pilot and a +1% two-direction A/A; its +2% flag is on the lower
 bound. The separate [new PR gate](../README.md#fixed-pr-classes) uses +2% on the upper
@@ -144,8 +145,8 @@ under the previous head's rule, not figures inferred from another row.
 2. Bring back **only as private input** `host.tar.gz` from the new transfer directory.
    It contains `host-manifest.tsv` and keeps the `bin/` text and JSON receipts, including
    `layout/*.txt`, but not executables, object files, static archives or `target-*` trees.
-   Each part's `work/` holds the commit's own files; the export lists them by digest and
-   leaves them out, since Git has them. Do not exclude `bin/` yourself.
+   Each part's `work/` holds a measured commit's own files; the export names it and leaves
+   it out, since Git has them. Do not exclude `bin/` yourself.
    Extract in an empty private directory. From the checkout run the exporter with the extracted directory, a new output directory and the row's UTC date:
 
    ```sh

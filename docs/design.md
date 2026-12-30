@@ -12692,16 +12692,18 @@ rules something out.
     | 2026-12-30 | `plain` | 28 | -0.65% to +0.56% | -0.55% to +0.66% | +0.85% to +1.50% |
     | 2026-12-30 | `unstaged` | none | no gated part | no gated part | not read |
 
-    The rise is no artifact of two equal builds: its lower bound is above the largest A/A bound of
-    the nine rows, still +0.84%. It is also under the threshold by its upper bound, not only by the
-    lower one the rule reads. Counted, `plain` runs 82 more instructions a request than at
-    `v0.7.2`, +0.24%; the rest of the rise is not attributed. Against the row before, the
-    candidate of 0.7.0 at `d7ba133c9`, the same run reads `plain` at -0.11% to +0.71%, so it does
-    not show the whole rise coming after that commit. A stricter +1% would not have flagged it
-    either, so one row gives no reason to move the figure. It shows what the rule cannot see:
-    releases that each carry a rise under +2%. The previous-head rule reads single steps, not
-    their sum, so the next reason to come back is a second release in a row with a lower bound
-    above zero on the same workload.
+    The lower bound is just above the largest A/A bound of the nine rows' release comparisons,
+    +0.84%, and below the largest of any pair, +0.94% (`unstaged` against the previous head on
+    2026-12-14). An A/A does not cover the spread between pairs either: on 2026-12-20 two pairs
+    of the same commits read `plain` 1.3 points apart. This run shows it too. `d7ba133c9`, the
+    row before, is an ancestor of `v0.7.2`, and the same head reads -0.11% to +0.71% against it.
+    So the row says that `plain` read slower than in the release, not by how much. In the same
+    turns it ran +0.06% more user instructions a request; what else the cycles hold is not
+    attributed. The upper bound is under +2%, and a rule of +1% would not have flagged the row, so
+    it gives no reason to move the figure. It does show what the rule cannot see: releases that
+    each carry a rise under +2%. The previous-head rule reads single steps, not their sum, so the
+    next reason to come back is two releases in a row with a lower bound above zero on the same
+    workload.
     `unstaged` went unread against a release for the first time: its pilot's A/A read
     -0.34% to -0.00% in the middle and sized no K. The release's record keeps
     [a reading of it with a fixed class](https://github.com/corten-run/corten/pull/3825#issuecomment-8225304637),
@@ -13107,10 +13109,11 @@ rules something out.
     or the budget is too wide; the trend moves past its threshold with every change since the
     last release counted inside the budget; the same workload has a
     lower bound above zero in the trend's release comparison for two releases in a row (`plain`
-    had one on 2026-12-30), to reconsider +2% against the rise they add up to; another row
+    had one on 2026-12-30; an unread comparison neither counts nor starts the count again, and
+    rows against one release count once), to reconsider +2% against what they add up to; another row
     leaves the same workload unread, or one row leaves all workloads unread, so check what accumulated costs the trend misses
     (`plain` went unread against the release on 2026-12-03 and against the previous head
-    on 2026-12-14);
+    on 2026-12-14, and `unstaged` against the release on 2026-12-30);
     a release from `main` ships without a candidate trend record that meets the release policy,
     so the release guard is missing; a future
     no test sizes is found to have grown under a counted change; repeats of one binary differ
