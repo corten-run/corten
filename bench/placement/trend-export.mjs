@@ -94,9 +94,9 @@ function screen(path, bytes, roots) {
     return { reason: "operator wrapper or duplicate page (not part of the run)" + (local ? "; machine-local path" : "") };
   }
   if (!rules.receipt.test(path)) throw Error("unexpected top-level file");
-  if (path.startsWith("run/") && !path.includes("/work/") && !rules.receiptName.test(basename(path)))
+  if (rules.source.test(path)) return { reason: "source tree: in Git at the measured commits" };
+  if (path.startsWith("run/") && !rules.receiptName.test(basename(path)))
     throw Error("unexpected run file: " + path);
-  if (rules.excludedSource.has(path.split("/work/")[1])) return { reason: "privacy: source excluded by listed path" };
   const compressed = path.endsWith(".map.gz");
   const data = compressed ? gunzipSync(bytes) : bytes;
   if (!isUtf8(data) || data.includes(0)) return { reason: "opaque binary file" };
@@ -217,16 +217,16 @@ ${row.trim()}
 Screen: \`${rules.version}\` in \`bench/placement/trend-screen.mjs\`. ${counts}.
 The tag keeps the row, plans, reports, checks, summaries, receipts and logs.
 The [full screened archive](${url}) adds the captures, turn and server logs,
-counter CSVs, linker maps and source exports listed by hash, size and path
+counter CSVs and linker maps listed by hash, size and path
 in \`outside.tsv\`. It is not the original host bundle.
 
 \`omitted.tsv\` records omitted originals by digest and size, and screened
 replacements by path and reason only (- marks a build directory or a replaced
 file, whose original digest would confirm a guess at what was masked). Wrappers,
-binaries and selected source files are excluded. The screen masks the local
-paths, accounts, hosts, mirrors and addresses it has rules for; any other form
-it recognizes stops the export rather than being published, except the IPv4
-loopback address in exported source, which names no host and stays as written.
+binaries and each part's \`work/\` tree are excluded; that tree is \`git archive\` of
+a commit the row names. The screen masks the local paths, accounts, hosts,
+mirrors and addresses it has rules for; any other form it recognizes stops the
+export rather than being published.
 
 After verifying and extracting the archive, run \`sha256sum -c files.sha256\`
 inside \`${name}\`. It checks the screened files including \`outside.tsv\`, except this README, \`.gitattributes\`,

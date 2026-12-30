@@ -12685,6 +12685,28 @@ rules something out.
     +0.82%, so no row tests +2%, as none did at four. More rows of this kind would not either,
     so the count of rows is no longer a reason to come back; a lower bound above zero is.
 
+    The first rise, 2026-12-30. Keep +2%. Read as above, against v0.7.2:
+
+    | Run | Workload | K | A/A | A/A swapped | Against release |
+    | --- | --- | ---: | --- | --- | --- |
+    | 2026-12-30 | `plain` | 28 | -0.65% to +0.56% | -0.55% to +0.66% | +0.85% to +1.50% |
+    | 2026-12-30 | `unstaged` | none | no gated part | no gated part | not read |
+
+    The rise is no artifact of two equal builds: its lower bound is above the largest A/A bound of
+    the nine rows, still +0.84%. It is also under the threshold by its upper bound, not only by the
+    lower one the rule reads. Counted, `plain` runs 82 more instructions a request than at
+    `v0.7.2`, +0.24%; the rest of the rise is not attributed. Against the row before, the
+    candidate of 0.7.0 at `d7ba133c9`, the same run reads `plain` at -0.11% to +0.71%, so it does
+    not show the whole rise coming after that commit. A stricter +1% would not have flagged it
+    either, so one row gives no reason to move the figure. It shows what the rule cannot see:
+    releases that each carry a rise under +2%. The previous-head rule reads single steps, not
+    their sum, so the next reason to come back is a second release in a row with a lower bound
+    above zero on the same workload.
+    `unstaged` went unread against a release for the first time: its pilot's A/A read
+    -0.34% to -0.00% in the middle and sized no K. The release's record keeps
+    [a reading of it with a fixed class](https://github.com/corten-run/corten/pull/3825#issuecomment-8225304637),
+    which is not a pass of the row.
+
     Revisited after [#3304 Key the retained layout on the application build](https://github.com/corten-run/corten/pull/3304).
     The page's `corten-shell` key now includes a hash of the running executable. Even a
     padded relink changes the key, so an unmodified comparison would reject `plain` against
@@ -13083,8 +13105,9 @@ rules something out.
     a change that merged counted is later read, by the trend or by any reading
     across placements, to cost a request more than +1% of its cycles, so the list misses a kind
     or the budget is too wide; the trend moves past its threshold with every change since the
-    last release counted inside the budget; a release comparison of the trend first has a
-    lower bound above zero, to reconsider +2% against the A/As and that rise; another row
+    last release counted inside the budget; the same workload has a
+    lower bound above zero in the trend's release comparison for two releases in a row (`plain`
+    had one on 2026-12-30), to reconsider +2% against the rise they add up to; another row
     leaves the same workload unread, or one row leaves all workloads unread, so check what accumulated costs the trend misses
     (`plain` went unread against the release on 2026-12-03 and against the previous head
     on 2026-12-14);
@@ -13136,7 +13159,9 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-24, the eight-row review against the gated `results/report.json` files at
+    Last checked: 2026-12-30, the first rise against the gated reports of the run at
+    `60b9ea013` (tag `evidence/trend-2026-12-30`);
+    2026-12-24, the eight-row review against the gated `results/report.json` files at
     `233a98025`, `915a31553`, `87f0dea01` and `8b7e1f32e`, with no new run for it;
     2026-12-18, the exception for a change that keeps an atomic's operations, read
     against the stream reservation in `crates/corten/src/compress.rs` at `1609f40bcf` and #3446's
