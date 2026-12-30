@@ -64,6 +64,7 @@ Held by an upstream requirement:
 
 These are inputs to future builds: do not read a change in one of these rows across this date as
 Corten's or the runner's. Saved results keep theirs, and this makes no performance claim.
+
 ## Ruby 4.1.0 and Nuxt's node-forge, 2026-12-29
 
 Both Rails apps move from Ruby 4.0.10 to [4.1.0](https://github.com/ruby/ruby/releases/tag/v4.1.0)
