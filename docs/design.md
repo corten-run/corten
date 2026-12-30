@@ -17883,9 +17883,17 @@ rules something out.
      tells something of the key. That is so of two passes as of one. One would take less again, and
      grow from 2^-64 for each pair in place of 2^-128.
 
-     Two things are not done. Nobody has analyzed what a client that chooses what a page holds and
-     sees its tags could gain, and Handschuh and Preneel's paper on recovering the keys of such hashes
-     (CRYPTO 2008) has not been read.
+     The paper's attacks apply to this construction's Option-1 shape (`f_k'(g_k(x))`) and to NH:
+     a client that can choose pages and use conditional requests has the verification oracle those
+     attacks require. They do not make this 64-bit implementation practical. Their NH attack needs
+     about 2^w verification requests to recover a key-word relation and about t * 2^w to recover
+     t words; here w is 64 and one block has 128 message words. The weak-key classes they describe
+     are also about 65/2^64 of the 130-word key. Thus the attack is a security boundary, not a
+     reason to reject this optimization: a 32-bit NH would not be acceptable, but this 64-bit one
+     is. The tag is not an authentication credential, so recovering the fold key would not grant
+     authorization; it could only make chosen ETag collisions easier. The independent outer
+     `RandomState` key remains the existing assumption for the tag, and the fold key is fresh from
+     the system rather than derived from it.
 
      The Request Cost probe's page, 12,077 bytes, with a header line:
 
@@ -17921,17 +17929,22 @@ rules something out.
      to each build in turn. All of it is x86-64: aarch64 was not run); reasoned (NH's bounds, for one
      length: Theorems 4.2 and 5.1 of
      [UMAC's paper](https://web.cs.ucdavis.edu/~rogaway/papers/umac-full.pdf), its Proposition 6.1
-     for blocks, zeros and lengths, and its section 8.3 for a hash with no nonce); value (Value 1,
-     and Value 6: one function, with no dependency and no `unsafe`).
+     for blocks, zeros and lengths, and its section 8.3 for a hash with no nonce); reasoned (Handschuh
+     and Preneel's [Key-Recovery Attacks on Universal Hash Function Based MAC Algorithms](https://iacr.org/archive/crypto2008/51570145/51570145.pdf), sections 2.3 and 3.1--3.2:
+     the attacks apply to Option 1 and NH, but their 2^w work is not practical at w = 64, as their
+     section 3.2 says); reasoned (the client can use `If-None-Match` as the equality oracle, but the
+     result is a cache collision rather than authentication, and the 64-bit word size keeps the
+     attack outside a practical budget); value (Value 1, and Value 6: one function, with no
+     dependency and no `unsafe`).
 
-     Revisit when: someone reads Handschuh and Preneel's paper, or analyzes what a client may choose
-     and see, so whether the key needs a limit on its life or its tags can be decided; the standard
+     Revisit when: an analysis finds a practical chosen-page attack within 2^64 conditional requests,
+     or the tag is used as an authentication credential; the standard
      library's hasher reads a 12 KB page in under one and a half times
      the fold's instructions (1.9 now), or is no longer keyed; an analysis finds NH's bounds wrong or
      tells SipHash 1-3 from a random function; the tag grows past 64 bits; or an app runs Corten
      where a word is 32 bits, or on aarch64, and its pages' tags cost it time.
 
-     Last checked: 2026-12-22, the figures at `670931149a` with rustc 1.100.1, by the bench and logs
+     Last checked: 2026-12-30, the figures at `670931149a` with rustc 1.100.1, by the bench and logs
      in `8d943943ca` (the tag `evidence/page-tag-folds-2`), and UMAC's and SipHash's papers.
 
 ## Rules
