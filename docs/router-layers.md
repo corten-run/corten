@@ -1921,7 +1921,8 @@ Smallest first, each pull request reviewable and readable alone.
       them. Where `PROXIES` is set and the policy names no proxy, the router says so once as it is
       built, in the log, or on standard error where the program has no subscriber.
    5. `.layer` is `App::layer`. A `Server` refuses a layer around `.router()`, and serves it with
-      the error mapped as a tower service, which has not its requests' deadlines at the drain.
+      the error mapped as a tower service, which has neither its requests' deadlines nor the wait
+       for their finishing work at the drain.
       `.task` is left out: nothing above asks for it and no program is known to need it. Work beside
       the server is spawned beside it with its own stop.
    6. `Public` answers are kept as in an app, in an app's default of 32 MiB. There is no setting for it

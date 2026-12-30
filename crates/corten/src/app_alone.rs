@@ -97,8 +97,8 @@ impl Alone {
     }
 
     /// A tower layer around the whole router, outside its checks and every stage, as [`App::layer`]
-    /// says of an app's. A [`Server`](crate::Server) serves it with the drain it has without one,
-    /// which a layer put around [`Alone::router`] loses.
+    /// says of an app's, a request the layer holds at the drain included. A layer put around
+    /// [`Alone::router`] instead loses the router's drain.
     pub fn layer<L>(self, layer: L) -> Self
     where
         L: tower_layer::Layer<Router> + Send + 'static,

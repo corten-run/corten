@@ -1803,9 +1803,11 @@ an `App` with the same policy answers the same bytes:
 6. `Public` answers kept in 32 MiB and given again in the handler's place, as an app keeps them
    (`App::kept_answers`). A write to an answer's path drops it.
 
-`.layer(..)` puts a tower layer around the whole router, as `App::layer` does around an app. A
-`Server` does not take a layer put around `.router()`, whose error is the router's, and with that
-error mapped it serves a tower service, which has not the router's deadlines at the drain.
+`.layer(..)` puts a tower layer around the whole router, as `App::layer` does around an app. It sees
+a request before the host and same-origin checks, and an answer it makes itself has met none of them
+and has none of the security headers. A `Server` does not take a layer put around `.router()`, whose
+error is the router's. With that error mapped it serves a tower service: it does not keep to the
+router's deadlines at the drain, nor wait for the work its handlers finish.
 
 What it has not, and what to do about it:
 
