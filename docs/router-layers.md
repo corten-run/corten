@@ -298,7 +298,7 @@ app's own that forwards `PAGE` alone keeps the stages rather than losing a relay
 `Result<A, Error>`, `Result<A, JsonError>`, and an app's wrapper as it forwards `PAGE`). Only
 `deadline` and `error_pages` bound an answer, so one `const` holds both. "Served alone" is whether a
 handler of a `standalone` module may answer it (guarantee 10), which is what keeps nothing, and a
-switch:
+switch; an app's own wrapper of a switch says there that it keeps nothing, and does not forward:
 
 | Answer | Keeps | Served alone | Why |
 |---|---|---|---|
@@ -1622,10 +1622,11 @@ gives the counts and the cycles.
    one request sent to the endpoint twice, a claim after the refusal was sent, an error and a
    panic after a claim, and a target that middleware took. RFC 9110 15.5.8 as cited, not read
    again. No cycles were read.
-9. 2026-12-30, step 4 as built, but for `.connect`: by test, eighteen requests for a switch (another
-   site's, a partner's with and without cookies, a name the policy does not list and offers a WebSocket
-   cannot take among them) answered with the same bytes by a router alone, by the router taken out of
-   it and in an `App`, and a router alone's switched work past the API's deadline and at its server's
+9. 2026-12-30, step 4 as built, but for `.connect`: by test, twenty-one requests for a switch
+   (another site's, one the policy or the API allows, with and without cookies, a route's that goes
+   without the API's, a name the policy does not list and offers a WebSocket cannot take among them)
+   answered with the same bytes by a router alone, by the router taken out of it, by that router in a
+   tower service and in an `App`, and a router alone's switched work past the API's deadline and at its server's
    stop; guarantee 10's doctests; and the readers' and answers' rows by `tests::words`. No cycles
    were read, since no code a request runs changed.
 

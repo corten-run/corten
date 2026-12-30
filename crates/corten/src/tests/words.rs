@@ -749,7 +749,7 @@ fn every_answer_has_its_row_and_keeps_what_its_row_says() {
     /// Whether an answer keeps the stages, and whether a `standalone` module's handler may answer it.
     macro_rules! kept {
         ($ty:ty) => {
-            (<$ty as Answer>::KEEPS_STAGES, <$ty as Answer>::STANDALONE)
+            (<$ty as Answer>::KEEPS_STAGES, <$ty as Answer>::STANDALONE.0)
         };
     }
     let mut rows: Vec<(&str, (bool, bool))> = vec![
@@ -774,10 +774,10 @@ fn every_answer_has_its_row_and_keeps_what_its_row_says() {
         assert!(<crate::Public<String> as Answer>::KEEPS_STAGES == <String as Answer>::KEEPS_STAGES);
         assert!(<crate::Public<crate::HtmlResult> as Answer>::KEEPS_STAGES);
         // A switch is served alone, and so is one beside an answer that is: not one beside a page or a relay.
-        assert!(<crate::Result<crate::upgrade::Switch> as Answer>::STANDALONE);
-        assert!(<crate::NoStore<crate::upgrade::SwitchOr<String>> as Answer>::STANDALONE);
-        assert!(!<crate::upgrade::SwitchOr<Page> as Answer>::STANDALONE);
-        assert!(!<crate::Result<crate::upgrade::SwitchOr<crate::Relay>> as Answer>::STANDALONE);
+        assert!(<crate::Result<crate::upgrade::Switch> as Answer>::STANDALONE.0);
+        assert!(<crate::NoStore<crate::upgrade::SwitchOr<String>> as Answer>::STANDALONE.0);
+        assert!(!<crate::upgrade::SwitchOr<Page> as Answer>::STANDALONE.0);
+        assert!(!<crate::Result<crate::upgrade::SwitchOr<crate::Relay>> as Answer>::STANDALONE.0);
     }
     #[cfg(feature = "json")]
     {

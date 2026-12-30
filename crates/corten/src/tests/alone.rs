@@ -620,8 +620,8 @@ async fn exchange(addr: std::net::SocketAddr, host: &str, path: &str, fields: &s
 }
 
 /// A `standalone` module's routes switch protocols alike served alone, by the router taken out of
-/// that, and in an app: the same bytes for each switch and for each refusal, another site's page's
-/// among them, whose work never starts.
+/// that, by that router inside a tower service, and in an app: the same bytes for each switch and for
+/// each refusal, another site's page's among them, whose work never starts.
 #[tokio::test]
 async fn a_router_alone_switches_protocols_as_an_app_does() {
     static STARTED: AtomicUsize = AtomicUsize::new(0);
@@ -639,6 +639,9 @@ async fn a_router_alone_switches_protocols_as_an_app_does() {
 
         #[route("/v1/own", get = lone_own_protocol)]
         pub struct Own;
+
+        #[route("/v1/strict", get = lone_socket, without(allowed_origins))]
+        pub struct Strict;
     }
 
     async fn echo(mut stream: Stream, _: crate::Signal) {
@@ -672,10 +675,11 @@ async fn a_router_alone_switches_protocols_as_an_app_does() {
             addr
         }};
     }
-    let policy = || Policy::new().host("prices.example");
+    let policy = || Policy::new().host("prices.example").allow_origin("https://sister.example");
     let alone = || Router::of(policy()).api(|api| switched::api(api).allow_origin("https://partner.example"));
     let app = App::new(Routes::new()).policy(policy()).api(|api| switched::api(api).allow_origin("https://partner.example"));
-    let (alone, router, app) = (served!(alone()), served!(alone().router()), served!(app));
+    let service = tower::ServiceExt::map_err(alone().router(), std::convert::Infallible::from);
+    let (alone, router, service, app) = (served!(alone()), served!(alone().router()), served!(service), served!(app));
 
     let with = |more: &str| format!("{WEBSOCKET}{more}\r\n");
     let plain = "connection: close\r\n".to_string();
@@ -686,6 +690,11 @@ async fn a_router_alone_switches_protocols_as_an_app_does() {
         ("/v1/socket", "prices.example", with("origin: https://prices.example"), 101),
         ("/v1/socket", "prices.example", with("sec-fetch-site: same-origin"), 101),
         ("/v1/socket", "prices.example", with("origin: https://partner.example"), 101),
+        // The policy's site is trusted with the visitor's cookies, the API's without them, and a route
+        // may go without the API's.
+        ("/v1/socket", "prices.example", with("origin: https://sister.example\r\ncookie: session=1"), 101),
+        ("/v1/strict", "prices.example", with("origin: https://sister.example"), 101),
+        ("/v1/strict", "prices.example", with("origin: https://partner.example"), 403),
         ("/v1/either", "prices.example", WEBSOCKET.to_string(), 101),
         ("/v1/own", "prices.example", own.clone(), 101),
         // Another site's page, and the partner's with the visitor's cookies.
@@ -709,13 +718,13 @@ async fn a_router_alone_switches_protocols_as_an_app_does() {
         match status {
             101 => {
                 assert!(answered.ends_with("\r\n\r\nhello"), "{path} {fields}: {answered}");
-                switches += 3;
+                switches += 4;
             }
             200 => assert!(answered.ends_with("\r\n\r\nno socket"), "{answered}"),
             421 => {}
             _ => assert!(is_problem(&answered, status), "{path} {fields}: {answered}"),
         }
-        for (who, addr) in [("its router", router), ("an app", app)] {
+        for (who, addr) in [("its router", router), ("a tower service", service), ("an app", app)] {
             assert_eq!(exchange(addr, host, path, &fields).await, answered, "{who}: {path} {host} {fields}");
         }
     }

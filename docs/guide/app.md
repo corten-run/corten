@@ -1826,8 +1826,9 @@ an app (`corten::stage::Standalone` lists them: `Params`, `State`, the head, `Si
 `ClientIp`, `ConnectionInfo`, `Upgrade` and a body's readers), and answer text, JSON, a status, a file
 or a protocol switch. An extractor of the app's own says that it needs nothing an app makes with
 `impl corten::stage::Standalone for Tenant {}`, and an answer type of its own that it is no document
-or stream with `const KEEPS_STAGES: bool = false`. A module that does not say `standalone`, or a
-route added by hand (`Api::route`), is refused by `Router::of(policy).api(..)` for the same reason.
+or stream with `const KEEPS_STAGES: bool = false`, one that wraps a `Switch` too. A module that does
+not say `standalone`, or a route added by hand (`Api::route`), is refused by
+`Router::of(policy).api(..)` for the same reason.
 An `Api::middleware` is not held to that list: it is given the whole request, after the checks.
 
 A [WebSocket](#websockets-and-relays) is a route of the module like any other: its handler takes

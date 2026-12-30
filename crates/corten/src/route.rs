@@ -5583,7 +5583,7 @@ pub mod __private {
         <H as crate::answer::Signature<T>>::Args: crate::stage::AllStandalone + crate::answer::Holds<P, J>,
     {
         assert!(
-            <<H as crate::answer::Signature<T>>::Out as crate::Answer>::STANDALONE,
+            <<H as crate::answer::Signature<T>>::Out as crate::Answer>::STANDALONE.0,
             "corten: the module says standalone, and this handler answers a document, a live stream, a feed or a relay, which only an App serves (Answer::KEEPS_STAGES): answer text, JSON, a file or a protocol switch, or leave standalone out"
         );
     }
