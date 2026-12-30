@@ -331,6 +331,26 @@ jobs:
       - name: Test native router alert stores and localized targets
         if: contains(fromJSON('["nextjs","nuxt","react-router","sveltekit","astro","tanstack-start"]'), matrix.app)
         run: node --test bench/fullstack/apps/${{ matrix.app }}/alerts.test.mjs
+      # The test starts the app itself against its own upstream, so it gets the server from the image
+      # the marketplace gate built, in the Playwright image that gate pulled. The origin is the one
+      # SvelteKit's Dockerfile.marketplace builds in; the other apps do not read it.
+      - name: Test native alert write boundaries and pending submissions
+        if: contains(fromJSON('["nextjs","nuxt","react-router","sveltekit","astro","tanstack-start"]'), matrix.app)
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          version=$(node -p 'require("./package.json").devDependencies["@playwright/test"]')
+          docker run --rm --network none --entrypoint tar cb-marketplace-${{ matrix.app }} -c -C /app . |
+            docker run --rm --init -i --network none --cpus 2 --memory 3g --shm-size 1g \
+              -e APP=${{ matrix.app }} -e BENCHMARK_ORIGIN=http://127.0.0.1:8080 \
+              -v "$PWD/node_modules:/repo/node_modules:ro" \
+              -v "$PWD/bench/fullstack/apps/nextjs/alerts-boundary.test.mjs:/repo/bench/fullstack/apps/nextjs/alerts-boundary.test.mjs:ro" \
+              -w /repo "mcr.microsoft.com/playwright:v${version}-noble" sh -ec '
+                mkdir -p "bench/fullstack/apps/$APP"
+                tar -x -C "bench/fullstack/apps/$APP"
+                exec node --test --test-concurrency=1 --test-name-pattern="^$APP:" \
+                  bench/fullstack/apps/nextjs/alerts-boundary.test.mjs
+              '
       - name: Test native Django alert persistence and source boundaries
         if: matrix.app == 'django'
         run: |

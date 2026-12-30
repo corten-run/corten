@@ -65,6 +65,10 @@ export function selectCatalog(allApps, paths, { tooling, rustInputs, matches }) 
       if (/^bench\/fullstack\/apps\/gin\/(check-alerts|compiled-check|hydration-diagnostics)\.mjs$/.test(path)) {
         for (const peer of ["drogon", "topcoat", "leptos"]) selected.add(peer);
       }
+      // This Next.js test file covers the alert forms of all six JavaScript apps.
+      if (path === "bench/fullstack/apps/nextjs/alerts-boundary.test.mjs") {
+        for (const peer of ["nuxt", "react-router", "sveltekit", "astro", "tanstack-start"]) selected.add(peer);
+      }
     } else if (matches(path, ["bench/fullstack"])) {
       return { apps: allApps, json: true };
     }

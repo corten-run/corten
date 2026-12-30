@@ -88,10 +88,11 @@ readback, ordering, exact minor units, and enhanced versus document POSTs. No ap
 The aggregate is 12 successful app/source matrices, 144 browser profiles and 3,168 page checks.
 
 The unchanged cross-app `nextjs/alerts-boundary.test.mjs` passed 16/16 with no skips. Its
-SvelteKit server uses port 20133, so that check requires a build with
+SvelteKit server used port 20133 at the time, so that check required a build with
 `BENCHMARK_ORIGIN=http://127.0.0.1:20133`; the first run against the legacy-origin artifact
 failed CSRF with 403 rather than the expected 500 and timed out after navigation. Rebuilding
-for the test's documented fixed origin resolved those failures without changing the test.
+for the test's fixed origin resolved those failures without changing the test. The test has
+since taken the build's own origin, so an ordinary build passes it.
 The ordinary full fixture/HTTP marketplace matrices used the unchanged legacy-origin build.
 
 React Router's lock-consuming production Docker build passed. After readiness returned 200,
