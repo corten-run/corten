@@ -1,4 +1,5 @@
 // Build the six native apps first. Run with node --test --test-concurrency=1 alerts-boundary.test.mjs.
+// Catalog Contract runs one app's cases a job, by name (--test-name-pattern="^<app>:").
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -12,6 +13,9 @@ const commands = {
   sveltekit: ["build"], astro: ["--import", "./dist/server/virtual_astro_middleware.mjs", "dist/server/entry.mjs"],
   "tanstack-start": [".output/server/index.mjs"],
 };
+// SvelteKit's origin is fixed when it is built (its vite.config.ts), and it answers a form POST from
+// any other origin with 403 before the action runs, so the test serves it at the build's own origin.
+const sveltekitOrigin = new URL(process.env.BENCHMARK_ORIGIN ?? "http://localhost:18413");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function withApp(app, run) {
   const state = { field: null, value: "", delay: 0, failed: false }, calls = [];
@@ -29,10 +33,10 @@ async function withApp(app, run) {
   });
   await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
   const socket = createServer();
-  await new Promise((resolve) => socket.listen(app === "sveltekit" ? 20133 : 0, "127.0.0.1", resolve));
+  await new Promise((resolve) => socket.listen(app === "sveltekit" ? Number(sveltekitOrigin.port) : 0, "127.0.0.1", resolve));
   const port = socket.address().port;
   await new Promise((resolve) => socket.close(resolve));
-  const base = "http://127.0.0.1:" + port;
+  const base = app === "sveltekit" ? sveltekitOrigin.origin : "http://127.0.0.1:" + port;
   const server = spawn(process.execPath, commands[app], {
     cwd: fileURLToPath(new URL("../" + app + "/", import.meta.url)), windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, NODE_ENV: "production", NODE_OPTIONS: "--max-old-space-size=1024",

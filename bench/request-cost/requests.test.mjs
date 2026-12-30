@@ -630,6 +630,7 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "server-tower-get": ["server-tower", `GET /pipeline HTTP/1.1\r\n${host}\r\n`],
     "server-router-get": ["server-router", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
     "server-app-get": ["server-app", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
+    "server-alone-get": ["server-alone", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
     "layer-get": ["api-layer", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
     "middleware-get": ["api-middleware", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
   };

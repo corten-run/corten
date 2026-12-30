@@ -229,6 +229,27 @@ test("matched Topcoat HTTP and Chromium parity use the built Marketplace bundle 
   });
 });
 
+test("the alert boundary test runs each JavaScript app's cases against its built Marketplace image", () => {
+  const { jobs: { parity: { steps } } } = parse(readFileSync(join(repo, ".github/workflows/catalog.yml"), "utf8"));
+  const file = "bench/fullstack/apps/nextjs/alerts-boundary.test.mjs";
+  const at = steps.findIndex((step) => step.run?.includes(file));
+  assert.ok(at > steps.findIndex((step) => step.id === "marketplace"), "it needs the Marketplace image");
+  const { if: condition, shell, run, "continue-on-error": tolerated } = steps[at];
+  const apps = JSON.parse(/^contains\(fromJSON\('(.+)'\), matrix\.app\)$/.exec(condition)[1]);
+  const source = readFileSync(join(repo, file), "utf8");
+  const commands = /const commands = (\{[\s\S]*?\n\});/.exec(source)[1];
+  assert.deepEqual(apps.toSorted(), Object.keys(Function(`return ${commands}`)()).sort(), "every app the test has cases for");
+  // node --test passes when a name pattern matches nothing, so the titles must keep their app prefix.
+  const titles = [...source.matchAll(/(?<![.\w])test\((.*)/g)].map((call) => call[1]);
+  assert.ok(titles.length > 0 && titles.every((title) => title.startsWith('app + ": ')), titles.join("\n"));
+  assert.ok(run.includes('--test-name-pattern="^$APP:"'));
+  assert.equal(shell, "bash", "pipefail: a failed image read fails the step");
+  assert.equal(tolerated, undefined);
+  // SvelteKit answers a form POST with 403 unless the test serves it at the origin its image was built with.
+  const origin = /^ENV (BENCHMARK_ORIGIN=\S+)$/m.exec(readFileSync(join(repo, "bench/fullstack/apps/sveltekit/Dockerfile.marketplace"), "utf8"))[1];
+  assert.ok(run.includes(` -e ${origin} `));
+});
+
 // The shell tests run workflow steps in bash, as GitHub does, and the probe test also needs GNU
 // timeout's -k. A local host without them skips those tests with the reason. Hosted CI always runs
 // them, and fails them if a tool is missing: the harness runs this file in Playwright's image, which

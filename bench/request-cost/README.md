@@ -80,6 +80,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `server-tower-get` | `server-tower`: a tower service of the probe's own on `Server::serve_on`, with no `App`; it reads nothing of the request | The `pipeline` request | `ok` |
 | `server-router-get` | `server-router`: the `api` configuration's router, taken out of its app with `App::router`, on `Server::serve_on` | The `get` request | `3` |
 | `server-app-get` | `server-app`: the `api` configuration's app on the server it gives, `app.server().serve_on(listeners, app, stop)`, where the commit's Corten has `App::server`, and on `serve_on` where it has not | The `get` request | `3` |
+| `server-alone-get` | `server-alone`: the `api` configuration's routes with no app, `Router::of(Policy::new())`, on `Server::serve_on`, where the commit's Corten has it, and `server-app` where it has not | The `get` request | `3` |
 | `layer-get` | `api-layer`: the `api` configuration's app inside a tower layer that does nothing (`App::layer` with `tower_layer::Identity`) | The `get` request | `3` |
 | `middleware-get` | `api-middleware`: the `api` configuration's app, whose API has one middleware that passes each request on (`Api::middleware`) | The `get` request | `3` |
 | `error-page` | `error-pages`: an app whose handlers fail, with an error page | `GET /failure`, whose handler's failure says nothing of caching | `500`, the app's error page, `Cache-Control: private, no-cache` |
@@ -373,18 +374,23 @@ probe's `build.rs` reads whether the built commit's Corten has the words (its
 `crates/corten/src/stage.rs`) and whether a write may name them: with them each route names its
 word, and without them the same route keeps every stage, so a pull request that adds a word, or
 changes what one saves, is
-counted against the same request through the full stack. The two `server-` cases count
-Corten's connection with no `App` around it
+counted against the same request through the full stack. `server-tower-get` and
+`server-router-get` count Corten's connection with no `App` around it
 ([#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030)):
 `server-tower-get` a service that does nothing, so what it counts is the connection and what
 `Server` adds to it, and `server-router-get` the request and the routes `get` counts, served as
 a service. What the second reads above `get` is not `Server`'s alone: the router `App::router`
 gives away keeps the app's stages but not the direct way to the wire that `serve` gives it. A
-change to how `Server` is given what it serves is read in these two beside `get` and
-`pipeline`. Where the commit's Corten serves a router given to a `Server` on the app's
+change to how `Server` is given what it serves is read in `server-tower-get` and
+`server-router-get` beside `get` and `pipeline`. Where the commit's Corten serves a router given to a `Server` on the app's
 connection (`corten::Serve`), `server-router-get` counts that connection, and
 `server-app-get` counts the app itself on the server it gives, which is `get`'s work by
-another way in. `layer-get` is `get` through a tower layer of the app's, the one place a
+another way in. `server-alone-get` counts the same routes served by
+`Router::of`, with no app. It takes nearly the same path as `server-app-get` today, and is here to
+show if the two drift apart. A commit before `Router::of` (v0.8.0 and older) serves the app for it,
+so against such a base its difference holds both the other way to serve and whatever else changed
+between the commits. `server-app-get`'s difference in the same report has only the second: compare
+the two before calling a change the way of serving. `layer-get` is `get` through a tower layer of the app's, the one place a
 request passes the structure that holds the layer. `middleware-get` is `get` through an API's
 own middleware, which no other case has. A `Server`
 has no `App::own_http1` to turn, and where the commit's Corten has no `Server` the probe has
@@ -539,7 +545,7 @@ Compiling the probe does not mean an older commit can answer every case. A commi
 cannot say `without(error_pages)`, as those before v0.6.0 cannot, has no `error-pages`
 configuration: a pull request's comparison has no figure for its three cases there, and a release
 comparison, which needs every case's answer, refuses a tag that old, so comparing one takes the kit
-as it was before those cases. The two `server-` configurations are likewise only on a commit
+as it was before those cases. The `server-` configurations are likewise only on a commit
 whose Corten has `Server`. For example, v0.3.0
 and v0.3.1 can render the numeric fields but lack the later exact-grid spellings required by
 the repaired `f32` and finer-origin `f64` cases. The ordinary oracle refuses those old answers

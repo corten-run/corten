@@ -58,7 +58,9 @@ Fetch Metadata independently and does not use forwarding headers.
 
 The cross-app native write-boundary regression is
 `node --test --test-concurrency=1 alerts-boundary.test.mjs`.
-Build all six apps first. It checks malformed links and retries in every locale,
+Build all six apps first, or only this one and add `--test-name-pattern="^nextjs:"`.
+Catalog Contract runs this app's cases against the Marketplace image it builds.
+The test checks malformed links and retries in every locale,
 and fresh Next/TanStack JS forms without a readback prewarm against a delayed
 synthetic HTTP upstream, including failure recovery and independent readback.
 
