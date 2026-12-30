@@ -56,6 +56,7 @@ only while the app builds:
   `@vercel/nft` 1.11.23 asks for node-pre-gyp `^2.0.0`, and node-pre-gyp 2.0.3 for tar `^7.4.0`.
 
 These are inputs to future builds. Saved results keep theirs, and this makes no performance claim.
+
 ## Ruby 4.1.0 and Nuxt's node-forge, 2026-12-29
 
 Both Rails apps move from Ruby 4.0.10 to [4.1.0](https://github.com/ruby/ruby/releases/tag/v4.1.0)
