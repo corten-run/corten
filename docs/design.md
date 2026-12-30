@@ -17887,8 +17887,9 @@ rules something out.
      a client that can choose pages and use conditional requests has the verification oracle those
      attacks require. They do not make this 64-bit implementation practical. Their NH attack needs
      about 2^w verification requests to recover a key-word relation and about t * 2^w to recover
-     t words; here w is 64 and one block has 128 message words. The weak-key classes they describe
-     are also about 65/2^64 of the 130-word key. Thus the attack is a security boundary, not a
+     t words; here w is 64 and one block has 128 message words. The type-III symmetry class they
+     describe has about 128 opportunities in the two shifted passes, and the zero-word class has
+     about 130, each over 2^64 possible word values. Thus the attack is a security boundary, not a
      reason to reject this optimization: a 32-bit NH would not be acceptable, but this 64-bit one
      is. The tag is not an authentication credential, so recovering the fold key would not grant
      authorization; it could only make chosen ETag collisions easier. The independent outer
