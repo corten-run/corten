@@ -12695,10 +12695,8 @@ rules something out.
     The lower bound is just above the largest A/A bound of the nine rows' release comparisons,
     +0.84%, and below the largest of any pair, +0.94% (`unstaged` against the previous head on
     2026-12-14). An A/A does not cover the spread between pairs either: on 2026-12-20 two pairs
-    of the same commits read `plain` 1.3 points apart. This run shows it too. `d7ba133c9`, the
-    row before, is an ancestor of `v0.7.2`, and the same head reads -0.11% to +0.71% against it.
-    So the row says that `plain` read slower than in the release, not by how much. In the same
-    turns it ran +0.06% more user instructions a request; what else the cycles hold is not
+    of the same commits read `plain` 1.3 points apart. So the row says that `plain` read slower
+    than in the release, not by how much. In the same turns it ran +0.06% more user instructions a request; what else the cycles hold is not
     attributed. The upper bound is under +2%, and a rule of +1% would not have flagged the row, so
     it gives no reason to move the figure. It does show what the rule cannot see: releases that
     each carry a rise under +2%. The previous-head rule reads single steps, not their sum, so the
@@ -13110,7 +13108,7 @@ rules something out.
     last release counted inside the budget; the same workload has a
     lower bound above zero in the trend's release comparison for two releases in a row (`plain`
     had one on 2026-12-30; an unread comparison neither counts nor starts the count again, and
-    rows against one release count once), to reconsider +2% against what they add up to; another row
+    one such row is enough for its release), to reconsider +2% against what they add up to; another row
     leaves the same workload unread, or one row leaves all workloads unread, so check what accumulated costs the trend misses
     (`plain` went unread against the release on 2026-12-03 and against the previous head
     on 2026-12-14, and `unstaged` against the release on 2026-12-30);

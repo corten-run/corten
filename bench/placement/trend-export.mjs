@@ -160,7 +160,7 @@ async function run(input, out, date) {
       ![start, end].every(t => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(t)) ||
       !row.includes("\n| " + date + " |") || !start.startsWith(date + "T") || !(Date.parse(end) >= Date.parse(start)) ||
       !/^[013]$/.test(exit)) throw Error("not a finished trend run for this date");
-  const env = [...files.keys()].find(p => p.endsWith("/build-base.env"));
+  const env = [...files.keys()].find(p => p.endsWith("/build-base.env") && !rules.source.test(p));
   const build = env ? read(env).toString() : "";
   const roots = [
     [build.match(/^CARGO_TARGET_DIR=(\/\S+)\/run\//m)?.[1], "[evidence directory]"],

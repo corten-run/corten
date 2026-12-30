@@ -214,6 +214,14 @@ for (const part of ["run/check-plain", "run/previous-head/plain-gated"]) {
   });
 }
 
+test("a source tree cannot name the run's own directory in place of the build's receipt", t => {
+  setup(t, {
+    "run/aa-pilot/work/build-base.env": "CARGO_TARGET_DIR=/data/other/run/aa-pilot/target-base\n",
+    "run/check-plain/build-base.env": "CARGO_TARGET_DIR=/data/operator/run/check-plain/target-base\n",
+    "run/plain-pilot/results/report.md": "read in /data/operator/run\n",
+  }).refuse(/unscreened machine-local path/);
+});
+
 for (const path of ["run/work/lib.rs", "run/log/work/lib.rs", "run/previous-head/work/lib.rs", "run/check-plain/results/work/lib.rs", "run/check-plain/works/lib.rs"]) {
   test("only a part's own work directory is a source tree: " + path, t => {
     setup(t, { [path]: "nothing private\n" }).refuse(/unexpected run file/);

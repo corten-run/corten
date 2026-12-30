@@ -74,7 +74,7 @@ review on that day kept +2%. The lower bound is just above the largest A/A bound
 comparison (+0.84%), and the upper bound is under +2%. One pair does not establish the size of a
 rise: the two pairs of 2026-12-20 below read the same commits 1.3 points apart. Revisit when two
 releases in a row read a lower bound above zero on the same workload; an unread comparison
-neither counts nor starts the count again, and rows against one release count once.
+neither counts nor starts the count again, and one such row is enough for its release.
 
 The standing trend still uses a pilot and a +1% two-direction A/A; its +2% flag is on the lower
 bound. The separate [new PR gate](../README.md#fixed-pr-classes) uses +2% on the upper
