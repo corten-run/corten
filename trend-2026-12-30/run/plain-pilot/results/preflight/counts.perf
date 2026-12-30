@@ -1,0 +1,6 @@
+# started on Wed Dec 30 02:48:25 2026
+
+3252447202,,cycles:u,990437774,100.00,,
+4353052,,cycles:k,990421099,100.00,,
+10321748607,,instructions:u,990406534,100.00,3.17,insn per cycle
+20502292,,L1-icache-load-misses,990385601,100.00,,

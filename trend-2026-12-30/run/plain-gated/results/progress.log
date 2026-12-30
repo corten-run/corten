@@ -1,0 +1,62 @@
+== run sealed-v2-281b369e-1542-412a-932b-b15d74452cf7: gated plain, plan d9ab11d9eeed2fe8832eaaac42ae75ad87fc44f3b6641d00eb98ec9e278f38ad; verify start 05:12:23
+verify: 84 placements answer as their unpadded binary
+== turns start 05:14:18; 56 placements to run
+1 aa-plain p008 ok 05:15:39
+2 change-plain p008 ok 05:17:01
+3 change-plain p002 ok 05:18:22
+4 aa-plain p002 ok 05:19:44
+5 aa-plain p004 ok 05:21:05
+6 change-plain p004 ok 05:22:26
+7 change-plain p025 ok 05:23:48
+8 aa-plain p025 ok 05:25:09
+9 aa-plain p005 ok 05:26:30
+10 change-plain p005 ok 05:27:51
+11 change-plain p015 ok 05:29:13
+12 aa-plain p015 ok 05:30:34
+13 aa-plain p026 ok 05:31:55
+14 change-plain p026 ok 05:33:16
+15 change-plain p017 ok 05:34:38
+16 aa-plain p017 ok 05:35:59
+17 aa-plain p009 ok 05:37:20
+18 change-plain p009 ok 05:38:42
+19 change-plain p027 ok 05:40:03
+20 aa-plain p027 ok 05:41:24
+21 aa-plain p012 ok 05:42:46
+22 change-plain p012 ok 05:44:07
+23 change-plain p011 ok 05:45:28
+24 aa-plain p011 ok 05:46:50
+25 aa-plain p006 ok 05:48:11
+26 change-plain p006 ok 05:49:32
+27 change-plain p019 ok 05:50:53
+28 aa-plain p019 ok 05:52:15
+29 aa-plain p016 ok 05:53:36
+30 change-plain p016 ok 05:54:57
+31 change-plain p018 ok 05:56:18
+32 aa-plain p018 ok 05:57:40
+33 aa-plain p010 ok 05:59:01
+34 change-plain p010 ok 06:00:22
+35 change-plain p007 ok 06:01:44
+36 aa-plain p007 ok 06:03:05
+37 aa-plain p001 ok 06:04:26
+38 change-plain p001 ok 06:05:48
+39 change-plain p024 ok 06:07:09
+40 aa-plain p024 ok 06:08:30
+41 aa-plain p014 ok 06:09:52
+42 change-plain p014 ok 06:11:13
+43 change-plain p013 ok 06:12:34
+44 aa-plain p013 ok 06:13:56
+45 aa-plain p023 ok 06:15:17
+46 change-plain p023 ok 06:16:38
+47 change-plain p003 ok 06:18:00
+48 aa-plain p003 ok 06:19:21
+49 aa-plain p028 ok 06:20:42
+50 change-plain p028 ok 06:22:03
+51 change-plain p021 ok 06:23:24
+52 aa-plain p021 ok 06:24:46
+53 aa-plain p022 ok 06:26:07
+54 change-plain p022 ok 06:27:28
+55 change-plain p020 ok 06:28:49
+56 aa-plain p020 ok 06:30:10
+failed (their comparison has no bound; nothing is run again): none
+RUN-ENDED complete: every comparison complete; results/report.md
+ALL-DONE

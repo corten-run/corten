@@ -1,0 +1,10 @@
+comparison change-plain placement 7 workload plain
+A base-p35808 b4c4f7178eccbf7afa3880ecc4485b392ddd6d97d004165be7d1d8300d9d9713
+B head-p35808 22e8cf92ab5979a282f1820c7942b345b739d59131a3ce39060385a963f4858e
+run sealed-v2-ff13e7b8-357a-4442-a31b-55bc9f84cfdb
+plan 912fff272f7e9e882da4a8fef22d8cfb6a9d08aeb8a0ea28b91d2d67ebf2dbc4
+seq 23
+started 2026-12-30T11:57:48Z
+answers sha256 13effb57aa0bae7d60ebeec2aebd656e3eab6a9411b525a60ac5b1aac96ca7cf
+counts sha256 87e9aac10f1415f80cc79862f34dc49afa37e01a86eb3c044165bb3c1309b27a
+ended 2026-12-30T11:59:09Z

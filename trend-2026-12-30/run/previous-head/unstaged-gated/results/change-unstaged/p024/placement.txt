@@ -1,0 +1,10 @@
+comparison change-unstaged placement 24 workload unstaged
+A base-p37296 caeb2e6e1d837576b6cd5a2b95197fd1daf7f60a5781894bbe283f2293c6ad9e
+B head-p37296 19d4fd1a1b350d95e9dbbb32d90915a4c45ba2d9843585abfc282f362d5ea53e
+run sealed-v2-5f3bbe0f-b3d9-434a-9476-19d4d0b35504
+plan 912fff272f7e9e882da4a8fef22d8cfb6a9d08aeb8a0ea28b91d2d67ebf2dbc4
+seq 22
+started 2026-12-30T16:18:00Z
+answers sha256 3a854b7638a1b3d8180990f186cc24de38a8ed208fab940504c318c79e5ddba0
+counts sha256 21408af5f878e98ddb3ef3410f805afe578e16ac099454294edae944753388cb
+ended 2026-12-30T16:19:21Z

@@ -1,0 +1,10 @@
+comparison aa-unstaged placement 25 workload unstaged
+A base-p11072 b132ccda92016bcf41547d38cfaad38bf58e428113ec570975a51a39fc3e1055
+B base-p16224 7e7d397ff17dc07caa1aef953848bc0144021b294356a2242e21ea7f0f7d49f1
+run sealed-v2-5f3bbe0f-b3d9-434a-9476-19d4d0b35504
+plan 912fff272f7e9e882da4a8fef22d8cfb6a9d08aeb8a0ea28b91d2d67ebf2dbc4
+seq 40
+started 2026-12-30T16:42:23Z
+answers sha256 f05c15980e27b08d74cca6feac25fca064aee70f935b230d610296a8fa28b6a9
+counts sha256 05f3bb3ac81a2f01e4d5ffa5fe65f56bf149f6fa919a7de8b513275c2a7effb9
+ended 2026-12-30T16:43:44Z

@@ -1,0 +1,10 @@
+comparison change-plain placement 27 workload plain
+A base-p36576 05189b1ecf5a81a1cb231bb3ee1b87cd33348ad21334084ed0eebe07cdc1c139
+B head-p36576 5c217570faaeaf0088a06da8757fd6d7fe03f02a45ca647bb0ee6eac52f2f983
+run sealed-v2-ff13e7b8-357a-4442-a31b-55bc9f84cfdb
+plan 912fff272f7e9e882da4a8fef22d8cfb6a9d08aeb8a0ea28b91d2d67ebf2dbc4
+seq 47
+started 2026-12-30T12:30:19Z
+answers sha256 32e0c8d4ed9129c8f8a5a5a878fdf8ccb1a6b1e2661fa9866ba379c1f8319ea5
+counts sha256 924f078efdaf0cafd025eace7ac2e4505e91400f007d73d6a5ce2ff4aac1f80a
+ended 2026-12-30T12:31:40Z

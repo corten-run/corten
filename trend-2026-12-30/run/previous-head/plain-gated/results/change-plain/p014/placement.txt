@@ -1,0 +1,10 @@
+comparison change-plain placement 14 workload plain
+A base-p36880 e799f98d14e46cb44df63278f2adabfe1d75ddc28dfe3372931e4b15a5c4e7e1
+B head-p36880 4a1ae17f78ab221424db2f72ea077e8f6f17ec5a112e48f6bc69b731acd04ca3
+run sealed-v2-ff13e7b8-357a-4442-a31b-55bc9f84cfdb
+plan 912fff272f7e9e882da4a8fef22d8cfb6a9d08aeb8a0ea28b91d2d67ebf2dbc4
+seq 6
+started 2026-12-30T11:34:45Z
+answers sha256 c9ac43467ec7084a73a28b98c3203c1b873ed10f1af37a3e3bfc23729dc1072c
+counts sha256 0fc81a00b7052a01b44fbacc614c98c6ccc37c6e98b6889e8b0d8c5734fe2487
+ended 2026-12-30T11:36:06Z

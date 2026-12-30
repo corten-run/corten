@@ -1,0 +1,10 @@
+comparison change-plain placement 18 workload plain
+A base-p5904 98cb368f87aaf89482dd5f17de8766e93e7fc378aab6c6b4d2bc1f37b479f3ee
+B head-p5904 c63be3298a3aa77fa0bd0c6dd8e6c0a504abe3c40618644480d63b16a4a1e53b
+run sealed-v2-ff13e7b8-357a-4442-a31b-55bc9f84cfdb
+plan 912fff272f7e9e882da4a8fef22d8cfb6a9d08aeb8a0ea28b91d2d67ebf2dbc4
+seq 2
+started 2026-12-30T11:29:19Z
+answers sha256 2e62654ce537e9e9c90a173599c83cca192bf786cdb828e67eaf5053fe847464
+counts sha256 75bf797592c41d631d9656158abb0abaf89405cd5137863abdb5e237d0405a00
+ended 2026-12-30T11:30:41Z

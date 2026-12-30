@@ -1,0 +1,17 @@
+rustc 1.100.1 (20ddd0171 2026-11-25)
+== base: 1c5427afa28656eea06b7c5cfeeab6844b510a20, 05:09:38
+warning: `placement-example` (bin "probe") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1m 05s
+base: the captured link run again without a pad, with its map, is byte-identical to the build's own binary
+base b8c9d296ebfea4dac90686daae62d56b1e78a45c235dee68005cdc7168ec0714 5743656 bytes
+base built in 66 s
+== head: 60b9ea013ff8eb736268950fcb4b6776ce5aeced, 05:10:44
+warning: `placement-example` (bin "probe") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1m 07s
+head: the captured link run again without a pad, with its map, is byte-identical to the build's own binary
+head b11b54bc8e3bfd1265ce183101f5cb62961adc827b9cc4be103211de731cdadb 5928608 bytes
+head built in 69 s
+base: 0 input sections of .text aligned beyond 16 bytes
+head: 0 input sections of .text aligned beyond 16 bytes
+86 binaries, no two of one side with the same sha256; placements linked and checked in 29 s
+BUILD-DONE

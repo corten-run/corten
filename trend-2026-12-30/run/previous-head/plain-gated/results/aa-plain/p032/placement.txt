@@ -1,0 +1,10 @@
+comparison aa-plain placement 32 workload plain
+A base-p16304 cf1a21828a0ecedd78bc897f4e24cd758c40916cd0dff6ae2b487b7229dcbc42
+B base-p12080 fe9055a363381d85eb4a562cfcf3220c56f89f6df2b925d1ed2277501c0fe315
+run sealed-v2-ff13e7b8-357a-4442-a31b-55bc9f84cfdb
+plan 912fff272f7e9e882da4a8fef22d8cfb6a9d08aeb8a0ea28b91d2d67ebf2dbc4
+seq 80
+started 2026-12-30T13:15:05Z
+answers sha256 d52f71c4321b8d8c1af19dc015bca4c9f1d472e830b7e7f8380874ef0a553f34
+counts sha256 c6c460a6afa4afa358f2babeb26c4e91bb7bcb02e81732bd36543cab8236c41e
+ended 2026-12-30T13:16:26Z

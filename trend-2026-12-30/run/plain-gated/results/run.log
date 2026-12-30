@@ -1,0 +1,168 @@
+answers: same
+turns: plain: handoff sha256 3005a438f4db55b5fa322a0b36560a6345ca672e4e7fb23d34e163ef2a3a1e05
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p008/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 0b5f64bba7b5a3107b71dc56069576d8723aa581f20e3bb1cdfd82dfb3e5115a
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p008/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 48993b8301661468cb310c28230e779a6fd8593898678b35c2ed96a9b77450a3
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p002/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 9ed6e4ac82551e71981e4904572f75785908a8a0467fd596d5659a24ca012126
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p002/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 05ad8f23979d8e429a8e89a9647bda39bf5e1a59c69582ede52227100eaf2aa5
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p004/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 3cb39578c1c6e5993263cfcb0f9ca4c566751a353a0a5aca4fb45c3f3f4c6494
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p004/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 feb381642f73a1980dd7124f723e4b7dc3bb17714ea7ab5020cc288b64e9d76e
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p025/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 7c714b52a4383ffd843aa9f6eae435409d7838edc498dd364a64f1b1ffc53893
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p025/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 83e4cd54b566619ca996231dfa3e05e48a1d8350427c28861cd94eaf6f378472
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p005/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 0574ab8013199d6d934db7223f7788ffafcb047137869bf1921628b1e9733df8
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p005/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 29c16ad6bbc7f871bfb498e8d5ae86e36ac033b36ce8a41d992e0946d611ddf1
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p015/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 0423b61a676f2ade4e735fa97aee48dbae5d8448ff31d14d2799356b1c20a91c
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p015/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 41f343d4b32e68370667d3816633c577582be7f0c1308e99f5791d0e2e044f76
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p026/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 ba51ac59263de34ba84e1042bf003f990bebbce25762478ca654304959b3102b
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p026/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 27de5e465c708c43af5f4a80813cb4c4313c125b04378476c3916cb02a1cb42e
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p017/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 5bcb463556550a07a300d47df3c1999b9f60f2bb613c6f63651ae4a8872327dd
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p017/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 e76c3da165d3323cd6a05558e306cceb805644f5ed0e099a4c479d12de90ce69
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p009/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 e4259647358d5abcc213909954ef8841aa0563bc1964c055b07192e9a263e955
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p009/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 0b2ab80b9b36e4c3eb6d52c6b82075e81f4321189053fa6ac22e0808a83ee7cd
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p027/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 92472b4537e0a9908bbe71325a20ac3c809b058b50335e26bf9f90fc1bdbfc0b
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p027/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 888bd1e801c95399f55faacf7369c5aa89f0f228fccfe2e7a6b3785a1ef79c1c
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p012/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 e21d2230c6c2243ffb2ac24abca6c589ee9170422ec0c4eddd374ed9055432f8
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p012/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 023919b04e444ab390712c487e2c820b8cd448da169f0be3a4feb418e5c377e5
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p011/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 7316e16aa80f5a05abd7568ebc0aca63b3c7e3eb6622783308100c48e7a53d15
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p011/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 852cd9745c636723ed9b3a2afcbe35361cb71c957652a1f72227e8cdf9cf0949
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p006/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 26af711a0a61fdef1a8f3a0d97346328146b3685f6d79527a664c31368795f7a
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p006/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 0a46ee44d8bc1e3188e725080009bc104294bc49c7f5c96ff73e5a674a61bc81
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p019/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 024e86c9ba8a2794676746cc3c3f2cdd06ffbce105ccd7be73f2b564c5c10b90
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p019/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 35f8120d6ac9349eb7864f1b92abb501440de878fc4b50818109ab7db6376825
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p016/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 939b373b2a60ba3e25e996e5bc724f63b9d2b6f869e2376247442f33167e4108
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p016/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 1716ec8f393c95e99502418a67fd3403636b2d7683927245419963edf8cd911d
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p018/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 7b35e05e3c23f1f304780a36f393a103a6048d171ffe7e47dd344dc206e9e1c2
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p018/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 1703e8e56063df374cf623db6cc7d1f161118c957f40b3e71809f7f1d74d22de
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p010/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 abc88f929930c9f747985b1923c346471578eb62c51256b01ea2f3a42ebdbd5f
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p010/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 d03b73e7c65af4e5aecfb2276b84b2b182a33d8239393b7b27bf43e4f3b5f78a
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p007/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 103c32e137885b19a2ba3344c603bcb926d289e3e6ad8da3f158f726f5641425
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p007/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 5a217b70d11a3b10a5362cb4bfab300105cc03a4aa4dda5153f3f4882f660189
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p001/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 9548a1dcc2c7a16de76c4eeb3ce8b87da5d1e0bc0e638e5bf9577c7cbd0cc321
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p001/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 7377fd3ac1b502ad7ba453c431bfab21dde3300a382465ef72222ad1e5239180
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p024/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 47f5268853d3120f2323c34118d552bcee92b60d0284ab9c92e68ddd04444c4f
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p024/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 4af4e75caed98bb51960bfe709df5be292058bf06544519067fc4dec36351557
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p014/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 5fc36f675a51f929d1355fa042676f3ee9fe35dd421ece6216d1b9dcfbc9af03
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p014/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 e2028d243e18f663ea675694d075cff37485844d26594656fef042b5647c4de2
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p013/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 737c4ab6e9d2783737f25ff055f6a8187353e8c35c7f96426ed8f5cfaff1b591
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p013/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 7d7e8c8bd1050fb00da5b516716f99708f036c4b5d15c30a8645abba7c000c59
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p023/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 ce6c650742baec0afba1ccc304471669d325e8d5e864d0301e2cb2bbf7eeeb62
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p023/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 87bf7a87447fba515df5f7cbe25d09953a11ba05ce0285568992a7b5f382de39
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p003/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 417ae59feed29a9a9aaa3f6854cf261376975a3d6a000318743130be91d89dbb
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p003/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 27e8130bb75c7cf713eccfdc7d23b2ec0fe7d8508d70dda3783a7ad5473de62c
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p028/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 47c722c503ae138305eea3fe69407fdc5d5e11f3fe421a8880cc306d861e621d
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p028/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 7f06df84beb65de27bf5d7bc0c878511212e5108b30438de4cad6d05866322da
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p021/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 fe8b45072f00916bde4fac4eb5b2d6aad17a487f107eb4b81244af6673a1eaca
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p021/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 b78a05d81d11b7b7509bfef4a04c66a2a9caf9b381816b678db8f380f6d35ccc
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p022/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 72971f77ea49570ba7d676aa29f502512ae89880c449f04a58eeb05a71da2623
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p022/counts-plain.csv
+answers: differ only as the plan's expected difference says
+turns: plain: handoff sha256 0331bcc7385698004494d6b55ce8054260a5e2146cd26bd2732b1325ad1606a5
+plain: done, [evidence directory]/run/plain-gated/results/change-plain/p020/counts-plain.csv
+answers: same
+turns: plain: handoff sha256 48b661753d3672e47c7b4a12395beb87424ad24910491c6f642f5f78c70cad47
+plain: done, [evidence directory]/run/plain-gated/results/aa-plain/p020/counts-plain.csv

@@ -1,0 +1,10 @@
+comparison change-plain placement 5 workload plain
+A base-p10304 c85c4ffdb95cba5e8f02c14e5ac5a73b4467d494902b0c5bdb5168c7f18ceef1
+B head-p10304 aa39444f5a104f7d8a66dbd8dab34b67c91a8cad831e4d9e0e3a8f4bbef2ff1f
+run sealed-v2-281b369e-1542-412a-932b-b15d74452cf7
+plan d9ab11d9eeed2fe8832eaaac42ae75ad87fc44f3b6641d00eb98ec9e278f38ad
+seq 10
+started 2026-12-30T05:26:30Z
+answers sha256 0574ab8013199d6d934db7223f7788ffafcb047137869bf1921628b1e9733df8
+counts sha256 5a6fe375f25f8764cb84cffeea6ff386d3fcfc0e3dfb732ee5b80a0c756c9ead
+ended 2026-12-30T05:27:51Z
