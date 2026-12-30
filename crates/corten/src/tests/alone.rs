@@ -674,9 +674,7 @@ async fn a_router_alone_switches_protocols_as_an_app_does() {
     }
     let policy = || Policy::new().host("prices.example");
     let alone = || Router::of(policy()).api(|api| switched::api(api).allow_origin("https://partner.example"));
-    let app = App::new(Routes::new())
-        .policy(policy())
-        .api(|api| switched::api(api).allow_origin("https://partner.example"));
+    let app = App::new(Routes::new()).policy(policy()).api(|api| switched::api(api).allow_origin("https://partner.example"));
     let (alone, router, app) = (served!(alone()), served!(alone().router()), served!(app));
 
     let with = |more: &str| format!("{WEBSOCKET}{more}\r\n");
