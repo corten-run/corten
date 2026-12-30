@@ -36,6 +36,8 @@ for (const [name, paths, apps, json] of [
   ["Express driver used by FastAPI", ["bench/fullstack/apps/express/check-native.mjs"], ["fastapi", "express"], false],
   ["Express app without shared driver changes", ["bench/fullstack/apps/express/package.json"], ["express"], false],
   ["compiled alert helper", ["bench/fullstack/apps/gin/check-alerts.mjs"], ["leptos", "topcoat", "gin", "drogon"], false],
+  ["JavaScript alert boundary test", ["bench/fullstack/apps/nextjs/alerts-boundary.test.mjs"],
+    ["nextjs", "tanstack-start", "sveltekit", "react-router", "astro", "nuxt"], false],
   ["compiled alert host observer", ["scripts/ci-compiled-alert-network-events.py"], ["leptos", "topcoat", "gin", "drogon"], false],
   ["compiled alert host observer test", ["scripts/ci-compiled-alert-network-events.test.py"], ["gin"], false],
   ...["src/main.rs", "src/hosts.rs", "tests/check-parity.mjs", "tests/marketplace.json"]
