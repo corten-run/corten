@@ -96,12 +96,15 @@ async fn only_an_answer_corten_tagged_is_held_and_none_where_the_bound_is_0() {
 /// told (RFC 9213) says nothing of this server's memory, or of the browser's: the page has a tag.
 #[tokio::test]
 async fn no_store_counts_whoever_says_it_and_a_cdns_line_does_not() {
-    async fn no_store(req: crate::Request, next: crate::Next) -> crate::Response {
-        let mut res = next.run(req).await;
-        res.headers_mut().insert("cache-control", http::HeaderValue::from_static("private, No-Store"));
-        res
+    struct Unstored;
+    impl crate::Middleware for Unstored {
+        async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> crate::http::Response {
+            let mut res = next.run(req).await;
+            res.headers_mut().insert("cache-control", http::HeaderValue::from_static("private, No-Store"));
+            res
+        }
     }
-    let router = app().middleware(no_store).router();
+    let router = app().middleware(Unstored).router();
     for _ in 0..3 {
         assert!(!ask(&router, "/same", "gzip", "").await.0.contains_key("etag"));
     }
