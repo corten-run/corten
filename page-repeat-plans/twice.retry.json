@@ -1,0 +1,73 @@
+{
+  "plan": 2,
+  "name": "page-repeat-twice",
+  "base": "fed3278badde2d937edcc40121db2b298ed7909e",
+  "head": "26bd4f91ebcf23887c4bba68662fea9559fa7737",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT pages"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "twice",
+      "declared": "GET /twice with a browser's headers: the document of /same with a number in it, each number sent twice and never again. The head notes the first and compresses it, and compresses, copies and holds the second, so no request is served from what is held (kinds 3 and 5: no case of the counted kit has the copy). Margin only: no reduction is claimed. Class ordinary-shuffled: one short request at a time on a kept connection, no deliberate wait, no pipelining, no Brotli.",
+      "request": {
+        "path": "/twice",
+        "headers": [
+          "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+          "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language: en-US,en;q=0.5",
+          "Accept-Encoding: gzip, deflate, br, zstd",
+          "Sec-Fetch-Dest: document",
+          "Sec-Fetch-Mode: navigate",
+          "Sec-Fetch-Site: none"
+        ]
+      },
+      "status": 200,
+      "mask": [
+        {
+          "header": "etag"
+        }
+      ],
+      "K": "ordinary-shuffled",
+      "seed": 2026123002,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false,
+      "retry": true
+    }
+  ]
+}
