@@ -779,7 +779,10 @@ mod tests {
         let (_, _, outcomes) = tables(json).into_iter().find(|(_, heads, _)| heads[1] == "Case").expect("JSON API outcomes");
         assert_eq!(outcomes.len(), 120);
         let failed: Vec<_> = outcomes.iter().filter(|row| row[3] != "none" || row[4] != "none" || row[6] != "0/0/0").collect();
-        assert_eq!(failed.iter().map(|row| row[0].as_str()).collect::<std::collections::BTreeSet<_>>(), ["fastapi"].into_iter().collect());
+        assert_eq!(
+            failed.iter().map(|row| row[0].as_str()).collect::<std::collections::BTreeSet<_>>(),
+            ["fastapi"].into_iter().collect()
+        );
         let lost = |app: &str| -> f64 { rows_of(json, app).filter(|row| row.len() == 11).map(|row| first(&row[10])).sum() };
         assert_eq!((lost("drogon"), lost("fastapi")), (0.0, 1.0));
         assert!(said(Workload::JsonApi).contains("Corten had no failed requests; FastAPI had one failed request"));
@@ -787,10 +790,10 @@ mod tests {
         // Client Heavy: who mounted and who created rows fastest.
         let mount = ranked(Workload::ClientHeavy.report(), "", "Mount-ready (ms)", false);
         assert_eq!((mount[0].0.as_str(), mount[1].0.as_str(), mount[2].0.as_str()), ("solid", "svelte", "corten"));
-        assert!(said(Workload::ClientHeavy).contains(&format!(
-            "Corten's mount-ready time was {:.1} ms against Solid's {:.1} ms",
-            mount[2].1, mount[0].1
-        )));
+        assert!(
+            said(Workload::ClientHeavy)
+                .contains(&format!("Corten's mount-ready time was {:.1} ms against Solid's {:.1} ms", mount[2].1, mount[0].1))
+        );
         let rows = ranked(Workload::ClientHeavy.report(), "", "Create 1000 rows (ms)", false);
         assert_eq!((rows[0].0.as_str(), rows[1].0.as_str()), ("corten", "solid"));
         assert!(
