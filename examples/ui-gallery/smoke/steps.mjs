@@ -248,9 +248,9 @@ export async function steps(orders) {
     mobileRows.named.every((row) => row.gaps.length >= 3 && row.gaps.every((gap) => gap >= 3.5) && row.connectors && row.mirrored === (row.dir === "rtl")),
     JSON.stringify(mobileRows.named),
   );
-  // A one-word name that fits its column stays whole, with a space beside it. Its size is set from
-  // the word's own width, 6px less than the column (at .875rem "Download" is about that in a system
-  // font at 320px), so the check does not depend on the fonts installed.
+  // A one-word name 6px narrower than its column stays whole, and its padding keeps two names that
+  // fill their columns 4px apart. The size is set from the word's own width, so the check does not
+  // depend on the fonts installed. At .875rem "Download" is about that wide in a system font at 320px.
   const wholeWord = await draft.evaluate(() => {
     const flow = /** @type {HTMLElement} */ (document.querySelector("nav[class*='steps__steps']"));
     const row = /** @type {HTMLElement} */ (flow.cloneNode(true));
@@ -271,18 +271,21 @@ export async function steps(orders) {
     const widest = Math.max(...words.map((word) => word.getBoundingClientRect().width));
     row.style.setProperty("--control-font-size", `${10 * (column - 6) / widest}px`);
     const lines = words.map((word) => [...word.getClientRects()]);
+    const name = getComputedStyle(row.querySelector("ol > li").firstElementChild);
+    const padding = parseFloat(name.paddingInlineStart) + parseFloat(name.paddingInlineEnd);
     row.remove();
     root.fontSize = rootSize;
     return {
       column,
+      padding,
       widths: lines.map(([line]) => line.width),
       lines: lines.map((own) => own.length),
-      gaps: lines.slice(1).map(([line], i) => line.left - lines[i][0].right),
     };
   });
   check(
-    "Steps: a one-word name that fits its column on a phone is not broken, and keeps a space beside it",
-    wholeWord.lines.length === 4 && wholeWord.lines.every((count) => count === 1) && wholeWord.gaps.every((gap) => gap >= 3.5),
+    "Steps: a one-word name 6px narrower than its phone column is not broken, and its padding keeps names apart",
+    wholeWord.lines.length === 4 && wholeWord.lines.every((count) => count === 1) && Math.max(...wholeWord.widths) > wholeWord.column - 8 &&
+      wholeWord.padding >= 3.5,
     JSON.stringify(wholeWord),
   );
   // A timeline (the orders page's payout): one step per row down the page, on a phone too, each
