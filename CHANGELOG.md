@@ -16,8 +16,8 @@ caller's lookup can read its route's address, and a handler can take its own rou
 names the field that is wrong, and a route's read and write can both be agent tools. In the browser, Back
 works before a page has finished loading, and the kit fits phones better.
 
-The breaking notes come first under All changes. The compiler points at most of them, not at all: read
-Upgrading from 0.7 before you deploy.
+The breaking notes come first under All changes. The compiler points at most of them, but not
+all: read Upgrading from 0.7 before you deploy.
 
 ### Upgrading from 0.7
 
@@ -38,14 +38,16 @@ that asks a router for `Error = Infallible` (below). An app that 0.7.2's `corten
 component, builds unchanged. These can stop yours from compiling, and the error names the place:
 
 - **A `Router` used as a tower service** has the error `corten::RouterError`, not `Infallible`. Where
-  `Infallible` is asked, write `app.router().map_err(std::convert::Infallible::from)`. A tower layer of your
-  own that asks the same of the service inside it goes into `App::layer` as
+  `Infallible` is asked, write `app.router().map_err(std::convert::Infallible::from)`, with
+  `tower::ServiceExt` in scope. A tower layer of your own that asks the same of the service inside it goes into `App::layer` as
   `tower::ServiceBuilder::new().layer(Own).map_err(std::convert::Infallible::from)`. A service around a
   router needs the first form before a `Server` takes it.
 - **`CONNECT` tunnels.** `corten::upgrade::tunnel` is gone. The handler is `Clone` and takes an
   `upgrade::Connect`, then readers of the request, and `App::connect` takes their state. `connect(|mut req| async move { tunnel(&mut req, run) })` is
-  `connect(|connect: Connect| async move { connect.tunnel(run) }, ())`.
-- **Component lifetimes.** `Label<'a>` for a component with two borrowed parameters is `Label<'a, 'a>`.
+  `connect(|connect: Connect| async move { connect.tunnel(run) }, ())`, and a named handler returns
+  `corten::Result<Switch>`.
+- **Component lifetimes.** `Label<'a>` for a component with two borrowed parameters is `Label<'a, 'a>`. A body
+  that joins two borrowed parameters needs a named lifetime.
 - **`Params` of a route that owns its fields** is the route: remove an `impl From` between the two, and
   clone a field of a route that implements `Drop`.
 - **Links as handler arguments:** delete a hand-written `Arg<ts::String>` for a type that is an `Href`.
@@ -55,7 +57,9 @@ component, builds unchanged. These can stop yours from compiling, and the error 
 - **Message keys** named after a method of the type (`default`, `clone`, `for_locale`): rename the key, or
   put it in a group.
 - **Names of a form's group or row:** `AddressGroupFields` is `corten::form::Names<Address, Group>`, and
-  `RuleRowFields<'a>` is `Names<Rule, Row<'a>>`.
+  `RuleRowFields<'a>` is `Names<Rule, Row<'a>>`. The form's own `OrderFields` is `Names<Order>`, a group in a
+  row `AddressRowGroupFields<'k>` is `Names<Address, RowGroup<'k>>`, and a row of a row
+  `ConditionRowFields<'a, Row<'a>>` is `Names<Condition, Row<'a, Row<'a>>>`.
 - **A stylesheet class named `.none`, `.some`, `.ok` or `.err`** no longer compiles, since its constant
   hid Rust's own name in the component. Rename the class.
 
@@ -63,12 +67,13 @@ The compiler does not point at these:
 
 - **Doc comments become public.** The comments on a route's path and query fields go into the API's
   OpenAPI document, and those of a `#[route(query)]` set into its MCP tool and its TypeScript too. Read
-  yours before you deploy; write one that is not for clients with `//`.
+  yours before you deploy; write one that is not for clients with `//`. A kept `openapi.json` or `app.d.ts`
+  that gains a comment is rewritten once.
 - **`value={flag}`** writes `true` or `false`. A custom element that treats `value` as present or absent
   always gets it.
 - **A `Server` given `app.router()`** serves it as `serve` serves an app: a request at the stop has its
-  route's deadline, not the server's grace, and finishing work is waited for. The `map_err` form above
-  keeps the old way.
+  route's deadline, not the server's grace, finishing work is waited for, its live streams end at the
+  stop, and a request with a bad `Host` reaches your `App::layer`. The `map_err` form above keeps the old way.
 - **Upgrades on a `Server`.** A Corten router there, alone or inside a tower service, switches protocols
   where it answered `400`, and the socket counts against `Server::max_connections`. To keep refusing,
   remove `Upgrade` from the request.
@@ -80,13 +85,14 @@ The compiler does not point at these:
 - **Native feed clients.** Update them with the server: a row with a `Box<RawValue>`, a map with number or
   boolean keys, or a `u128` now reaches them, and a clustered feed reloads on a patch it cannot read.
 - **Error pages and `ClientIp`.** Behind a trusted proxy an error page gets the visitor's address, where it
-  got the proxy's. A middleware's correction of `X-Forwarded-For` does not reach it.
+  got the proxy's. A middleware's correction of `X-Forwarded-For` does not reach it, so do not
+  limit, block or log by the address there: correct the header in the proxy or in an `App::layer`.
+- **A layout that draws from `ClientIp`.** The address is no longer in the page's key, so a link can leave the
+  layout, and what it drew from the address, on screen. Mark such an element `page`.
 - **Open files.** On Linux, serving raises the process's soft limit on open files to its hard limit. If
-  you relied on the lower one to bound connections, set `max_connections` on the `App` or the `Server`.
-- **`Identify` that counts requests.** If yours skips a request marked `ToolCall`, stop skipping it, or
-  calls to a route's MCP tool go uncounted.
-- **nginx in front of several names.** Use `$scheme://$http_host$request_uri` as the cache key, not `$host`,
-  if you copied the deploy guide's.
+  you relied on the lower one to bound connections, set `max_connections` on the `App` or the `Server`. Programs
+  the app starts inherit the raised limit, and one that calls `select` needs the low one back
+  ([Deploy](https://github.com/corten-run/corten/blob/main/docs/guide/deploy.md)).
 - **Refused API input.** A JSON body with a value of the wrong type (422), and a path or query value that
   does not parse (400), now name the field and what was expected in `fields`. Update tests that compare
   the whole body.
@@ -100,6 +106,13 @@ The compiler does not point at these:
 - **The kit.** Copies in your app do not change by themselves. `corten ui diff` shows what changed, and
   `corten ui add --merge <name>` takes it and keeps your edits. The new outline controls have no fill: over
   a picture, give one a background.
+
+Worth checking on any version, since the guides said otherwise before:
+
+- **`Identify` that counts requests.** If yours skips a request marked `ToolCall`, stop skipping it, or
+  calls to a route's MCP tool go uncounted.
+- **nginx in front of several names.** Use `$scheme://$http_host$request_uri` as the cache key, not `$host`,
+  if you copied the deploy guide's.
 
 ### All changes
 
@@ -132,9 +145,9 @@ The compiler does not point at these:
 - **Breaking:** A route's handler named through `Self` (`get = Self::show`) is refused: name its type (`get = Shop::show`).
   Where a trait gave every type a handler of that name, such a route compiled and served another type's handler, so an app
   that has one stops compiling ([#3756 Refuse Self as a route's handler, and test four rules no test failed without](https://github.com/corten-run/corten/pull/3756)).
-- **Breaking:** `messages!` refuses a key named after a method its type already has, such as `default`, `clone` or `for_locale`, which broke that method where it was called. Rename the key, or put it in a group ([#3719 messages! lets a catalog key named signed_money, for_locale, default or clone through its reserved-name check](https://github.com/corten-run/corten/issues/3719)).
+- **Breaking:** `messages!` refuses a key named after a method its type already has, such as `default`, `clone` or `for_locale`, which broke that method where it was called. Rename the key, or put it in a group ([#3719 messages! lets a catalog key named signed_money, for_locale, default or clone through its reserved-name check: the first fails on a duplicate method, the others compile and break Msg::for_locale(..), Msg::default() and t.clone() where they are called](https://github.com/corten-run/corten/issues/3719)).
 - **Breaking:** `#[derive(Fields)]` no longer writes types such as `AddressGroupFields` beside the form, so `Order` and `OrderRow` can be forms in one module. Write `corten::form::Names<Address, Group>`, and `Names<Rule, Row<'a>>` for `RuleRowFields<'a>` ([#3781 Two forms named Order and OrderRow in one module do not compile: Fields gives both a struct OrderRowFields](https://github.com/corten-run/corten/issues/3781)).
-- **Breaking:** a component's stylesheet with a class named `.none`, `.some`, `.ok` or `.err` does not compile, and the error names it. The class hid Rust's own `None` there, so a `match` failed without saying why. Rename it, to `.is-none` for one ([#3783 A stylesheet rule named .none hides the None of Rust in its component, and the error does not name the stylesheet](https://github.com/corten-run/corten/issues/3783)).
+- **Breaking:** a component's stylesheet with a class named `.none`, `.some`, `.ok` or `.err` does not compile, and the error names it. The class hid Rust's own `None` there, so a `match` failed without saying why. Rename it, to `.is-none` for one ([#3783 A stylesheet rule named `.none` hides the `None` of Rust in its component, and the error does not name the stylesheet](https://github.com/corten-run/corten/issues/3783)).
 - A `Server` takes an `App` (`corten::Serve`): `app.server().serve_on(listeners, app, stop)` is `serve_on` with a stop of your own, with the app's tasks, switches and tunnels; live and feed streams end at that stop. A setting the app names and the server has otherwise stops it at startup ([An app or its router on a Server](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#an-app-or-its-router-on-a-server), [#3048 Hand off WebSockets and tunnels on a standalone Server](https://github.com/corten-run/corten/issues/3048)).
 - On Linux, serving an `App` or a `Server` raises the process's soft limit on open files to its hard limit, so an
   app in a default container no longer stops at about 1,000 connections. Set `App::max_connections` if you relied on that
@@ -168,7 +181,7 @@ The compiler does not point at these:
   `openapi.json` or `app.d.ts` that gains a comment is rewritten once ([#3654 Describe path and query parameters in OpenAPI documents and route tools](https://github.com/corten-run/corten/pull/3654)).
 - A JSON body that does not fit its type names the field's path (`lines[7].qty`) in the 422's Problem Details `fields` ([#3635 JSON that does not fit its type does not name its field in "fields"](https://github.com/corten-run/corten/issues/3635)).
 - The JSON 400 for a path or query parameter that does not fit names it in `fields`, with what was expected. An
-  answer a middleware writes over a refusal, by its text or status, no longer has the refusal's `fields`, a JSON
+  answer a middleware writes over a refusal, by its text or status, has none of the refusal's `fields`, a JSON
   body's included
   ([#3663 Name the path or query parameter a JSON 400 refuses in its fields](https://github.com/corten-run/corten/pull/3663)).
 - An API's other routes modules add to its OpenAPI document by naming its route's path,
@@ -255,7 +268,9 @@ The compiler does not point at these:
 - The guide says when to choose `App::per_core()`: with one CPU, or with 16 or more, where no handler blocks a
   thread. It gives what the setting gains on each size of server, and what to do on 24 or more CPUs without it
   ([one event loop per core](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#one-event-loop-per-core),
-  [#3690 Say when to choose per_core(), and what the default runtime loses to it](https://github.com/corten-run/corten/pull/3690)).
+  [#3690 Say when to choose per_core(), and what the default runtime loses to it](https://github.com/corten-run/corten/pull/3690),
+  [#3689 On 24 CPUs Corten's default runtime leaves more CPUs idle than a hyper server on the same shared runtime, and serves 22% less at 512 connections](https://github.com/corten-run/corten/issues/3689),
+  [#1447 Benchmark: measure and report application scaling at 1, 2, 4 and 8 vCPUs](https://github.com/corten-run/corten/issues/1447)).
 - New short start pages, each one small app with its test: a list and a form, sign-in, pages for
   members, a JSON API with MCP tools, and a live page
   ([#3625 Add short start pages, each one small app with a test](https://github.com/corten-run/corten/pull/3625)).
