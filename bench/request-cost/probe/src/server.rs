@@ -5,6 +5,8 @@
 //! `App::router`, so `GET /baseline11` is counted against the same routes served as an app.
 //! `server-app` is that app itself on the server it gives (`App::server`), where the commit's
 //! Corten has it, and on `serve_on` where it has not: the same routes, the same server.
+//! `server-alone` is the `api` configuration's routes with no app (`Router::of`), where the
+//! commit's Corten has it, and `server-app` where it has not.
 use corten::http::{Request, Response};
 use std::convert::Infallible;
 use std::task::{Context, Poll};
@@ -35,8 +37,13 @@ pub async fn serve(port: u16, configuration: &str) -> Result<(), Box<dyn std::er
     if configuration == "server-tower" {
         return Ok(server.serve_on(vec![listener], Tower, stop).await?);
     }
+    #[cfg(corten_router_of)]
+    if configuration == "server-alone" {
+        let router = corten::Router::of(corten::security::Policy::new()).api(crate::url::api);
+        return Ok(server.serve_on(vec![listener], router, stop).await?);
+    }
     let app = corten::App::new(corten::Routes::new()).api(crate::url::api);
-    if configuration == "server-app" {
+    if matches!(configuration, "server-app" | "server-alone") {
         #[cfg(corten_app_server)]
         return Ok(app.server().serve_on(vec![listener], app, stop).await?);
         #[cfg(not(corten_app_server))]
