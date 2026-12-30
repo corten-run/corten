@@ -15,7 +15,11 @@
 fn main() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("cargo sets the manifest directory");
     let source = std::path::Path::new(&manifest).join("../work/crates/corten/src");
-    let (stage, app, relay) = (source.join("stage.rs"), source.join("app.rs"), source.join("relay.rs"));
+    let (stage, app, relay) = (
+        source.join("stage.rs"),
+        source.join("app.rs"),
+        source.join("relay.rs"),
+    );
     let alone = source.join("app_alone.rs");
     let upgrade = source.join("upgrade.rs");
     println!("cargo::rustc-check-cfg=cfg(corten_words)");
@@ -47,13 +51,18 @@ fn main() {
     if app.contains("pub fn server(&self) -> Server") {
         println!("cargo::rustc-cfg=corten_app_server");
     }
-    if std::fs::read_to_string(&alone).is_ok_and(|alone| alone.contains("pub fn of(policy: Policy) -> Alone")) {
+    if std::fs::read_to_string(&alone)
+        .is_ok_and(|alone| alone.contains("pub fn of(policy: Policy) -> Alone"))
+    {
         println!("cargo::rustc-cfg=corten_router_of");
     }
-    if std::fs::read_to_string(&relay).is_ok_and(|relay| relay.contains("pub struct RelayRequest")) {
+    if std::fs::read_to_string(&relay).is_ok_and(|relay| relay.contains("pub struct RelayRequest"))
+    {
         println!("cargo::rustc-cfg=corten_relay_request");
     }
-    if std::fs::read_to_string(&upgrade).is_ok_and(|upgrade| upgrade.contains("pub struct Connect {")) {
+    if std::fs::read_to_string(&upgrade)
+        .is_ok_and(|upgrade| upgrade.contains("pub struct Connect {"))
+    {
         println!("cargo::rustc-cfg=corten_connect");
     }
 }
