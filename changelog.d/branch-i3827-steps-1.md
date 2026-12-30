@@ -1,0 +1,1 @@
+- Kit `Steps` breaks fewer one-word names in a phone row: a name has half the side padding it had, and neighbouring names keep a visible gap ([#3827 Kit Steps in a row breaks an eight-letter name in two at 320 px since names got inline padding](https://github.com/corten-run/corten/issues/3827)).

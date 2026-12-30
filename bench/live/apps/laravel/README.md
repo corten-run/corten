@@ -109,7 +109,9 @@ and Pusher 8.6.0. The new image needs its own checks; old-image passes do not ap
 
 The current recipe uses PHP 8.6.1 ZTS on FrankenPHP 1.14.3 and explicitly
 installs `mbstring`. The [FrankenPHP 1.14.3 note](../../../fullstack/server-refresh.md#laravel-on-frankenphp-1143-2026-12-27)
-describes the runtime image and the current package versions, Livewire 4.4.13 among them.
+describes the runtime image, and the
+[2026-12-30 note](../../../fullstack/server-refresh.md#rust-fastapi-laravel-and-gin-apps-2026-12-30)
+the current package versions, Livewire 4.4.14 among them.
 Earlier rounds remain on their recorded images.
 
 ## Unreleased

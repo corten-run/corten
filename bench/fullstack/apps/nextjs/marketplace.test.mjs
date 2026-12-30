@@ -5,13 +5,17 @@ import { tmpdir } from "node:os";
 import test from "node:test";
 import { createServer } from "node:http";
 import { once } from "node:events";
-import ts from "typescript";
+import { loadBindings, transform } from "next/dist/build/swc/index.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 
 const directory = new URL("./lib/", import.meta.url);
 const model = await import(new URL("marketplace.ts", directory));
 const { parseMarketplacePublicOrigin } = await import("./marketplace-origin.ts");
+// Next's own compiler; TypeScript 7 has no transpileModule.
+await loadBindings();
+const compile = async (source) => (await transform(source, { jsc: { target: "es2022",
+  parser: { syntax: "typescript", tsx: true }, transform: { react: { runtime: "automatic" } } } })).code;
 
 test("public marketplace origin must be a single serialized HTTP(S) origin", () => {
   assert.equal(parseMarketplacePublicOrigin(undefined), undefined);
@@ -106,11 +110,9 @@ test("locale-decimal alert validation uses native money, not stored formatted st
 
 test("native React page renders complete escaped data, only visible offers, localized links and empty states", async () => {
   const source = (await readFile(new URL("marketplace-page.tsx", directory), "utf8")).replace('from "./marketplace"', 'from "./marketplace.ts"');
-  const compiled = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022,
-    module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.ReactJSX } });
   const path = new URL(".marketplace-test-render.mjs", directory);
   try {
-    await writeFile(path, compiled.outputText);
+    await writeFile(path, await compile(source));
     const { Marketplace } = await import(path.href);
     for (const locale of ["en-US", "fr-FR", "de-DE"]) {
       const html = renderToStaticMarkup(createElement(Marketplace, { record, locale, query }));
@@ -238,9 +240,7 @@ test("HTTP rejects redirects without following Location and Next API responds 50
     const { fetchMarketplaceRecord } = await import(new URL("marketplace-server.ts?redirect", directory));
     const source = (await readFile(new URL("pages/api/marketplace/[id].ts", import.meta.url), "utf8"))
       .replace('from "../../../lib/marketplace-server"', 'from "./marketplace-server.ts?redirect"');
-    await writeFile(apiPath, ts.transpileModule(source, { compilerOptions: {
-      target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext,
-    } }).outputText);
+    await writeFile(apiPath, await compile(source));
     const { default: handler } = await import(apiPath.href);
     for (const status of [301, 302, 303, 307, 308]) {
       await assert.rejects(fetchMarketplaceRecord(String(status)), new RegExp("API returned " + status));
