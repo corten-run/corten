@@ -167,7 +167,7 @@ class SanitizedNetworkEvents(unittest.TestCase):
         node = os.environ['CORTEN_ALERT_TEST_NODE'] if expect_events else 'node'
         result = subprocess.run([sys.executable, '-B', str(script), node, '--input-type=module', '--eval', child,
                                  'events' if expect_events else 'passive'],
-                                cwd=script.parents[1], env=env, capture_output=True, text=True, timeout=10)
+                                cwd=script.parents[2], env=env, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 17, result.stderr)
         self.assertRegex(result.stdout, r'^/tmp/corten-alert-net-[a-z0-9_]{8}/network\.json$')
         self.assertFalse(Path(result.stdout).parent.exists())
