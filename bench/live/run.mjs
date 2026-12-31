@@ -64,8 +64,13 @@ const save = () => writeFileSync(`${out}summary.json`, JSON.stringify(summary, n
 docker(["pull", "-q", node], 10 * 60_000); // so no pass waits for it
 for (const name of apps) {
   console.log(`building ${name}`);
-  docker(["build", "-q", ...labels, "-t", `cb-live-${name}`,
+  const build = () => docker(["build", "-q", ...labels, "-t", `cb-live-${name}`,
     ...(name === "corten" ? ["-f", "bench/live/apps/corten/Dockerfile", "."] : [`bench/fullstack/apps/${name}`])], 40 * 60_000);
+  // Nothing is measured yet, so a download that failed once is tried again, on the layers already built.
+  try { build(); } catch (error) {
+    console.error(`building ${name} again: ${error.message}`);
+    build();
+  }
 }
 attempt(["network", "rm", network]);
 docker(["network", "create", ...labels, network]);
