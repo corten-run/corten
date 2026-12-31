@@ -2962,8 +2962,9 @@ rules something out.
 
     A route's stack is built once. Every route keeps the safety floor: the host check, same-origin
     check for writes (but for `same_origin` and `unchecked_origin`, below), panic response, response
-    security headers, API
-    JSON failures and HSTS where configured.
+    security headers, API JSON failures and HSTS where configured. `nosniff` and `sandbox` have no
+    word: Corten cannot see from a route whether a browser reaches it (decided by the maintainer on
+    2026-12-11).
     `without(deadline, error_pages, compression, allowed_origins)` is the only partial form of the
     stages. It is a typed route form: each of the route's handlers, a write's as a read's, is held
     to the words. `unstaged` is the only all-stage omission, and answers reads only. A route that
@@ -3835,7 +3836,9 @@ rules something out.
     page stages in it and 2,874,656 without, where the same module in an `App` is 3,558,640);
     platform (HttpArena's rules for Standard, at `http-arena/HttpArena@dad3e5792d`, allow
     "Non-default configuration" only where the framework's own production deployment guide
-    recommends it); bet (the apps that want part of the stages are APIs that services call, behind a
+    recommends it, and its validation reads `Content-Type` on text and JSON, `Content-Encoding` on
+    the compressed profile, `Allow` on `OPTIONS /spec` and the echoed headers, and no other line);
+    bet (the apps that want part of the stages are APIs that services call, behind a
     gateway, and such an API needs `Caller<T>` and not an app's health paths; a client that is not a
     browser sends neither `Sec-Fetch-Site` nor `Origin`, so the floor's check refuses it nothing;
     and an app that implements a word's trait for its extractor keeps the obligation the trait
@@ -14151,7 +14154,9 @@ rules something out.
     asked for no switch names a protocol nobody will speak. Standalone makes the same offer, and
     a Corten router inside the service is what can take it. The offer is made before the connection
     can know whether a route takes it, so one that nothing takes costs a tower service 1,353
-    instructions and four allocations more than when standalone made none.
+    instructions and four allocations more than when standalone made none. That missed the counted
+    budget and, at +4.27% cycles, the +2% margin, and the maintainer accepted it on 2026-12-29
+    ([#3821 Switch protocols for a tower service on a Server](https://github.com/corten-run/corten/pull/3821)).
 
     Batching is the default. `App::strict_pipelining(true)` makes each next handler wait for the
     previous final answer to be written and flushed. It does not prove that the client read the
@@ -18627,13 +18632,15 @@ by design; where it is known, a limit says what would lift it or why it is so.
     Corten router switches nothing: the extractor it may call answers `500` for want of the
     stages that hold a switch to the app's origins. That guards against a mistake, not against a
     service that puts an `App`'s `Signal` in the request on purpose, which is then held to that
-    app's origins. HTTP/2's extended `CONNECT` is not
-    supported. On Corten's connection a helper's work starts only for the final 101 the connection
-    sends after middleware. It must carry this request's `Switch` and the helper's selection; a
-    `Switch`
-    dropped, replaced or lost to an error or a panic starts nothing. An invalid helper 101 gives
-    an empty 500 and closes. The connection proves where the request ends and flushes the 101
-    without content or framing headers before handing over the socket ([Choice 78](#choice-own-http1)).
+    app's origins. Not chosen: a public call that takes the socket from any request. A browser's
+    switch is held to what a write is, and a service with no `Policy` has no origins to hold it to.
+    An app that needs the socket from such a service reopens this, for an admission that carries its
+    own origin rule. HTTP/2's extended `CONNECT` is not supported. On Corten's connection a helper's
+    work starts only for the final 101 the connection sends after middleware. It must carry this
+    request's `Switch` and the helper's selection; a `Switch` dropped, replaced or lost to an error
+    or a panic starts nothing. An invalid helper 101 gives an empty 500 and closes. The connection
+    proves where the request ends and flushes the 101 without content or framing headers before
+    handing over the socket ([Choice 78](#choice-own-http1)).
     Frames, message limits, buffering, per-message checks and how long
     the connection may sit idle are the WebSocket library's and the route's, though
     `App::send_timeout` still ends a write the client makes no room for. `App::header_timeout`
@@ -18685,10 +18692,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     acceptance for that exact request. The app bounds idle tunnel work and uses the callback's
     shutdown `Signal`, as on a protocol switch.
 
-    There is no tunnel without an `App`. A `Server` given a tower service or a router refuses
-    `CONNECT`, and `Router::of` has no `.connect`. Neither is
-    built (2026-12-31): no app needs a tunnel without an `App`, and an `App` given to a `Server` already
-    offers it. An app that needs one lifts this limit
+    There is no tunnel without an `App` (above), and `Router::of` has no `.connect` (2026-12-31): no
+    app needs one, and an `App` given to a `Server` already offers it. An app that needs one lifts
+    this limit
     ([#3048 Hand off WebSockets and tunnels on a standalone Server](https://github.com/corten-run/corten/issues/3048)).
     What is built then keeps three rules:
 
@@ -18696,8 +18702,10 @@ by design; where it is known, a limit says what would lift it or why it is so.
        host check, the same-origin check and the app's middleware, and the request's framing is
        checked there and in no second place. Every connection offers its socket for a well-formed
        HTTP/1.1 `CONNECT`, with no setting to turn that on: a `Server` cannot see inside its
-       service, so a setting could only disagree with what is there. A target that is not
-       `host:port`, or a bad `Host`, stays the connection's `400`.
+       service, so a setting could only disagree with what is there. The setting is weighed again if a
+       service with no router mishandles a `CONNECT`, or if the offer costs an `App` with no
+       endpoint more than the setting is worth. A target that is not `host:port`, or a bad `Host`,
+       stays the connection's `400`.
     2. An explicit claim. Only `Connect::tunnel` takes the socket, and only the endpoint makes a
        `Connect`. A service with no Corten router is then asked about a `CONNECT` and can claim
        nothing: its `2xx` or `101` is sent as the closing `501`, any other status as it is, and
