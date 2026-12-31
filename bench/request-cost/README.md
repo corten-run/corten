@@ -395,8 +395,9 @@ the two before calling a change the way of serving. `floor-get` beside `server-t
 what the host check and the floor's lines cost a handler that has no router. A commit before
 `stage::Floor` serves the app for it, whose `unstaged` route is how such a commit gives the same
 answer, so against that base its difference is the router and the app too, as `server-alone-get`'s
-is. No case counts a write to the floor: a route that takes one has every stage, so such a commit
-has nothing that answers it the same way. `layer-get` is `get` through a tower layer of the app's, the one place a
+is. No case counts a write to the floor: an `unstaged` route takes none, and every other route keeps
+the security headers and the cache rule, so such a commit has nothing that answers one the same way.
+`layer-get` is `get` through a tower layer of the app's, the one place a
 request passes the structure that holds the layer. `middleware-get` is `get` through an API's
 own middleware, which no other case has. A `Server`
 has no `App::own_http1` to turn, and where the commit's Corten has no `Server` the probe has
