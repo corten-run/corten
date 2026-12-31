@@ -1886,7 +1886,9 @@ or a protocol switch. An extractor of the app's own says that it needs nothing a
 `impl corten::stage::Standalone for Tenant {}`, and an answer type of its own that it is no document
 or stream with `const KEEPS_STAGES: bool = false`, one that wraps a `Switch` too. A module that does
 not say `standalone`, or a route added by hand (`Api::route`), is refused by
-`Router::of(policy).api(..)` for the same reason.
+`Router::of(policy).api(..)` for the same reason. An MCP endpoint is
+`.api(|api| mcp::api(api).tools::<mcp::Mcp, _>(tools, state))` here, with `()` for the state where its
+tools take no `Caller`, and a route that is a tool of it is one of the same router's.
 An `Api::middleware` is not held to that list: it is given the whole request, after the checks.
 
 A [WebSocket](#websockets-and-relays) is a route of the module like any other: its handler takes
@@ -4009,7 +4011,8 @@ about 634 µs with brotli 1, and compressing it once at brotli 9 about 17 ms
 made for one request is compressed as any answer is.
 
 An endpoint built from a value rather than a function, the MCP endpoint (`agent::Tools`), is
-added to its API with `Api::route`: `.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route()))`.
+added to its API with `Api::route`: `.api(|routes| mcp::api(routes).route::<mcp::Mcp>(tools.route()))`,
+or with `Api::tools` on a router [with no app](#an-api-with-no-app).
 Corten's `get` and the others check its handlers as a routes module does.
 
 A tool finds who is calling the way a route's handler does: it takes a `Caller<T>` as its first
