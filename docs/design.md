@@ -12828,6 +12828,30 @@ rules something out.
     [a reading of it with a fixed class](https://github.com/corten-run/corten/pull/3825#issuecomment-8225304637),
     which is not a pass of the row.
 
+    `plain` unread again, 2026-12-31, against v0.8.0. The figures stay; how the trend sizes K
+    is the open question.
+
+    | Run | Workload | K | A/A | A/A swapped | Against release |
+    | --- | --- | ---: | --- | --- | --- |
+    | 2026-12-31 | `plain` | none | no gated part | no gated part | not read |
+    | 2026-12-31 | `unstaged` | 35 | -0.44% to +0.26% | -0.26% to +0.44% | -0.91% to -0.16% |
+
+    All 100 pilot placements were read and both run-order tests passed, but the pilot's middle
+    interval, -0.53% to -0.00%, does not hold zero. So a second row leaves `plain` unread against
+    its release. No accumulated cost was found behind it: the same run reads `plain` against the
+    row before at -0.38% to +0.25%, and
+    [a reading planned for 0.9.0's record](https://github.com/corten-run/corten/pull/3850#issuecomment-8257282908),
+    on another host with K = 53, reads it against v0.8.0 at -0.13% to +0.91% with its A/A
+    resolved. That is not a pass of the row.
+    What recurs is the pilot's veto. With equal builds and independent placements the zero check
+    alone rejects 8.9% of pilots (binomial, 42nd to 59th of 100) and the two run-order tests 5%
+    each, so about 18% together if they are independent, and about 32% of release comparisons
+    with a workload unread. Three of the 20 release pilots so far sized no K, which chance can
+    explain. Fixed PR classes have no such veto.
+    [#3862 The placement trend leaves a workload unread by chance in about a third of releases: its pilot vetoes the reading](https://github.com/corten-run/corten/issues/3862)
+    decides whether the trend goes the same way. Until it does, an unread workload needs its own
+    decision in the release's record.
+
     Revisited after [#3304 Key the retained layout on the application build](https://github.com/corten-run/corten/pull/3304).
     The page's `corten-shell` key now includes a hash of the running executable. Even a
     padded relink changes the key, so an unmodified comparison would reject `plain` against
@@ -13232,7 +13256,8 @@ rules something out.
     one row with such a bound is enough for its release), to reconsider +2% against what they add up to; another row
     leaves the same workload unread, or one row leaves all workloads unread, so check what accumulated costs the trend misses
     (`plain` went unread against the release on 2026-12-03 and against the previous head
-    on 2026-12-14, and `unstaged` against the release on 2026-12-30);
+    on 2026-12-14, `unstaged` against the release on 2026-12-30, and `plain` against it on
+    2026-12-31, reviewed above);
     a release from `main` ships without a candidate trend record that meets the release policy,
     so the release guard is missing; a future
     no test sizes is found to have grown under a counted change; repeats of one binary differ
@@ -13281,7 +13306,9 @@ rules something out.
     under the decision of 2026-11-29 on misses by resident growth is later read in cycles and
     is a decided miss of the margin.
 
-    Last checked: 2026-12-30, the first rise against the gated reports of the run at
+    Last checked: 2026-12-31, the second unread `plain` against the pilot and gated reports of the
+    run at `28736569e` (tag `evidence/trend-2026-12-31`);
+    2026-12-30, the first rise against the gated reports of the run at
     `60b9ea013` (tag `evidence/trend-2026-12-30`);
     2026-12-24, the eight-row review against the gated `results/report.json` files at
     `233a98025`, `915a31553`, `87f0dea01` and `8b7e1f32e`, with no new run for it;
