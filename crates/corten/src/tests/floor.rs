@@ -199,7 +199,7 @@ async fn the_floor_refuses_another_sites_write_before_the_service_is_called() {
 async fn the_floor_answers_a_panic_in_the_call_and_serves_on() {
     let addr = serving!(Floor::of(Policy::new()).around(tower::service_fn(|req: Request| {
         assert_ne!(req.uri().path(), "/boom", "what went wrong inside");
-        std::future::ready(Ok::<_, Infallible>(Response::new("ok".into())))
+        std::future::ready(Ok::<Response, Infallible>(Response::new("ok".into())))
     })));
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     for (path, status) in [("/boom", "500"), ("/", "200")] {
