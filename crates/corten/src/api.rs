@@ -209,8 +209,8 @@ impl<P: Prefix> Api<P> {
     /// this one does not start, so no route of the API is served outside it (and its settings).
     /// Nor does a parameter or a catch-all (`/api/{id}`, `/api/{*rest}`) answer a path under a
     /// nested API's prefix: that API answers every path under it, with a 404 where it has no route.
-    /// Only an app's API has it: what a route added by hand takes and answers is not held to
-    /// [`crate::stage::Standalone`].
+    /// An API served with no app ([`crate::Router::of`]) has it for an MCP endpoint alone, since what
+    /// another route added by hand takes and answers is not held to [`crate::stage::Standalone`].
     ///
     /// ```compile_fail,E0080
     /// # use corten::prelude::*;
@@ -343,6 +343,23 @@ impl<P: Prefix> Api<P> {
     pub fn route<R: TypedRoute>(
         self,
         methods: crate::Methods<(), impl crate::answer::AnswerKind + crate::route::__private::DataMatches<R::Data>>,
+    ) -> Self {
+        self.__standalone_route::<R>(methods)
+    }
+}
+
+impl<P: Prefix> Api<P, crate::Alone> {
+    /// An MCP endpoint at `R::PATH`, as an app's API takes it
+    /// ([`Tools::route`](crate::agent::Tools::route)):
+    /// `.api(|api| mcp::api(api).route::<mcp::Mcp>(tools.route()))`. No other route is added by hand
+    /// where there is no app: a route of the module's own is checked with it
+    /// ([`crate::stage::Standalone`]).
+    pub fn route<R: TypedRoute>(
+        self,
+        methods: crate::Methods<
+            (),
+            impl crate::stage::StandaloneByHand + crate::answer::AnswerKind + crate::route::__private::DataMatches<R::Data>,
+        >,
     ) -> Self {
         self.__standalone_route::<R>(methods)
     }

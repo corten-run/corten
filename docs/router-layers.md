@@ -403,7 +403,10 @@ row fails `cargo test`.
     (`.api(prices::api)`, the function `App::api` takes, with the same `Api` settings). Where an
     API is served is in its type, `Api<P, K = App>`: only a `standalone` module's `api` function
     is generic over `K`, and `Router::of` gives an `Api<P, Alone>`, so a module without the word
-    does not compile there, nor a route added by hand (`Api::route`), which nothing has checked.
+    does not compile there, nor a route added by hand (`Api::route`), which nothing has checked,
+    but for an MCP endpoint (`agent::Tools::route`): its handler is Corten's own and takes only the
+    request and a `Caller`. That is held in the type of its `Methods` too (`agent::Endpoint`), which
+    no other handler has and which adding one takes away.
     An API's middleware is not held to the list: it is given the whole request, after the checks.
     `Caller<T>` is on the list: an API that authenticates by token needs it, and `Identify`
     reads the state, not the app. An `App` mounts a `standalone` module as any other. A

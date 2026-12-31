@@ -1695,7 +1695,7 @@ enum Ran {
 ///     .read_tool("whoami", "Who the token names", |Caller(agent): Caller<Agent>, _: Nothing| async move {
 ///         Ok(Who { name: agent.0 })
 ///     });
-/// let methods: corten::Methods<Audience> = tools.route();
+/// let methods: corten::Methods<Audience, corten::agent::Endpoint> = tools.route();
 /// # let _ = (methods, audience);
 /// ```
 ///
@@ -2522,6 +2522,11 @@ mod sealed {
     impl<T> Sealed for crate::Caller<T> {}
 }
 
+/// The kind of an MCP endpoint's handler ([`Tools::route`]) among a route's
+/// [`Methods`](crate::Methods): Corten's own, so an API served with no app takes it without a module's
+/// word for it ([`crate::Api::route`]).
+pub enum Endpoint {}
+
 impl<S: Sync> ToolCaller<S> for () {
     const ASKS: bool = false;
 
@@ -2690,7 +2695,8 @@ impl<A: Send + 'static> Tools<A> {
     /// belongs in middleware. The route reads its own state; the
     /// endpoint's `A` only says who may call the endpoint at all. A call's result is private to its
     /// sender, never shared by a cache. The endpoint must be served by the same
-    /// [`crate::App`] as the route: a call that cannot reach the route is the tool's internal error.
+    /// [`crate::App`] or [`crate::Alone`] as the route: a call that cannot reach the route is the
+    /// tool's internal error.
     ///
     /// The tool is marked `idempotentHint` as a closure tool is: a `GET`, a write the route marks
     /// `tool(idempotent)`, or one whose input requires a [`crate::SubmitKey`] it stores.
@@ -2755,8 +2761,8 @@ impl<A: Send + 'static> Tools<A> {
     /// found with the route's state `S`, given as a route's is
     /// (`tools.route::<Agents>().with_state(agents)`). With an [`Authorization`], its
     /// metadata's route comes with it, so it goes under an API, where Corten learns the endpoint's
-    /// path.
-    pub fn route<S: Clone + Send + Sync + 'static>(self) -> crate::Methods<S>
+    /// path. An API served with no app ([`crate::Router::of`]) takes it the same way.
+    pub fn route<S: Clone + Send + Sync + 'static>(self) -> crate::Methods<S, Endpoint>
     where
         A: ToolCaller<S>,
     {

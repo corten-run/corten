@@ -360,6 +360,12 @@ impl AnswerKind for Patches {
     const PATCHES: bool = true;
 }
 
+/// An MCP endpoint's, which only `Tools::route` makes.
+#[cfg(feature = "agent")]
+impl AnswerKind for crate::agent::Endpoint {
+    const PATCHES: bool = false;
+}
+
 impl<T: ?Sized + 'static> AnswerKind for Screen<T> {
     const PATCHES: bool = false;
 }
@@ -993,6 +999,8 @@ pub(crate) mod sealed {
     pub trait Kind {}
     impl Kind for AnyAnswer {}
     impl Kind for Patches {}
+    #[cfg(feature = "agent")]
+    impl Kind for crate::agent::Endpoint {}
     impl<T: ?Sized> Kind for Screen<T> {}
     #[cfg(feature = "json")]
     impl<T: ?Sized> Kind for Mixed<T> {}
