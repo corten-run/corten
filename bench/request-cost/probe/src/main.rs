@@ -500,7 +500,7 @@ mod relay;
 // server-tower, server-router: a tower service and a bare router on `Server`, with no `App`.
 // server-app: the `api` configuration's app on the server it gives (`App::server`).
 // server-alone: its routes with no app (`Router::of`), or `server-app` on a commit without it.
-// server-floor: one handler with the floor around it, or `server-tower` on a commit without it.
+// server-floor: one handler with the floor around it, or `server-app` on a commit without it.
 #[cfg(corten_server)]
 mod server;
 

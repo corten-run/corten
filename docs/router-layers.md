@@ -2000,8 +2000,10 @@ Smallest first, each pull request reviewable and readable alone.
     `Policy::same_origin`; a panic in the call and in the future; the address behind a proxy. Reading:
     counted at `28bc7cf252` under callgrind, the kit's cases on Corten's connection, in instructions a
     request: the same handler's `GET` is 6,633 with no floor (`server-tower-get`) and 8,199 with it
-    (`floor-get`), and a write 10,063 (`floor-post`), with no allocation more for the floor. An
-    `unstaged` route of an `App`, which has a router too, is 9,732.
+    (`floor-get`), with no allocation more for the floor. A write, which has the same-origin check
+    too, was 10,063 to the same handler; it is no case of the kit, as no commit before `Floor`
+    answers one the same way. The same answer from an `unstaged` route of an `App`, which has a
+    router too, is 8,498 (`pipeline`).
 
 ## Not chosen
 

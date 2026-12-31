@@ -9,7 +9,7 @@
 // it with `serve_on`, which is the same server. And whether typed routes can be served with no app
 // (`Router::of`): `server-alone` then does, and on a commit without it serves the app. And whether
 // one handler can be served with the floor around it (`corten::stage::Floor`): `server-floor` then
-// does, and on a commit without it serves the tower service of `server-tower`. And whether
+// does, and on a commit without it serves the app, for its `unstaged` `GET /pipeline`. And whether
 // a relay takes a `RelayRequest`, and may say `unchecked_origin`, which src/relay.rs does where it
 // can. And whether a tunnel's handler is given its admission (`corten::upgrade::Connect`): on a
 // commit without it the `tunnel` configuration takes the whole request and calls
