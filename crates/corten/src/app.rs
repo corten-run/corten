@@ -7477,7 +7477,7 @@ mod tests {
             deadline,
             body_limit,
             sources,
-            middleware: vec![crate::middleware::Within::<_, App>::erased(())],
+            middleware: vec![crate::middleware::Within::<_, super::App>::erased(())],
         };
         let eight = Some(Duration::from_secs(8));
         let areas = [
