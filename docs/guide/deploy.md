@@ -324,8 +324,9 @@ serves before the address moves to it.
 ### An API behind a gateway
 
 Of [the table above](#what-the-proxy-must-do), rows 3, 4, 11 and 13 are for live streams, WebSockets and
-pages; the others hold for a JSON API too. nginx as the gateway of
-[the app guide's API](app.md#an-api-behind-a-gateway), which says what to leave to which of the two:
+pages; the others hold for a JSON API too, but that row 9's two paths are an `App`'s: with
+`Router::of`, check a route of the API's own, on each instance by its IP address. nginx as the gateway
+of [the app guide's API](app.md#an-api-behind-a-gateway), which says what to leave to which of the two:
 
 ```nginx
 upstream totals {
@@ -356,9 +357,18 @@ server {
 }
 ```
 
-To take an instance out, remove it from the `upstream` and reload nginx, then send `SIGTERM`. nginx may
-try another server for a request that failed, but not by default for a `POST` it has already sent
-([`proxy_next_upstream`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_next_upstream)).
+1. Every `location` that passes to the API needs the `X-Caller` line. One without it passes on what the
+   caller wrote.
+2. To take one of several instances out, remove it from the `upstream` and reload nginx, then send
+   `SIGTERM`. nginx refuses an `upstream` with no server left.
+3. With several instances, nginx tries another for a request that failed. By default it does not for a
+   `POST` or `PATCH` it has already sent, and does for a `PUT` or `DELETE`. Where running one of those
+   twice is not safe, set
+   [`proxy_next_upstream off`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_next_upstream)
+   in its `location`.
+4. nginx's `gzip` compresses a `200`, `403` or `404` and leaves other answers as they are, a `201` or
+   `422` too. It compresses nothing for a request that came through another proxy (one with `Via`)
+   unless [`gzip_proxied`](https://nginx.org/en/docs/http/ngx_http_gzip_module.html#gzip_proxied) says so.
 
 Checked on 2026-12-31 with nginx 1.31.11 and the API on one machine, a body limit of 64 KiB there and
 `1m` in nginx: the API's JSON `503` came at 5 seconds and its JSON `413` for 100,000 bytes, a client's

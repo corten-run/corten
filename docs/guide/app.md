@@ -1985,6 +1985,13 @@ mod totals {
 
     #[route("/v1/total", post = total, without(compression))] // the gateway compresses
     pub struct Total;
+
+    #[route("/v1/health", get = health, unstaged)]
+    pub struct Health;
+}
+
+async fn health() -> &'static str {
+    "ok"
 }
 
 async fn total(Json(cents): Json<Vec<u32>>) -> Json<u64> {
@@ -2007,11 +2014,14 @@ async fn main() -> std::io::Result<()> {
 
 1. **Names.** `HOSTS` lists every [name](#host-names) the gateway puts in `Host`, the caller's or one of
    its own. A `421` means a name not listed: one of the gateway's that was forgotten, or one a caller
-   made up and the gateway passed on. The log names the first refused. A probe that asks by IP address
-   needs no name.
-2. **Addresses.** `PROXIES` lists the gateway's own addresses, not a network it shares with other
-   machines: each is believed about [who the client is](#the-clients-address). With none listed,
-   `ClientIp` is the gateway for every caller.
+   made up and the gateway passed on. The log names the first refused. `Router::of` has no
+   `/health/live`, so the API has a health route of its own, as above; a probe that asks the instance
+   itself, by IP address, needs no name.
+2. **Addresses.** `PROXIES` lists the gateway's own addresses and those of any proxy in front of it,
+   not a network they share with other machines: each is believed about
+   [who the client is](#the-clients-address). With none listed, `ClientIp` is the gateway for every
+   caller, and on a Unix socket, which has no address, a handler that takes it answers `500`: list one
+   there too, such as `127.0.0.1`.
 3. **The port.** Only the gateway and the probes may reach it: by a firewall's rule, on loopback or a
    Unix socket beside a sidecar, or over TLS that
    [asks for the gateway's certificate](deploy.md#client-certificates). A header in which the gateway
@@ -2036,8 +2046,9 @@ async fn main() -> std::io::Result<()> {
 | Who is calling | [`Caller`](#who-is-asking), whose `Identify` checks the token | Checks the token and names the caller in a header for `Identify` to read (item 3). What that caller may do stays the API's to check |
 | Rate limits | An `Api::middleware`, by `ClientIp` or credentials | Refuses before the API is asked; [`max_connections`](deploy.md#connection-budget) still bounds the API |
 
-A gateway that turns a session cookie into such a header hides the cookie from the API, which refuses
-an allowed origin's write only when it carries one. Allow no origin there.
+The API refuses an allowed origin's write only when it carries a cookie. A gateway that knows a browser
+by something the browser sends unasked (a session cookie it turns into such a header, a client
+certificate, HTTP Basic) leaves the API no cookie to see. Allow no origin there.
 
 Of the words a route can [go without](#a-route-without-some-stages), a gateway is a reason for
 `compression` alone. It takes no protection off: the answer goes out uncoded and without
