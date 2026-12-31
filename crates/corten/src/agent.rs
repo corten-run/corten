@@ -2690,7 +2690,8 @@ impl<A: Send + 'static> Tools<A> {
     /// belongs in middleware. The route reads its own state; the
     /// endpoint's `A` only says who may call the endpoint at all. A call's result is private to its
     /// sender, never shared by a cache. The endpoint must be served by the same
-    /// [`crate::App`] as the route: a call that cannot reach the route is the tool's internal error.
+    /// [`crate::App`], or [`crate::Router::of`], as the route: a call that cannot reach the route is the
+    /// tool's internal error.
     ///
     /// The tool is marked `idempotentHint` as a closure tool is: a `GET`, a write the route marks
     /// `tool(idempotent)`, or one whose input requires a [`crate::SubmitKey`] it stores.
