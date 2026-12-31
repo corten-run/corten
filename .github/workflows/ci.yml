@@ -371,9 +371,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      # The build fills the runner's memory and used 2,897 of its 3,071 MiB of swap (measured with
-      # rustc 1.101.0); a little more shuts the runner down. Most of it is one compiler process, the
-      # corten library's test harness, so neither fewer jobs nor LTO off makes it fit.
+      # The build fills the runner's memory and 2,897 MiB of swap (measured with rustc 1.101.0). The
+      # image comes with 3,071, and running out shuts the runner down. Most of it is one compiler
+      # process, the corten library's test harness, so neither fewer jobs nor LTO off makes it fit.
       - name: Add swap for the corten test harness
         run: |
           sudo fallocate -l 8G /swap-rust-release
