@@ -632,15 +632,17 @@ impl Subprotocol {
 #[derive(Clone)]
 enum Selection {
     WebSocket,
+    /// One line that is not a WebSocket's, as `curl --http2` sends (`h2c`): held with nothing allocated.
+    One(HeaderValue),
     Lines(Vec<HeaderValue>),
 }
 
 impl Selection {
     fn from_headers(headers: &HeaderMap) -> Self {
-        if single_header(headers, header::UPGRADE).is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket")) {
-            Self::WebSocket
-        } else {
-            Self::Lines(headers.get_all(header::UPGRADE).iter().cloned().collect())
+        match single_header(headers, header::UPGRADE) {
+            Some(one) if one.as_bytes().eq_ignore_ascii_case(b"websocket") => Self::WebSocket,
+            Some(one) => Self::One(one.clone()),
+            None => Self::Lines(headers.get_all(header::UPGRADE).iter().cloned().collect()),
         }
     }
 
@@ -648,6 +650,7 @@ impl Selection {
         static WEBSOCKET: [HeaderValue; 1] = [HeaderValue::from_static("websocket")];
         match self {
             Self::WebSocket => &WEBSOCKET,
+            Self::One(value) => std::slice::from_ref(value),
             Self::Lines(values) => values,
         }
     }
