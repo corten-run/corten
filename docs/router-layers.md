@@ -1980,14 +1980,19 @@ Smallest first, each pull request reviewable and readable alone.
        (`route::unstaged_headers`), a panic's `500` with no `Cache-Control` included. Its `403` is its
        own, since such a route answers no write.
     3. `refusal` and `client_ip` are public for a service that has to choose for each request. An
-       answer that read the address is not marked private: nothing carries the mark with no stages.
+       answer that read the address is not marked private: nothing carries the mark with no stages. The
+       address is known in the service's future alone: lent to its call as well, it cost every tower
+       service on a `Server` 40 instructions a request.
     4. It takes a `Policy`, never none, and reads nothing from the environment, as `Router::of`.
 
     Tests: `tests::floor`, over a socket: each path of a small app's `unstaged` routes answered with
     the same status, fields and body by the same handlers with no router, by method, host and `hsts`
     (`Connection: close` alone may stand elsewhere among the fields); the write check against
     `Policy::same_origin`; a panic in the call and in the future; the address behind a proxy. Reading:
-    counted, the kit's `floor-get` and `floor-post` beside `server-tower-get`: COUNTS
+    counted at `28bc7cf252` under callgrind, the kit's cases on Corten's connection, in instructions a
+    request: the same handler's `GET` is 6,633 with no floor (`server-tower-get`) and 8,199 with it
+    (`floor-get`), and a write 10,063 (`floor-post`), with no allocation more for the floor. An
+    `unstaged` route of an `App`, which has a router too, is 9,732.
 
 ## Not chosen
 
