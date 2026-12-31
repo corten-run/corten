@@ -2,7 +2,7 @@
 // Numbers, money and dates for a script, in the page's locale: what a `%{..}` argument of
 // `data-on` becomes (`t.js().money(USD)` in the markup). The server writes the locale's pattern
 // with the argument, so the browser writes exactly what the server does (the same algorithm as
-// crates/corten/src/i18n/format.rs; scripts/format.mjs checks the two against each other). No DOM
+// crates/corten/src/i18n/format.rs; scripts/checks/format.mjs checks the two against each other). No DOM
 // here. Built into dist/format.js, a module of its own that Corten serves with the app's scripts
 // (`corten-format`), so only a page whose handlers take a format loads it.
 

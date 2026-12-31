@@ -23,7 +23,6 @@
     "load": { "threads": 2, "connections": 64, "seconds": 3 },
     "R": 8,
     "placementSeconds": 600,
-    "pilot": { "K": 100 },
     "workloads": [
       {
         "name": "plain",
@@ -31,7 +30,8 @@
         "request": { "path": "/private", "headers": [] },
         "status": 200,
         "mask": [],
-        "K": "pilot",
+        "K": 69,
+        "sizedFrom": "plain pilots and gated A/As in evidence/trend-2026-11-26 through evidence/trend-2026-12-31 (Choice 72)",
         "reads": ["margin"],
         "reduction": null,
         "recordsSpread": false
@@ -42,7 +42,8 @@
         "request": { "path": "/unstaged", "headers": [] },
         "status": 200,
         "mask": [],
-        "K": "pilot",
+        "K": 49,
+        "sizedFrom": "unstaged pilots and gated A/As in evidence/trend-2026-11-26 through evidence/trend-2026-12-31 (Choice 72)",
         "reads": ["margin"],
         "reduction": null,
         "recordsSpread": false

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-import { checkMarkupScanner } from "../markup-scan.mjs";
-import { checkCssScanner } from "../css-scan.mjs";
+import { checkMarkupScanner } from "../lib/markup-scan.mjs";
+import { checkCssScanner } from "../lib/css-scan.mjs";
 import { engine, check, driverStep, reportChecksAfter, withPage } from "./helpers.mjs";
 
 /**
@@ -490,7 +490,7 @@ export async function patchFixtures(page, browser) {
   // engine's parse has one at its top level, or loses something.
   {
     /** @type {{ cases: [string, string[], string, boolean, boolean][] }} */
-    const { cases } = JSON.parse(readFileSync(new URL("../patch-generated.json", import.meta.url), "utf8"));
+    const { cases } = JSON.parse(readFileSync(new URL("../lib/patch-generated.json", import.meta.url), "utf8"));
     const parsed = await page.evaluate(
       (cases) =>
         cases.map((html) => {

@@ -56,7 +56,7 @@ Choice in the same pull request.
    checked against each handler's JSDoc when the crate compiles; feed rows and typed events
    (`#[event]`) against the declarations `corten::types` generates (`examples/*/types/app.d.ts`,
    rewritten by the `script_types_match_the_server` test); a typing guarantee gets an
-   `@ts-expect-error` line in `scripts/typecheck-fixture.js` or a `compile_fail` doctest.
+   `@ts-expect-error` line in `scripts/checks/typecheck-fixture.js` or a `compile_fail` doctest.
 8. Widgets the browser lacks go in `crates/corten-ui`: headless `#[component(js)]`s (no CSS; parts are
    styled by role and ARIA state), labels from the app, links as typed routes (`&dyn Href`), working as
    plain HTML before the script loads. Add one only when an app needs it and the platform has no

@@ -29,7 +29,7 @@
 //! - Versioned files (`/assets/{version}/...` and the runtime) are served cache-first, and only
 //!   responses marked `immutable` are stored, so a mismatched version is never cached. A request
 //!   with a range or `If-Match`, or for the video or audio a player loads, is left to the network
-//!   (`scripts/worker.test.mjs` runs the worker); captions and posters are cached like any
+//!   (`scripts/checks/worker.test.mjs` runs the worker); captions and posters are cached like any
 //!   versioned file.
 //! - Everything else (runtime navigation fetches, form actions, feeds, JSON, anything under a
 //!   `network_only` prefix but a navigation) is not touched by the worker at all, so it costs

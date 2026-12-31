@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import test from "node:test";
 import { chromium, firefox } from "@playwright/test";
-import { retrying } from "../steady.mjs";
+import { retrying } from "../lib/steady.mjs";
 import { alertsReadFixture, askingInPlace, captureAlertsDraw, newsLeaveRead, pageRefresh, wholeAlertsNavigation } from "./page-refresh.mjs";
 import { base, steps, within, withPage } from "./helpers.mjs";
 

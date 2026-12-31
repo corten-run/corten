@@ -2445,7 +2445,10 @@ test("balanced-phase is per workload and its gated reading is sized from a block
   near(got.json.gated.changeBound, 0.006);
   assert.match(got.md, /K = 6 blocks \(24 placements per comparison\)/);
   assert.match(got.md, /Same pad phase on both sides.*diagnostic only/);
-  assert.match(reading(0.02, "plain", { report: got.json, expect: { ...got.json, from: got.json.sized.from } }).text, /K = 6 blocks, A\/A resolved/);
+  assert.equal(got.json.gated.resolution, "resolved");
+  // The kit can still read this pilot-sized report, but a fixed trend cannot use it.
+  const expect = { plan: got.json.plan, base: EXAMPLE.base, head: EXAMPLE.head, dry: false, K: 6 };
+  assert.equal(reading(0.02, "plain", { report: got.json, expect }).text, "K = 6 is not the plan's fixed K");
   assert.deepEqual(got.json["change-plain"].phases.map((p) => p.phase), [0, 16, 32, 48]);
   const phaseZero = got.json["change-plain"].phases[0].measures["cycles, user and kernel"];
   near(phaseZero.a, 40000);
@@ -2836,48 +2839,41 @@ test("each threshold the plan declares is stated on its own, and the spread only
   assert.equal(lines[2], "the A/A records no placement spread");
 });
 
-test("the trend reads a gated part's report.json as it is written: the change's lower bound against its own threshold", () => {
+test("the trend reads a fixed-K gated report.json as it is written: the change's lower bound against its own threshold", () => {
   // At K = 5 the lower bound is the smallest placement median and the bound the largest.
-  const pilot = freshResults({ part: "pilot", edit: sized, change: even() });
   const from = (low) => (c, i) => (c === "aa-plain" ? (i - 3) / 1000 : low + (i - 1) / 1000);
-  // What a run holds its report to is here what the test itself knows, not what the report
-  // says: the plan file it wrote, the plan's two commits, and the K and the run id the pilot's
-  // own report gives.
-  const p = report(pilot).json, K = p.pilot.sizing.K, run = p.run;
-  const of = (res, more) => ({ plan: createHash("sha256").update(readFileSync(join(res, "..", "..", "plan.json"))).digest("hex"), base: EXAMPLE.base, head: EXAMPLE.head, dry: false, K, from: run, ...more });
-  // A pilot's report as a run takes it: a pilot part's of the plan, complete, and a dry one's too.
-  assert.deepEqual([p.part, p.workload, p.plan, p.dry, p.exit, p.pilot.sizing.ok, K, run], ["pilot", "plain", of(pilot).plan, false, 0, true, 5, `sealed-v2-${RUN}`]);
-  const d = report(freshResults({ part: "pilot", edit: sized, dry: {}, change: even() })).json;
-  assert.deepEqual([d.part, d.dry, d.exit, d.pilot.sizing.ok], ["pilot", true, 0, false]);
-  const read = (opts, more = {}) => { const res = freshResults(opts); return reading(0.02, "plain", { report: report(res).json, expect: of(res, more) }); };
-  const pass = read({ edit: sized, sizedFrom: pilot, change: from(0.003) });
+  const read = (opts, more = {}) => {
+    const res = freshResults({ edit: (p) => { delete p.pilot; }, ...opts });
+    const plan = createHash("sha256").update(readFileSync(join(res, "..", "..", "plan.json"))).digest("hex");
+    const expect = { plan, base: EXAMPLE.base, head: EXAMPLE.head, dry: false, K: 5, ...more };
+    const { json } = report(res);
+    if (json.exit === 0) assert.equal(json.sized, null);
+    return reading(0.02, "plain", { report: json, expect });
+  };
+  const pass = read({ change: from(0.003) });
   assert.deepEqual([pass.state, pass.text], ["pass", "+0.30% to +0.70%, median +0.50%, K = 5, A/A resolved"]);
   near(pass.lower, 0.003);
   near(pass.bound, 0.007);
   near(pass.median, 0.005);
   // The kit's margin reads the bound against +1%; the trend reads the lower bound against its
   // threshold. A bound over the threshold with a lower bound under it is not a rise shown.
-  assert.deepEqual(read({ edit: sized, sizedFrom: pilot, change: from(0.017) }).text, "+1.70% to +2.10%, median +1.90%, K = 5, A/A resolved");
-  assert.equal(read({ edit: sized, sizedFrom: pilot, change: from(0.017) }).state, "pass");
-  const past = read({ edit: sized, sizedFrom: pilot, change: from(0.021) });
+  assert.deepEqual(read({ change: from(0.017) }).text, "+1.70% to +2.10%, median +1.90%, K = 5, A/A resolved");
+  assert.equal(read({ change: from(0.017) }).state, "pass");
+  const past = read({ change: from(0.021) });
   assert.deepEqual([past.state, past.text], ["past", "+2.10% to +2.50%, median +2.30%, K = 5, A/A resolved"]);
   // Not read, each for its own reason: an A/A that did not resolve, a comparison without all
-  // its placements, a K nothing checked, a dry run, results the kit refuses, and a report of
-  // another plan, commit or K than the run's, or a pilot's.
+  // its placements, a dry run, results the kit refuses, or a different plan, commit or K.
   const not = (opts, text, more) => { const r = read(opts, more); assert.equal(r.state, "not read", text); assert.ok(r.text.startsWith(text), `${r.text} does not start with ${text}`); };
   const incomplete = "the gated part is not complete: a comparison without all its placements has no bound";
-  not({ edit: sized, sizedFrom: pilot, change: (c, i) => (c === "aa-plain" ? (i === 2 ? 0.015 : 0) : 0.05) }, "the A/A did not resolve (bounds +1.50% and ");
-  not({ edit: sized, sizedFrom: pilot, change: from(0.05), touch: (res, put) => { const f = join("change-plain", "p003", "placement.txt"); put(f, readFileSync(join(res, f), "utf8").replace(/ended .*\n$/, "")); } }, incomplete);
-  not({ edit: sized, sizedFrom: pilot, change: from(0.05), touch: (res) => rmSync(join(res, "aa-plain", "p001"), { recursive: true }) }, incomplete);
-  not({ change: from(0.05) }, "K was not checked by the kit");
+  not({ change: (c, i) => (c === "aa-plain" ? (i === 2 ? 0.015 : 0) : 0.05) }, "the A/A did not resolve (bounds +1.50% and ");
+  not({ change: from(0.05), touch: (res, put) => { const f = join("change-plain", "p003", "placement.txt"); put(f, readFileSync(join(res, f), "utf8").replace(/ended .*\n$/, "")); } }, incomplete);
+  not({ change: from(0.05), touch: (res) => rmSync(join(res, "aa-plain", "p001"), { recursive: true }) }, incomplete);
   not({ dry: {}, change: from(0.05) }, "the report is a dry run's, and this run is not one");
   not({ dry: {}, change: from(0.05) }, "DRY RUN, read for nothing (+5.00% to +5.", { dry: true });
-  not({ edit: sized, sizedFrom: pilot, change: from(0.05) }, "the report is not a dry run's, and this run is one", { dry: true });
-  not({ edit: sized, sizedFrom: pilot, touch: (res) => rmSync(join(res, "run-id")) }, "the kit refused the results: no run-id in the results");
-  not({ edit: sized, sizedFrom: pilot, change: from(0.05) }, "the report is of another plan than this run's", { plan: "0".repeat(64) });
-  not({ edit: sized, sizedFrom: pilot, change: from(0.05) }, "the report is of another base than this run's", { base: "0".repeat(40) });
-  not({ edit: sized, sizedFrom: pilot, change: from(0.05) }, "the report is of another head than this run's", { head: "0".repeat(40) });
-  not({ edit: sized, sizedFrom: pilot, change: from(0.05) }, "K = 5 is not the K this run's pilot sized", { K: 6 });
-  not({ edit: sized, sizedFrom: pilot, change: from(0.05) }, "K = 5 is not the K this run's pilot sized", { from: "another run's pilot" });
-  not({ part: "pilot", edit: sized, change: even() }, "the report is not a gated part's of this workload");
+  not({ change: from(0.05) }, "the report is not a dry run's, and this run is one", { dry: true });
+  not({ touch: (res) => rmSync(join(res, "run-id")) }, "the kit refused the results: no run-id in the results");
+  not({ change: from(0.05) }, "the report is of another plan than this run's", { plan: "0".repeat(64) });
+  not({ change: from(0.05) }, "the report is of another base than this run's", { base: "0".repeat(40) });
+  not({ change: from(0.05) }, "the report is of another head than this run's", { head: "0".repeat(40) });
+  not({ change: from(0.05) }, "K = 5 is not the plan's fixed K", { K: 6 });
 });

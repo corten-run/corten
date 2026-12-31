@@ -2,8 +2,8 @@
 // Usage: node examples/seller-desk/smoke.mjs http://localhost:18484
 import { readFileSync } from "node:fs";
 import { chromium, expect, firefox, webkit } from "@playwright/test";
-import { steady } from "../../scripts/steady.mjs";
-import { stall } from "../../scripts/stall.mjs";
+import { steady } from "../../scripts/lib/steady.mjs";
+import { stall } from "../../scripts/lib/stall.mjs";
 import { liveRegion } from "../../scripts/smoke/live-region.mjs";
 
 const base = process.argv[2];

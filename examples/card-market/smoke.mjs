@@ -6,8 +6,8 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium, firefox, webkit } from "@playwright/test";
-import { quiet, retrying, steady } from "../../scripts/steady.mjs";
-import { stall } from "../../scripts/stall.mjs";
+import { quiet, retrying, steady } from "../../scripts/lib/steady.mjs";
+import { stall } from "../../scripts/lib/stall.mjs";
 import { liveRegion } from "../../scripts/smoke/live-region.mjs";
 import { mcpAppBridge, mcpAppView, startHost } from "../../scripts/smoke/mcp-apps.mjs";
 

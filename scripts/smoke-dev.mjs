@@ -4,9 +4,9 @@
 // so its /smoke pages are there).
 // Set CORTEN_DEV_BASELINE to a Git revision to replay the parity cases with its dev.js.
 import { chromium, firefox, webkit } from "@playwright/test";
-import { steady } from "./steady.mjs";
+import { steady } from "./lib/steady.mjs";
 import { execFileSync } from "node:child_process";
-import { stall } from "./stall.mjs";
+import { stall } from "./lib/stall.mjs";
 
 const [base = "http://localhost:18483", container = "corten-watchlist-dev", engine = "chromium"] = process.argv.slice(2);
 const baseline = process.env.CORTEN_DEV_BASELINE && execFileSync("git", ["show", `${process.env.CORTEN_DEV_BASELINE}:crates/corten/js/dev.js`]);

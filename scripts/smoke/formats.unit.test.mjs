@@ -1,5 +1,5 @@
 // What a script can pass a format (crates/corten/js/format.js) that the server never writes, so no
-// case in crates/corten/src/i18n/cases.tsv has it: scripts/format.mjs checks those.
+// case in crates/corten/src/i18n/cases.tsv has it: scripts/checks/format.mjs checks those.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

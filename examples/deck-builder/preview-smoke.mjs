@@ -1,8 +1,8 @@
 // Real nested branches, their durable state, IDs, and cancellation in all three browser engines.
 // Usage: node examples/deck-builder/preview-smoke.mjs <base url> [chromium|firefox|webkit ...]
 import { chromium, firefox, webkit } from "@playwright/test";
-import { steady } from "../../scripts/steady.mjs";
-import { stall } from "../../scripts/stall.mjs";
+import { steady } from "../../scripts/lib/steady.mjs";
+import { stall } from "../../scripts/lib/stall.mjs";
 
 const base = process.argv[2];
 if (!base) throw new Error("A base URL is required");

@@ -11,7 +11,7 @@ import { ownedContainerRecorder, ownedCleanupObservation, verifyOwnedCleanup, ow
 import { budgets, parseArgs } from "./plan.mjs";
 import { buildNativeImage, committedInputs, digest, readyScript, savedFiles, verifyOwnedReceipts, verifyContainerLimit } from "./evidence.mjs";
 import { nativeBuildContext } from "../mixed-production/build-context.mjs";
-import { fixtureGitEnv, withFixtureGitEnv } from "../../scripts/fixture-git.mjs";
+import { fixtureGitEnv, withFixtureGitEnv } from "../../scripts/lib/fixture-git.mjs";
 
 // committedInputs runs Git on the process's environment, so it reads a fixture only without the caller's selectors.
 const committed = (/** @type {string} */ root, /** @type {string} */ commit) => withFixtureGitEnv(() => committedInputs(root, commit));
