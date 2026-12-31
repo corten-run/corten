@@ -5,7 +5,8 @@ observations at the listed commits and host sizes, not a framework-wide ranking 
 between runs. A failed, incomplete, or unsupported cell is not a zero. The reports retain the
 native verdicts; publication does not requalify a run.
 
-The host line includes the guest CPU model and architecture. The same size and region can
+The remote droplets run Ubuntu 26.04 for results dated 2027-01-01 or later, and ran Ubuntu 24.04
+for earlier ones, so rows from the two are not from the same system. The host line includes the guest CPU model and architecture. The same size and region can
 land on different CPUs. The remote job records these fields when it logs the Node version
 and returns them with its exit status. Marketplace and Client Heavy also record a CPU
 model in their results. The publisher

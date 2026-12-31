@@ -71,7 +71,7 @@ test("evidence suites cover recorded failures and the Playwright journey", () =>
 
 test("the native Linux kernel controls run in a required host job", () => {
   const job = workflow.jobs.kernel;
-  assert.equal(job["runs-on"], "ubuntu-24.04");
+  assert.equal(job["runs-on"], "ubuntu-26.04");
   assert.equal(job.needs, "scope");
   assert.equal(job.if, "needs.scope.outputs.kernel == 'true'");
   assert.equal(job["continue-on-error"], undefined);
