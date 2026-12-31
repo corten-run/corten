@@ -115,7 +115,7 @@ test("a target is the repository's own spelling: its case, %-escapes, query and 
 });
 
 test("changelog anchors follow headings, duplicate suffixes and explicit HTML anchors", () => {
-  const archive = "CHANGELOG.0.2.0.md";
+  const archive = "docs/changelog/0.2.0.md";
   const paths = presentIn(["CHANGELOG.md", archive, "docs/guide/kit.md"]);
   const sections = scan(archive, [
     "## 0.2.0 (2026-11-11)", "### Breaking changes", "### Breaking changes",
@@ -124,24 +124,24 @@ test("changelog anchors follow headings, duplicate suffixes and explicit HTML an
   const anchorsFor = (/** @type {string} */ file) => file === archive ? sections
     : { ids: new Set(["unreleased"]), unsupported: false };
   const text = [
-    "[old](../../CHANGELOG.0.2.0.md#breaking-changes-1) [up](/CHANGELOG.0.2.0.md#upgrade)",
-    "[new](../../CHANGELOG.md#unreleased) [version](/CHANGELOG.0.2.0.md#020-2026-11-11)",
-    "[Unicode](https://github.com/corten-run/corten/blob/main/CHANGELOG.0.2.0.md#use-app-and-caf%C3%A9)",
-    "[moved](/CHANGELOG.md#breaking-changes) [code](/CHANGELOG.0.2.0.md#not-a-heading)",
+    "[old](../changelog/0.2.0.md#breaking-changes-1) [up](/docs/changelog/0.2.0.md#upgrade)",
+    "[new](../../CHANGELOG.md#unreleased) [version](/docs/changelog/0.2.0.md#020-2026-11-11)",
+    "[Unicode](https://github.com/corten-run/corten/blob/main/docs/changelog/0.2.0.md#use-app-and-caf%C3%A9)",
+    "[moved](/CHANGELOG.md#breaking-changes) [code](/docs/changelog/0.2.0.md#not-a-heading)",
     "[other repo](https://github.com/nats-io/nats.rs/blob/main/CHANGELOG.md#breaking-changes)",
     "[historic tag](https://github.com/corten-run/corten/blob/v0.2.0/CHANGELOG.md#breaking-changes)",
   ].join("\n");
   assert.deepEqual(scan("docs/guide/kit.md", text, paths, anchorsFor).problems, [
     "docs/guide/kit.md:4: a link to /CHANGELOG.md#breaking-changes, but CHANGELOG.md has no #breaking-changes anchor",
-    "docs/guide/kit.md:4: a link to /CHANGELOG.0.2.0.md#not-a-heading, but CHANGELOG.0.2.0.md has no #not-a-heading anchor",
+    "docs/guide/kit.md:4: a link to /docs/changelog/0.2.0.md#not-a-heading, but docs/changelog/0.2.0.md has no #not-a-heading anchor",
   ]);
   assert.deepEqual(scan(archive, "[self](#breaking-changes) [bad](#absent)", paths, anchorsFor).problems, [
-    "CHANGELOG.0.2.0.md:1: a link to #absent, but CHANGELOG.0.2.0.md has no #absent anchor",
+    "docs/changelog/0.2.0.md:1: a link to #absent, but docs/changelog/0.2.0.md has no #absent anchor",
   ]);
 });
 
 test("changelog heading slugs keep literal code and identifier underscores", () => {
-  const archive = "CHANGELOG.0.2.0.md";
+  const archive = "docs/changelog/0.2.0.md";
   const paths = presentIn(["README.md", archive]);
   const headings = [
     "### Use `foo_bar_baz`",
@@ -150,18 +150,18 @@ test("changelog heading slugs keep literal code and identifier underscores", () 
   ].join("\n");
   const anchorsFor = () => scan(archive, headings, paths).anchors;
   const links = [
-    "[code](CHANGELOG.0.2.0.md#use-foo_bar_baz)",
-    "[wrong](CHANGELOG.0.2.0.md#use-foobarbaz)",
-    "[prose](CHANGELOG.0.2.0.md#x-and-y-with-plain_name)",
-    "[literal](CHANGELOG.0.2.0.md#read-vect-inner)",
+    "[code](docs/changelog/0.2.0.md#use-foo_bar_baz)",
+    "[wrong](docs/changelog/0.2.0.md#use-foobarbaz)",
+    "[prose](docs/changelog/0.2.0.md#x-and-y-with-plain_name)",
+    "[literal](docs/changelog/0.2.0.md#read-vect-inner)",
   ].join("\n");
   assert.deepEqual(scan("README.md", links, paths, anchorsFor).problems, [
-    "README.md:2: a link to CHANGELOG.0.2.0.md#use-foobarbaz, but CHANGELOG.0.2.0.md has no #use-foobarbaz anchor",
+    "README.md:2: a link to docs/changelog/0.2.0.md#use-foobarbaz, but docs/changelog/0.2.0.md has no #use-foobarbaz anchor",
   ]);
 });
 
 test("unverifiable changelog headings do not hide later supported anchors or fail links", () => {
-  const archive = "CHANGELOG.0.2.0.md";
+  const archive = "docs/changelog/0.2.0.md";
   const paths = presentIn(["README.md", archive]);
   for (const [heading, slug] of [
     ["### Ampersand &amp; names", "ampersand--names"],
@@ -182,7 +182,7 @@ test("unverifiable changelog headings do not hide later supported anchors or fai
 });
 
 test("changelog anchors ignore indented code but keep headings in list continuations", () => {
-  const archive = "CHANGELOG.0.2.0.md";
+  const archive = "docs/changelog/0.2.0.md";
   const paths = presentIn([archive]);
   const headings = [
     "    ### At the start", "", "    ### Still code &amp; not a heading",
@@ -193,10 +193,10 @@ test("changelog anchors ignore indented code but keep headings in list continuat
   assert.deepEqual(index.problems, []);
   const links = "[start](#at-the-start) [example](#only-an-example) [list](#a-list-heading) [outside](#not-in-the-list) [missing](#missing)";
   assert.deepEqual(scan(archive, links, paths, () => index.anchors).problems, [
-    "CHANGELOG.0.2.0.md:1: a link to #at-the-start, but CHANGELOG.0.2.0.md has no #at-the-start anchor",
-    "CHANGELOG.0.2.0.md:1: a link to #only-an-example, but CHANGELOG.0.2.0.md has no #only-an-example anchor",
-    "CHANGELOG.0.2.0.md:1: a link to #not-in-the-list, but CHANGELOG.0.2.0.md has no #not-in-the-list anchor",
-    "CHANGELOG.0.2.0.md:1: a link to #missing, but CHANGELOG.0.2.0.md has no #missing anchor",
+    "docs/changelog/0.2.0.md:1: a link to #at-the-start, but docs/changelog/0.2.0.md has no #at-the-start anchor",
+    "docs/changelog/0.2.0.md:1: a link to #only-an-example, but docs/changelog/0.2.0.md has no #only-an-example anchor",
+    "docs/changelog/0.2.0.md:1: a link to #not-in-the-list, but docs/changelog/0.2.0.md has no #not-in-the-list anchor",
+    "docs/changelog/0.2.0.md:1: a link to #missing, but docs/changelog/0.2.0.md has no #missing anchor",
   ]);
 });
 

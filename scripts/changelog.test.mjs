@@ -9,7 +9,7 @@ const prefix = "# Changelog\n\n## Unreleased\n\n";
 const pointer = "Pending entries are in [changelog.d/](changelog.d/).\n\n";
 const previous = "## 0.2.0 (2026-11-11)\n\n- A published entry.\n";
 const archiveIndex = (...versions) => "## Release archive\n\n" +
-  versions.map((v) => `- [${v}](CHANGELOG.${v}.md)\n`).join("");
+  versions.map((v) => `- [${v}](docs/changelog/${v}.md)\n`).join("");
 
 function checkout(t, changelog = prefix + previous) {
   const root = mkdtempSync(join(tmpdir(), "corten-changelog-"));
@@ -38,8 +38,11 @@ function checkout(t, changelog = prefix + previous) {
     run: (...args) => run(args),
     runWithImport: (source, ...args) => run(args, ["--import", "data:text/javascript," + encodeURIComponent(source)]),
     read: () => readFileSync(file, "utf8"),
-    readArchive: (version) => readFileSync(join(root, `CHANGELOG.${version}.md`)),
-    writeArchive: (version, bytes) => writeFileSync(join(root, `CHANGELOG.${version}.md`), bytes),
+    readArchive: (version) => readFileSync(join(root, "docs", "changelog", `${version}.md`)),
+    writeArchive: (version, bytes) => {
+      mkdirSync(join(root, "docs", "changelog"), { recursive: true });
+      writeFileSync(join(root, "docs", "changelog", `${version}.md`), bytes);
+    },
     writeChangelog: (text) => writeFileSync(file, text),
   };
 }
@@ -119,7 +122,7 @@ test("release supports fragment-only and legacy-only notes", (t) => {
   assert.deepEqual(legacyTree.readArchive("0.2.0"), Buffer.from(crlf(previous)));
 });
 
-test("release preserves archive text and line endings but removes section separators", (t) => {
+test("release preserves archive text and line endings, rebases its links and removes section separators", (t) => {
   const newest = "## 0.2.0 (2026-11-11)\n\n### Added\n\n- Café: [guide](docs/guide/kit.md).  \n";
   const older = "## 0.1.0 (not tagged)\r\n\r\n- No final newline.";
   const tree = checkout(t, prefix + pointer + newest + "\n" + older);
@@ -128,7 +131,7 @@ test("release preserves archive text and line endings but removes section separa
   assert.equal(first.status, 0, first.stderr);
   const movedNewest = tree.readArchive("0.2.0");
   const movedOlder = tree.readArchive("0.1.0");
-  assert.deepEqual(movedNewest, Buffer.from(newest));
+  assert.deepEqual(movedNewest, Buffer.from(newest.replace("docs/guide/kit.md", "../guide/kit.md")));
   assert.deepEqual(movedOlder, Buffer.from(older + "\r\n"));
   const issued = "## 0.3.0 (2026-11-19)\n\n- A new release.\n";
   assert.equal(tree.read(), prefix + pointer + issued + "\n" + archiveIndex("0.2.0", "0.1.0"));
@@ -142,6 +145,32 @@ test("release preserves archive text and line endings but removes section separa
   assert.deepEqual(tree.readArchive("0.2.0"), movedNewest);
   assert.deepEqual(tree.readArchive("0.1.0"), movedOlder);
   assert.equal(tree.run("--check-release").status, 0);
+});
+
+test("release rebases an archived section's relative links and leaves its code and other links", (t) => {
+  const section = (/** @type {string[]} */ ...targets) => {
+    const [guide, archive, security, folder, own, image, html, ref] = targets;
+    return ["## 0.2.0 (2026-11-11)", "",
+      `- See the [guide](${guide}#links), [0.1.0](${archive}#upgrade) and [policy]( <${security}> ).`,
+      `  In [a folder](${folder}), [this file](${own}#unreleased) or ![a mark](${image}?raw=1).`,
+      `  <a class="x" href="${html}">HTML</a> and [a reference][r].`, "", `[r]: ${ref}`, "",
+      "- [Web](https://corten.run/docs/x.md), [mail](mailto:a@b.c), [root](/README.md) and [here](#a).",
+      "  Code: `[x](docs/a.md)`, `` ` [x](docs/b.md) ``, `split", "  [x](docs/c.md)`, \\[x\\](docs/d.md).",
+      "  <!-- [x](docs/e.md) -->", "", "  ```md", "  [x](docs/f.md)", "", "  ``", "  [x](docs/g.md)", "  ```", "",
+      "~~~~", "[x](docs/h.md)", "~~~", "[x](docs/i.md)", "~~~~", "", `A stray \` here, then [the guide](${guide}).`, ""].join("\n");
+  };
+  const root = section("docs/guide/kit.md", "docs/changelog/0.1.0.md", "SECURITY.md", "changelog.d/", "CHANGELOG.md",
+    "docs/brand/mark.svg", "./bench/README.md", "docs/design.md");
+  const moved = section("../guide/kit.md", "0.1.0.md", "../../SECURITY.md", "../../changelog.d/", "../../CHANGELOG.md",
+    "../brand/mark.svg", "../../bench/README.md", "../design.md");
+  for (const eol of ["\n", "\r\n"]) {
+    const lines = (/** @type {string} */ text) => text.replaceAll("\n", eol);
+    const tree = checkout(t, lines(prefix + pointer + root));
+    tree.write("pr-12-1.md", "- A new release.\n");
+    const released = tree.run("release", "0.3.0", "2026-11-19");
+    assert.equal(released.status, 0, released.stderr);
+    assert.equal(tree.readArchive("0.2.0").toString(), lines(moved));
+  }
 });
 
 test("release drops CRLF separator lines with whitespace and reuses a matching archive", (t) => {
@@ -177,7 +206,7 @@ test("release retries after writing an archive but failing to write the index", 
   assert.equal(tree.read(), prefix + previous);
   assert.equal(readFileSync(join(tree.dir, "pr-12-1.md"), "utf8"), note);
 
-  const retried = withBlockedWrite("CHANGELOG.0.2.0.md");
+  const retried = withBlockedWrite("0.2.0.md");
   assert.equal(retried.status, 0, retried.stderr);
   assert.deepEqual(tree.readArchive("0.2.0"), Buffer.from(previous));
   assert.equal(tree.read(), prefix + "## 0.3.0 (2026-11-19)\n\n" + note + "\n" + archiveIndex("0.2.0"));
@@ -188,8 +217,8 @@ test("release retries after writing an archive but failing to write the index", 
 test("release does not overwrite an archive or reuse its version", (t) => {
   const note = "- Keep this pending entry.\n";
   for (const [version, error] of [
-    ["0.2.0", /CHANGELOG\.0\.2\.0\.md already exists and differs/],
-    ["0.3.0", /CHANGELOG\.0\.3\.0\.md already exists; refusing to reuse/],
+    ["0.2.0", /docs\/changelog\/0\.2\.0\.md already exists and differs/],
+    ["0.3.0", /docs\/changelog\/0\.3\.0\.md already exists; refusing to reuse/],
   ]) {
     const tree = checkout(t);
     tree.write("pr-12-1.md", note);

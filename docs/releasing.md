@@ -2,7 +2,7 @@
 
 Maintainers own the release decision, approval and verification. Every published crate in
 `crates/` ships at the same workspace version on crates.io; the examples have `publish = false`.
-The [Release workflow](.github/workflows/release.yml) also publishes the prebuilt `corten` command
+The [Release workflow](../.github/workflows/release.yml) also publishes the prebuilt `corten` command
 on GitHub.
 
 ## Readiness checkpoints
@@ -19,16 +19,16 @@ keeping or changing the cadence. No schedule is in effect until approved.
    each known regression, fix it, leave the change out, or record why its user impact is acceptable;
    that last option does not waive an applicable P0/P1. Backlog priority alone is not a release
    gate: a P1 enhancement or administrative issue does not block a candidate it does not affect.
-2. Require passing [checks](CONTRIBUTING.md#checks), [independent review](CONTRIBUTING.md#review)
-   and [performance evidence](CONTRIBUTING.md#pull-requests) where a change affects rendering,
+2. Require passing [checks](../CONTRIBUTING.md#checks), [independent review](../CONTRIBUTING.md#review)
+   and [performance evidence](../CONTRIBUTING.md#pull-requests) where a change affects rendering,
    the runtime or the request path. Apply these to the changes being shipped, not only the
    version bump. A necessary correctness, security, privacy or reliability fix can ship with an
-   [accepted performance cost](CONTRIBUTING.md#accepting-a-correctness-cost). Record the decision
+   [accepted performance cost](../CONTRIBUTING.md#accepting-a-correctness-cost). Record the decision
    for the candidate and link the recovery issue in the release-preparation pull request, or
    keep the record private under [Urgent patches](#urgent-patches). This does not waive review,
    required checks, candidate-versus-tag evidence below, publication approval or any applicable
    P0/P1 defect. For a release from `main`, take the
-   [standing trend](bench/placement/trend/README.md) row for the candidate against the last
+   [standing trend](../bench/placement/trend/README.md) row for the candidate against the last
    release's tag. Normally every workload in that comparison must be read, its A/A must
    resolve, and no lower bound may reach +2%.
 
@@ -82,14 +82,14 @@ keeping or changing the cadence. No schedule is in effect until approved.
    decision and follow-up in the private record until disclosure.
 
    For a patch from a release tag, use
-   [Request Cost's release comparison](bench/request-cost/README.md#compare-a-release-with-its-candidate)
+   [Request Cost's release comparison](../bench/request-cost/README.md#compare-a-release-with-its-candidate)
    of the candidate and the last release's tag and record both commits and the results in the
    release record, or record that its probe does not build against that tag. Compare only
    equivalent rows. For an intentional wire change, give both checked expectations and why
    the row was not compared. An unexplained missing or different answer, missing figure, or
    failed tool is incomplete evidence, not a release comparison. Report a `sameProbeInconsistent`
    row as a disagreement between counts of identical probes, not a release regression. A case
-   that counts over 2% more reopens [Choice 76](docs/design.md#choice-counted-or-measured); it
+   that counts over 2% more reopens [Choice 76](design.md#choice-counted-or-measured); it
    does not by itself establish a regression in cycles.
 3. Make the changelog explain what users get and what they need to do. Ship related breaking
    changes as one coherent upgrade, with updated guides and migration steps, not successive
@@ -105,12 +105,12 @@ keeping or changing the cadence. No schedule is in effect until approved.
 Do not wait for a checkpoint for a security vulnerability, data loss, broken installation or
 another serious regression in a published version. Keep the candidate focused on the fix; an
 unrelated P1 need not delay it, but review, checks and human approval still apply. The fix ships
-as a patch of the newest published minor version, as [SECURITY.md](SECURITY.md#supported-versions)
+as a patch of the newest published minor version, as [SECURITY.md](../SECURITY.md#supported-versions)
 promises for security fixes. If `main` has no unshipped API changes, prepare the patch on `main`.
 If it does, do not ship them in a patch: prepare the patch from the newest release's tag with only
 the fix ([Patch from a release tag](#patch-from-a-release-tag)).
 
-For a [privately reported vulnerability](SECURITY.md), develop and review the fix in the
+For a [privately reported vulnerability](../SECURITY.md), develop and review the fix in the
 advisory's temporary private fork and run applicable checks privately before merging. Merge from
 the [GitHub advisory page](https://docs.github.com/en/code-security/tutorials/fix-reported-vulnerabilities/collaborate-in-a-fork#merging-changes-in-a-security-advisory),
 not from a public pull request. Verify the fix is on `main` and the release candidate passes the
@@ -141,9 +141,10 @@ publication.
    It puts fragments starting with `**Breaking:**` first, then the rest, in filename order within
    each group. It moves any inline Unreleased entries after them without reordering and keeps the
    pending-notes link under `## Unreleased`. It moves the previous release to
-   `CHANGELOG.X.Y.Z.md` beside `CHANGELOG.md` and adds its link under `## Release archive`.
-   The archive preserves the release text and its line endings, but ends with one newline
-   instead of the blank lines that separated sections in the index.
+   `docs/changelog/X.Y.Z.md` and adds its link under `## Release archive`.
+   The archive preserves the release text and its line endings, but its relative links are
+   rewritten for that folder, and it ends with one newline instead of the blank lines that
+   separated sections in the index.
    If archive creation succeeded but the index is unchanged after a failure, rerun the same
    command. It reuses byte-identical archives and refuses to overwrite a differing archive.
    It names the notes that link no issue, pull request or advisory: where one is public, add the
@@ -156,7 +157,7 @@ publication.
    independently reviewed and merge after its required checks pass.
 4. Record the resulting commit SHA on `main`. Confirm the release gates against that exact
    commit, including green CI, a passing
-   [long HTTP/1.1 differential gate](docs/design.md#choice-own-http1) on that `main` tip,
+   [long HTTP/1.1 differential gate](design.md#choice-own-http1) on that `main` tip,
    the workspace publish dry run in the checks, the trend evidence from
    [Readiness checkpoints](#readiness-checkpoints), and `node scripts/changelog.mjs --check-release`
    from a clean checkout of that SHA. For the trend only, a row on the preparation merge's
@@ -208,7 +209,7 @@ branch for one patch, not a maintained release branch.
    newer minor shipped meanwhile, patch from its tag instead. Prepare one release at a time, so a
    patch and a minor are never tagged in parallel. Then [publish](#publish) that SHA.
 5. After the release, add its versioned section to `main` in a pull request, keeping only the
-   newest release in `CHANGELOG.md`. Move the older section into its own `CHANGELOG.X.Y.Z.md`,
+   newest release in `CHANGELOG.md`. Move the older section into its own `docs/changelog/X.Y.Z.md`,
    following the archive rule in [Prepare the candidate](#prepare-the-candidate), and link it
    under `## Release archive` in version order. Remove the
    fix's pending entry from `changelog.d/` (or from `## Unreleased` if it was an inline entry)
@@ -235,7 +236,7 @@ for the new candidate after review. For a retry at the same SHA, dispatch fresh 
 the earlier admission check.
 
 If the candidate's CI predates the `candidate` input, run the applicable
-[checks](CONTRIBUTING.md#checks) from the candidate's tree locally on the exact merged SHA.
+[checks](../CONTRIBUTING.md#checks) from the candidate's tree locally on the exact merged SHA.
 
 ## Publish
 
@@ -299,27 +300,27 @@ substitute for checking the public outputs.
    and any notes attachment. Download all five CLI archives and `SHA256SUMS` from that release.
    Check the file list against the workflow's `ARCHIVES` and run
    `sha256sum --check --strict SHA256SUMS` with all five present. Follow
-   [Verify a prebuilt binary](docs/guide/getting-started.md#verify-a-prebuilt-binary)
+   [Verify a prebuilt binary](guide/getting-started.md#verify-a-prebuilt-binary)
    for each archive, adding `--source-digest <candidate-sha>` to the attestation check. The
    checksum detects changed bytes; only the attestation identifies the build. Extract the
    verified archives and run `corten --version` on matching platforms to confirm the binaries
    run and report the release version. Record which targets were run; a checksum is not a run
    on that platform. `cargo binstall` checks HTTPS only, not this provenance
-   ([Choice 49](docs/design.md#choice-release-verification)).
+   ([Choice 49](design.md#choice-release-verification)).
 3. In a clean directory outside the checkout, install the published CLI with
    `cargo install corten-cli --version X.Y.Z --locked --root ./release-check`. Use the installed
    binary from `release-check/bin`, not a copy already on `PATH`, and check `corten --version`.
    Run `corten new release-smoke` without `--corten-path`. In the generated app, resolve the
    release with `cargo update -p corten-run --precise X.Y.Z` and confirm `Cargo.lock` has the
    expected crates.io versions of the Corten packages it uses. Run `corten check` with
-   [supported TypeScript](docs/guide/getting-started.md#install-and-create-an-app) and no skips.
+   [supported TypeScript](guide/getting-started.md#install-and-create-an-app) and no skips.
    Then build the app's image with a profile, with the script from
-   [A profile-guided build](docs/guide/deploy.md#a-profile-guided-build) saved in the app as
+   [A profile-guided build](guide/deploy.md#a-profile-guided-build) saved in the app as
    `train.sh`: `docker build --progress=plain --build-arg PROFILE_FROM=train.sh .`. This is the one place the
    Dockerfile's install line runs as written, since it names the release just published: the
    build fails if that release's `corten build` has no `--profile-from`, and its output names
    the four steps of a profiled build when it has.
-4. The site names the last published release, from a deploy the [Site drift workflow](.github/workflows/site-drift.yml)
+4. The site names the last published release, from a deploy the [Site drift workflow](../.github/workflows/site-drift.yml)
    starts when the Release run ends. That deploy fails unless the live site names the release it was
    built with. Once it is done, run the check again, since GitHub starts none after a deploy a
    workflow started: `gh workflow run site-drift.yml`. Confirm that it passed and that the live site
