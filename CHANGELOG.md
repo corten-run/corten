@@ -12,8 +12,8 @@ Pending entries are in [changelog.d/](changelog.d/).
 0.9.0 serves an API on Corten's own server without an `App`. `Router::of(policy)` keeps the host and
 same-origin checks, the deadline, the body limit and the JSON failures an app has, and WebSockets and MCP
 tools work there too. One handler can be served with nothing around it, or with the checks of
-`corten::stage::Floor`. In an app, a page that comes out the same as last time is sent with the bytes it was
-compressed to then.
+`corten::stage::Floor`. In an app, a page that keeps coming out the same is compressed twice and then sent
+with the bytes held from the second time.
 
 ### Upgrading from 0.8
 
@@ -25,10 +25,14 @@ Set `version = "0.9"` for `corten-run` and every other Corten crate in `Cargo.to
 matching command with `cargo install corten-cli --version 0.9.0 --locked`, also where a Dockerfile
 or CI job pins it, then run `corten check`.
 
-None of the notes below is breaking. One thing changes with no line of yours: in an app that compresses its
-answers, each thread that answers holds up to 1 MiB of the pages it sent more than once, one visitor's pages
-among them, to send the same bytes to a request that makes the same page. On a server with little memory or
-many threads, set `App::repeated_answers(bytes)` lower. `0` holds none, and a `NoStore` page is never held.
+None of the notes below is breaking. Two things change with no line of yours:
+
+- **Memory.** In an app that compresses its answers, each thread that answers holds up to 1 MiB of the pages it
+  sent more than once, one visitor's pages among them, to send the same bytes from the third time on. On a
+  server with little memory or many threads, set `App::repeated_answers(bytes)` lower. A page that takes more
+  than an eighth of that, with its compressed form, is not held. `0` holds none, and a `NoStore` page is never held.
+- **The start.** An app reads the system's random source as it is built, where it first did so for a request. It
+  does not start where there is none, and on Linux waits where the kernel's is not ready yet, as early in a boot.
 
 ### All changes
 
@@ -55,13 +59,16 @@ many threads, set `App::repeated_answers(bytes)` lower. `0` holds none, and a `N
 - The guide shows an accept loop of the program's own: a task that accepts and hands connections over a
   channel, whose receiver is the `corten::Listener` the server is given
   ([#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030)).
-- A program that serves an API with `Router::of` and has no `App` no longer holds the code of pages, so its
-  binary is smaller: 2.87 MB where it was 3.56 MB for one JSON API, stripped
+- A program that serves an API with `Router::of` and has no `App` leaves out the code of pages, so its
+  binary is smaller: 2.87 MB for one JSON API, stripped, where the same API in an `App` is 3.56 MB
   ([#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030)).
-- A page or other tagged answer that comes out the same as before is sent with the bytes it was compressed to last time. Each thread holds up to 1 MiB of them in memory; `App::repeated_answers(bytes)` sets that, and `0` holds none. A `NoStore` answer is never held
+- A page or other tagged answer that keeps coming out the same is sent, from the third time a thread sends it, with
+  the bytes it was compressed to the second time, for about 40% fewer cycles on an 11 KB page. One sent exactly twice
+  costs about 1.5% more. Each thread holds up to 1 MiB of them in memory; `App::repeated_answers(bytes)` sets that,
+  and `0` holds none. A `NoStore` answer is never held
   ([#3836 Send a page that comes out the same again with the bytes it was compressed to](https://github.com/corten-run/corten/pull/3836)).
 - A page or other body of 1 KiB or more takes less work to tag, so a browser's request for it and its `304` cost less. Tags are still 64 bits and new for each process ([#3587 Fold a long page before its tag's hash reads it](https://github.com/corten-run/corten/pull/3587)).
-- Kit `Steps` breaks fewer one-word names in a phone row: a name has half the side padding it had, and neighbouring names keep a visible gap ([#3827 Kit Steps in a row breaks an eight-letter name in two at 320 px since names got inline padding](https://github.com/corten-run/corten/issues/3827)).
+- Kit `Steps` breaks fewer one-word names in a phone row: a name has half the side padding it had, and neighbouring names keep a visible gap. A copy in your app gets it with `corten ui add --merge steps` ([#3827 Kit Steps in a row breaks an eight-letter name in two at 320 px since names got inline padding](https://github.com/corten-run/corten/issues/3827)).
 
 ## Release archive
 
