@@ -2062,13 +2062,12 @@ Smallest first, each pull request reviewable and readable alone.
     callgrind on x86-64 Linux, a connection that asks one request of a bare service, median of three:
     14,094 instructions on tokio's listener, 14,211 on one of the program's around it and 15,958 over
     the channel, so what `drive` could save is a channel's 1,864, once a connection.
-
-15. The page layer behind a crate feature, the last step of
+16. The page layer behind a crate feature, the last step of
     [#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030).
     A feature is for a whole program, turned on by any crate in it, so one that serves pages and an API
     alone would not have the smaller stack. What an API is served by is in its type already, and that
-    leaves the pages out for each router (step 7, item 8).
-16. An `App` that is a router alone with a page layer around it. Each of an app's stages asks what the
+    leaves the pages out for each router (step 7, item 9).
+17. An `App` that is a router alone with a page layer around it. Each of an app's stages asks what the
     route is as it goes (a nonce, the error page in the deadline's place, the tag of a document), so a
     layer around finished answers would do that work again or need a hook in each. One stack compiled
     twice gives what the split was for, the smaller program, and keeps one place for a stage.
