@@ -22,26 +22,26 @@ after the release.
 | run | The date the run started, in UTC. One run a date: each workload's seed is that date and the workload's place in the plan, and the command refuses a date that is not later than the table's newest row, as the run's checkout has the table. |
 | base | The last release: the highest tag `vX.Y.Z` when the run started, and its commit, linked by its full id. |
 | head | The commit the run's checkout has as `origin/main` when the run starts, linked by its full id. It can trail the remote: the run of 2026-12-10 kept the commit chosen before its host was prepared, though `main` had moved on by the start, as its evidence tag records. |
-| workloads | For each workload, first against the release and then against the linked previous head if compared: the change in user plus kernel cycles a request across K placements, from the lower bound to the bound (each one-sided, 95% nominal, as defined in [Pull requests, item 2](../../../CONTRIBUTING.md#pull-requests)), then the median of the placement medians and K, which that pair's own pilot sized. "A/A resolved" says the pair's base against itself read under +1% both ways. "answers differ as recorded" is explained below. When the previous head is the release's commit, its part still links that row and says "previous head is the release commit; read from the release pair": its figures are the release pair's. |
+| workloads | For each workload, first against the release and then against the linked previous head if compared: the change in user plus kernel cycles a request across K placements, from the lower bound to the bound (each one-sided, 95% nominal, as defined in [Pull requests, item 2](../../../CONTRIBUTING.md#pull-requests)), then the median of the placement medians and K, the number of placements per comparison. "A/A resolved" says the pair's base against itself read under +1% both ways. "answers differ as recorded" is explained below. When the previous head is the release's commit, its part still links that row and says "previous head is the release commit; read from the release pair": its figures are the release pair's. |
 | reading | `Release`: `pass` means every release comparison was read and no lower bound reached +2%; `past` names workloads whose lower bounds met or exceeded it. A +1.9% lower bound and +5% upper bound pass against the release, but do not establish that the cost is below +2%. `Previous head`: a lower bound strictly above +0.5% is a release-readiness flag. `not read` names unread workloads for either pair; the workloads cell says why. A pass against the release does not clear an unread or flagged comparison with the previous head. |
 
 "answers differ as recorded" applies to either pair: its base and `main` answer the workload's request
 differently, so part of the change may be what the answer now holds and not the path to it.
 The kit does not judge that difference. It found it before any turn, by starting each side once,
 and recorded it; a wrong answer that `main` gives every time with the expected status would be
-recorded like any other. A pilot's or an A/A's placement has the pair's base on both sides, which
+recorded like any other. An A/A placement has the pair's base on both sides, which
 must answer alike. A placement of the change, the base against `main`, is held to what was
 recorded, after the [shell key check](../README.md#shell-key) in both pairs:
 
 1. The status line and every header line but `Date`, after the plan's mask (the plan masks no
    header): the lines that differ, with both sides' values, are the ones recorded and no others.
 2. The two bodies' lengths in bytes and their SHA-256s, the base's and `main`'s, or the one
-   body's when the two are the same. A pilot's or an A/A's placement must show the base's on
+   body's when the two are the same. An A/A placement must show the base's on
    both sides.
 
 The kit's `turns.sh` holds a placement of the change to both before its turns: the recorded
 difference is its plan's expected one, and ends with a bodies line of both bodies' lengths and
-SHA-256s, or of the one body's when the headers alone differ, so it binds the body even then. A pilot's or an A/A's placement has none, and `turns.sh` holds its two sides to each
+SHA-256s, or of the one body's when the headers alone differ, so it binds the body even then. An A/A placement has none, and `turns.sh` holds its two sides to each
 other; the command then holds every placement to the bodies it recorded, by the first 16
 hexadecimal digits of each SHA-256, which `turns.sh` keeps for each placement. A placement that
 fails any of them makes its workload "not read". Each pair's directory keeps the difference
@@ -77,13 +77,18 @@ releases in a row read a lower bound above zero on the same workload; an unread 
 neither counts nor starts the count again, and one row with such a bound is enough for its
 release.
 
-The standing trend still uses a pilot and a +1% two-direction A/A; its +2% flag is on the lower
+For runs after 2026-12-31, K is 69 for `plain` and 49 for `unstaged`, for the A/A and the
+change alike. The [archived spreads](../../../docs/design.md#choice-placement-runs) set those
+counts. There is no pilot. The runner prints the same-run A/A's eligibility diagnostics for
+review. They cannot veto a reading. Earlier rows keep their own pilot decisions and counts.
+
+The trend still requires a +1% two-direction A/A; its +2% flag is on the lower
 bound. The separate [new PR gate](../README.md#fixed-pr-classes) uses +2% on the upper
 bound. For a run past the threshold the command drafts an issue with the pull requests merged
 since the row before it, or since the release when the draft says so, and opens nothing.
 
-The previous-head comparison uses the same workloads, seeds and sizing rule, but its own
-pilot, A/A and receipts under `previous-head/` in the run directory. With no previous row the
+The previous-head comparison uses the same workloads, seeds and counts, but its own
+A/A and receipts under `previous-head/` in the run directory. With no previous row the
 second pair is `not compared`. When the newest row has the same head, the run names that row
 by date and records no previous-head comparison. When the newest row's head is the release's
 own commit (the full commit ids are compared, not the names), the second pair would compare the
@@ -93,7 +98,7 @@ previous head. A workload that pair leaves unread is unread in both comparisons.
 and 2026-12-20 rows, made before this rule, measured both pairs on the same two commits. On
 2026-12-20 the two pairs' `plain` intervals do not overlap
 (-2.69% to -1.99% and -4.35% to -2.82%): the page's only direct reading of the spread between
-two pairs of one comparison in one run. A missing previous commit, missing K, unresolved A/A,
+two pairs of one comparison in one run. A missing previous commit, wrong placement count, unresolved A/A,
 unreadable report or placement that differs from what the pair recorded leaves the affected
 workload `not read`. Thresholds use the unrounded lower bound.
 

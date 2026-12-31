@@ -11403,8 +11403,38 @@ rules something out.
     [Pull requests, item 2](../CONTRIBUTING.md#fixed-placement-gates) for the decision rule and
     [Choice 76](#choice-counted-or-measured) for which changes owe it. The legacy single-build
     and pilot rules below still govern already declared readings, including their binding
-    misses. The standing trend uses its own pilot and +1% A/A. The former
+    misses. The standing trend keeps its +1% A/A but no longer runs a pilot. The former
     [Choice 78](#choice-own-http1) waiver stays with that historical reading.
+
+    **Standing trend, 2026-12-31.** Fix K at 69 for `plain` and 49 for `unstaged`, for both the
+    A/A and the change. These are not PR classes. Keep R = 8 and the three-second turns.
+    Print the same-run A/A's eligibility checks for review. Only its bounds decide resolution:
+    both must be below +1%.
+
+    The ten tags from `evidence/trend-2026-11-26` through `evidence/trend-2026-12-31` hold
+    31 pilots, including three ineligible ones, and 28 gated A/As, counting both pairs. Read
+    the two cycle medians per placement from each report, in placement index order. Only the
+    first two tags also contain raw counts. Their 514 A/A placements give the same medians.
+    The fit checks kept both models (normal and smoothed). For each spread take the first K at
+    which neither model misses resolution more than 10,000 times in 200,000 draws, seed 1983.
+    Then check the largest such K against *every* spread again: the bound's rank changes in
+    steps, so a larger K need not pass.
+
+    | Workload | Pilots | Largest first pass, pilots | Gated A/As | Largest first pass, gates | Worst modelled miss at chosen K, pilots / gates |
+    | --- | ---: | ---: | ---: | ---: | ---: |
+    | `plain` | 15 | 62 | 13 | 69 | 3.14% / 4.41% |
+    | `unstaged` | 16 | 37 | 15 | 49 | 1.25% / 4.49% |
+
+    At the pilot maxima (62 and 37), two gated spreads per workload missed the sizing rule.
+    At 69 and 49 none did. All 28 measured A/As resolved at their original K. Taking the
+    first 69 or 49 placements in run order, all 31 pilots resolve too. Neither check measures
+    what a longer gated run would have read. A noisier host can still leave a workload unread.
+
+    The ten release pairs averaged 6.49 hours of turns from start to last placement in the
+    logs, including pilots. At each workload's gated seconds per placement (pilot's when
+    there was no gate), the estimate for 236 placements is 5.11 hours per pair. Keeping pilots
+    and using these counts only after a veto would take an estimated 7.32 hours and keep
+    two ways to size a run. We give up sizing on the day's host, not the same-run control.
 
     **Fixed PR classes.** Classify the work the measured request actually does. `ordinary`
     covers short nonwaiting requests served without pipelining or Brotli generation, including
@@ -11691,7 +11721,8 @@ rules something out.
     The [full historical entry](https://github.com/corten-run/corten/blob/6bb99172405e13fead92709ad4ceb729dd4babe3/docs/design.md#L9628-L11071)
     includes the original premises and evidence limits.
 
-    Stands on: measured (the archived pilot and gate medians and elapsed turn times above;
+    Stands on: reasoned (the two-way +1% A/A models and turn estimates for the standing trend);
+    measured (the archived pilot and gate medians and elapsed turn times above;
     source pads on two hosts varied same-commit cycles from -4.5% to
     +4.0%, one start per placement, which does not separate start from placement; the first
     relink run took 99 minutes of turns plus two minutes of checks, excluding setup and
@@ -11817,7 +11848,9 @@ rules something out.
     it); value
     (Fast, and proven fast; Verified, not assumed, README Values).
 
-    Revisit when: more than two of any twenty consecutive complete, first-attempt A/As in the
+    Revisit when: more than one of twenty consecutive complete trend A/As for either workload
+    misses +1% in either direction, or its probe, load or placement method changes;
+    more than two of any twenty consecutive complete, first-attempt A/As in the
     same fixed class do not resolve. The fixed sizes traded away current-setup sizing; use those
     run outcomes to check that trade. Also revisit when a balanced-phase pilot shows
     dependence, drift or no eligible size, a gated
@@ -11935,7 +11968,9 @@ rules something out.
     side a pull request needs read has code aligned beyond 16 bytes often enough that the
     pads-only classes, which such a side keeps, decide readings the shuffled ones would not.
 
-    Last checked: 2026-12-22, that the unpadded build's rank among the fourth run's 200 padded
+    Last checked: 2026-12-31, the trend counts with the sizing kit at `2c33ee2ddc` against
+    all 59 archived spreads and the turn estimates against the ten release pairs' progress logs;
+    2026-12-22, that the unpadded build's rank among the fourth run's 200 padded
     placements (98 cheaper, from the archive that
     [#1996 Padded placements cost fewer cycles than the unpadded build in 15 of 16 read so far, so a pad may move cost as well as spread it](https://github.com/corten-run/corten/issues/1996)
     names by SHA-256) neither shows nor rules out a bias of the pads: the bet that they stand for
@@ -12465,8 +12500,8 @@ rules something out.
 
     [#3124 Read the weekly placement trend against its previous head so release-relative savings cannot hide a new cost](https://github.com/corten-run/corten/issues/3124)
     tracks the matched comparison against the prior row's head, not a subtraction of rows.
-    The runner now compares the standing workloads in the same run, with a separate pilot and
-    A/A. A resolved lower bound strictly above +0.5% flags release readiness, not a pull request.
+    The runner now compares the standing workloads in the same run, with a separate A/A.
+    A resolved lower bound strictly above +0.5% flags release readiness, not a pull request.
     The runner skips the comparison when the head is unchanged, and when the previous head is
     the release's own commit it reads the release pair under both thresholds instead of
     measuring the same two commits again; the
@@ -12486,7 +12521,7 @@ rules something out.
     1. JSON, POST, pipelined and compressed workloads in the standing run. Request Cost counts
        those requests on every pull request in its scope (`json`, `post`, `pipeline`,
        `json-compressed-own` and their neighbours), and each workload would add hours of
-       turns to a weekly run that the trend's page already estimates at about 15 hours.
+       turns to a weekly run then estimated at about 15 hours.
     2. A weekly placement audit of one randomly chosen counted pull request. On each workload
        it resolves, the previous-head comparison reads the changes between the two heads
        together and flags a lower bound above +0.5%. The first comparison read only `unstaged`.
@@ -12850,10 +12885,18 @@ rules something out.
 
     For other differences, such as a changed runtime URL, each pair records its own
     difference and body digests before any turn. Every
-    placement of the change must reproduce them exactly or the workload is unread. Pilots
-    and A/As still compare the pair's base with itself and must answer alike. The row says
+    placement of the change must reproduce them exactly or the workload is unread. A/As
+    compare the pair's base with itself and must answer alike. The row says
     "answers differ as recorded": the cost may include a change in what was served.
     A padded binary must still match its own unpadded build after the key check.
+
+    **After the December 31 row.** Three of 20 release pilots stopped a reading before
+    its A/A. Drop that veto for both pairs. [Choice 72](#choice-placement-runs) sizes
+    `plain` at 69 and `unstaged` at 49 from both pilots and gated A/As, including the
+    spreads the old rule rejected. The cost is losing a fresh size on a noisier day.
+    The same-run A/A still has to resolve below +1% both ways. Neither the release flag
+    (lower bound at least +2%) nor the previous-head flag (strictly above +0.5%) changes.
+    An unread workload stays unread, including those in the earlier rows.
 
     The idle floor. On 2026-11-27 the maintainer raised the least a rise of idle memory is
     allowed from one page to four. The question put was what should happen with
@@ -13024,7 +13067,9 @@ rules something out.
     fail on its counts, from one that is counted, and leaves nobody saying a change is none of
     the kinds a count cannot judge.
 
-    Stands on: reasoned (contention between workers comes from the shared locations they write and
+    Stands on: measured (three pilot refusals in ten release pairs);
+    reasoned (the fixed counts and turn estimates in [Choice 72](#choice-placement-runs));
+    reasoned (contention between workers comes from the shared locations they write and
     the operations they write them with, so a change that keeps both, its call sites and its counts
     adds none for a two-worker run to see; Corten is a library. An app resolves its own lock and can
     take the same compatible release on its next `cargo update` whether or not Corten's lock moves.
@@ -13187,7 +13232,8 @@ rules something out.
     the change and cycles where only cycles do, README Values; correctness, security,
     privacy and reliability come before performance).
 
-    Revisit when: a change that kept an atomic's operations, and so ran no two-worker reading, is
+    Revisit when: the trend's A/As miss the resolution target in [Choice 72](#choice-placement-runs);
+    a change that kept an atomic's operations, and so ran no two-worker reading, is
     later shown by one to cost +1% or more of cycles; a placement comparison of a merged compatible
     lock refresh against its base, run after a trend row rises, shows the refresh cost +1% or more
     of cycles in a case;
@@ -13283,6 +13329,8 @@ rules something out.
 
     Last checked: 2026-12-30, the first rise against the gated reports of the run at
     `60b9ea013` (tag `evidence/trend-2026-12-30`);
+    2026-12-31, the trend sizing decision at `2c33ee2ddc` against the ten archived rows
+    through `evidence/trend-2026-12-31`, including both pairs where run;
     2026-12-24, the eight-row review against the gated `results/report.json` files at
     `233a98025`, `915a31553`, `87f0dea01` and `8b7e1f32e`, with no new run for it;
     2026-12-18, the exception for a change that keeps an atomic's operations, read
