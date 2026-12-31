@@ -21,7 +21,7 @@
 //   threshold  the rise the trend reports, a fraction (0.02 for +2%), read on the lower bound
 //   plan       the plan, without base, head and each workload's seed and expect; probe.dir is a
 //              path from the trend's plan file, and may lead out of its directory, since the
-//              probe is copied beside the run's own plan; every workload's K is "pilot", and
+//              probe is copied beside the run's own plan; every workload's K is a fixed number,
 //              none names a request script, since nothing but the probe is copied
 // For each pair in order (release, then previous head under <run dir>/previous-head, which is
 // not made when the previous head is the release's commit and the release pair is read twice), each
@@ -38,8 +38,8 @@
 //              Each pair keeps the difference turns.sh reports after both servers ended
 //              and nothing accepted on either port when checked (status 4 and its line) in
 //              expect-<workload>.txt, and both bodies' digests in bodies-<workload>.txt.
-//              Every placement of the change must show exactly that difference. Pilots and
-//              A/As must answer alike. Nobody reviewed the difference: the run recorded it.
+//              Every placement of the change must show exactly that difference. Both sides
+//              of an A/A must answer alike. Nobody reviewed the difference: the run recorded it.
 //              The check's files are read only as its handoff binds them: the handoff line
 //              turns.sh printed after that stop names answers/handoff.json by its SHA-256,
 //              which binds the outcome (same for status 0, differ for 4) and the SHA-256s
@@ -47,25 +47,25 @@
 //              (answers.mjs handoff)
 //   plan       <run dir>/plan.json, check.json with those expected differences, and what it
 //              declares (<run dir>/declared.txt)
-//   parts      for each workload its pilot and then its gated part at the K that pilot sizes,
+//   parts      for each workload its gated part at the plan's fixed K,
 //              each as README.md gives the commands: plan.mjs, build.sh, run.sh. After a part,
 //              every placement the part was resolved to have must show the two bodies the check
 //              kept, by their digests: turns.sh holds a placement of the change to the expected
 //              difference, which ends with a bodies line of the bodies' lengths and SHA-256s
 //              (one body's, when the headers alone differ), and this
-//              holds a pilot's or an A/A's placement, which has no expected difference, to the
+//              holds an A/A's placement, which has no expected difference, to the
 //              base's body on both sides
 //   row        each workload's reading from its gated part's report.json, kept as
 //              <run dir>/row.md and then added to the page, newest first
-// A workload is read only when every step of its two parts ended with status 0 and its gated
+// A workload is read only when every step of its part ended with status 0 and its gated
 // part's report.json says the part is this run's (the plan, base, head and workload), complete,
-// at the K this run's pilot sized, with figures that are numbers, and its A/A
+// at the plan's fixed K, with figures that are numbers, and its A/A
 // resolved. It is then past the threshold when the lower bound of the change in user plus
 // kernel cycles a request, `main` against the release, is at or above the threshold, and a pass
 // otherwise. The previous-head comparison flags a lower bound strictly above +0.5% instead.
 // Neither comparison shows the cost is under its threshold. Anything else is "not read"
 // with the reason, never a pass: a step that
-// failed (whatever report it left), a report that cannot be read, a pilot that sizes no K, an
+// failed (whatever report it left), a report that cannot be read, an
 // A/A that does not resolve, a comparison without a bound. A probe that does not build at the
 // release tag is such a row, for every workload. Nothing is run again.
 // What is trusted: what the kit's own scripts wrote in the run's directory during this run,
@@ -97,6 +97,8 @@ import { fileURLToPath } from "node:url";
 import { checkedPlacement, handoff, recordJson, regularBytes, v2Run } from "./answers.mjs";
 import { binaryDigests, checkedCounts, placementName, placementOrderError, placementRecord, unexpectedPlacements, verificationRecord } from "./placement-record.mjs";
 import { dryRun, K_MAX, K_MIN, problems as planProblems, resolve as resolvePart } from "./plan.mjs";
+import { eligibility } from "./pilot.mjs";
+import { eligibilityLines } from "./report.mjs";
 import { answerProof } from "./request.mjs";
 import { lines as scheduleLines, sides } from "./schedule.mjs";
 import { pct } from "./stats.mjs";
@@ -151,6 +153,7 @@ export function problems(t) {
   const p = t.plan;
   if (!obj(p)) return [...why, "plan: a plan as plan.mjs reads one, without base, head and each workload's seed"];
   for (const k of ["base", "head"]) if (p[k] !== undefined) why.push(`plan.${k}: the run gives it, by the rule this file's "${k}" names`);
+  if (p.pilot !== undefined) why.push("plan.pilot: the trend runs no pilot");
   const dir = obj(p.probe) ? p.probe.dir : undefined;
   if (typeof dir !== "string" || !dir || isAbsolute(dir) || /\s/.test(dir)) why.push("plan.probe.dir: a path from this file to the probe's crate");
   if (!Array.isArray(p.workloads) || !p.workloads.length || !p.workloads.every(obj)) why.push("plan.workloads: at least one workload, each with its fields");
@@ -160,7 +163,7 @@ export function problems(t) {
       if (w.seed !== undefined) why.push(`workload ${w.name}: seed: the run gives it, from its date`);
       if (w.expect !== undefined) why.push(`workload ${w.name}: expect: the run records how the release and main answer differently, before any turn`);
       if (w.balancedPhase === true) why.push(`workload ${w.name}: trend does not run balanced blocks`);
-      if (w.K !== "pilot") why.push(`workload ${w.name}: K: "pilot", since every run sizes K from its own pilot`);
+      if (!Number.isInteger(w.K)) why.push(`workload ${w.name}: K: a fixed placement count`);
       if (obj(w.request) && w.request.script !== undefined) why.push(`workload ${w.name}: request.script: a trend's plan names no script, since a run copies the probe alone beside its plan: every workload is asked for by the kit's own`);
     }
   }
@@ -172,7 +175,7 @@ export function problems(t) {
  * One workload's reading. report: its gated part's report.json, read only when every step of
  * the part ended with status 0, or null; why: why there is none to read. expect: what this
  * run's report must say of itself, { plan (the SHA-256 of the run's plan file), base, head,
- * dry, K (the K this run's pilot sized), from (that pilot's run id) }. state is "pass", "past"
+ * dry, K (the plan's fixed placement count) }. state is "pass", "past"
  * (the threshold) or "not read"; text is what the row says. The change's figures are read from
  * one place, the report's own measure. A value no report of the kit's holds may make this
  * throw, which a run catches as "not read".
@@ -188,11 +191,11 @@ export function reading(threshold, workload, { report = null, why = null, expect
   for (const k of ["plan", "base", "head"]) if (typeof report[k] !== "string" || report[k] !== expect[k]) return not(`the report is of another ${k} than this run's`);
   if (report.dry !== Boolean(expect.dry)) return not(report.dry === true ? "the report is a dry run's, and this run is not one" : "the report is not a dry run's, and this run is one");
   const complete = report.exit === 0 && report.complete[`aa-${workload}`] === true && report.complete[`change-${workload}`] === true;
-  const figures = `${fmt(c.lower)} to ${fmt(c.bound)}, median ${fmt(c.median)}, K = ${report.K}${report.balancedPhase ? " blocks" : ""}`;
+  const figures = `${fmt(c.lower)} to ${fmt(c.bound)}, median ${fmt(c.median)}, K = ${report.K}`;
   if (report.dry) return { ...not(`DRY RUN, read for nothing (${figures})`), dry: true, complete };
   if (!complete) return not("the gated part is not complete: a comparison without all its placements has no bound");
-  if (!Number.isInteger(report.K) || report.K < K_MIN || report.K > K_MAX || !obj(report.sized) || report.sized.K !== report.K) return not("K was not checked by the kit");
-  if (report.K !== expect.K || report.sized.from !== expect.from) return not(`K = ${report.K} is not the K this run's pilot sized`);
+  if (!Number.isInteger(report.K) || report.K < K_MIN || report.K > K_MAX) return not("K was not a usable fixed count");
+  if (report.K !== expect.K || report.sized !== null) return not(`K = ${report.K} is not the plan's fixed K`);
   const number = (...xs) => xs.every((x) => typeof x === "number" && Number.isFinite(x));
   if (g.resolution === "no bound" || !number(g.aaBound, g.aaBoundSwapped)) return not("the A/A has no bound");
   if (g.resolution !== "resolved") return not(`the A/A did not resolve (bounds ${fmt(g.aaBound)} and ${fmt(g.aaBoundSwapped)}, against +1%)`);
@@ -537,7 +540,7 @@ export function run({ dir, plan = PLAN, page = PAGE, date = new Date().toISOStri
   return { exit, line, readings, previous, issue: made };
 }
 
-/** Run the same kit and plan for one pair, with its own answers, pilot and gated evidence. */
+/** Run the same kit and plan for one pair, with its own answers and gated evidence. */
 function compare({ dir, t, base, baseName, head, date, env, exec, say, previous = false }) {
   const names = t.plan.workloads.map((w) => w.name), logs = join(dir, "log");
   const dry = env.DRYRUN === "1", threshold = previous ? PREVIOUS_THRESHOLD : t.threshold;
@@ -610,7 +613,7 @@ function compare({ dir, t, base, baseName, head, date, env, exec, say, previous 
   if (declared.status !== 0) for (const w of names) why[w] ??= `plan.mjs refused the plan: ${clean(String(declared.stderr ?? "").trim().split("\n").at(-1))}`;
   else say(String(declared.stdout ?? "").trimEnd());
 
-  // A workload's pilot and then its gated part, as README.md gives the commands, and its
+  // A workload's gated part, as README.md gives the command, and its
   // reading, or why it has none. A part counts only when each of its steps ended with status 0
   // and every placement it was resolved to have answered with the bodies the check kept; a
   // report a failed part left is not read.
@@ -619,51 +622,40 @@ function compare({ dir, t, base, baseName, head, date, env, exec, say, previous 
     return { json: recordJson("report.json", bytes), digest: createHash("sha256").update(bytes).digest("hex") };
   };
   const workload = (w) => {
-    const pilot = join(dir, `${w}-pilot`), gated = join(dir, `${w}-gated`);
-    const part = (name, work, more = []) => {
-      let failed = step(`${w}-${name}-plan`, process.execPath, [kit("plan.mjs"), file, name, w, work, ...more], { pattern: /^plan\.mjs: |sizes no K|does not pass/ });
-      if (failed) return `the ${name} part was not resolved: ${failed.said.replace(/^plan\.mjs: /, "")}`;
-      failed = step(`${w}-${name}-build`, "sh", [kit("build.sh"), work]);
-      if (failed) return failed.status === 3 ? clean(said(join(work, "bin", "refused.txt"))).replace(/^REFUSED: /, "the kit refuses the run: ") : `the ${name} part was not built: ${failed.said}`;
-      failed = step(`${w}-${name}-run`, "sh", [kit("run.sh"), work], { pattern: /^RUN-ENDED / });
-      if (failed) return `the ${name} part ended ${failed.said.replace(/^RUN-ENDED /, "")}`;
-      return null;
-    };
-    const evidence = (name, work, { json: report, digest }, K) => {
-      if (!obj(report)) return `the ${name} part left no report`;
-      const results = join(work, "results");
-      const run = v2Run(results);
-      if (report.run !== run) return `the ${name} part's report does not name its saved run ID`;
-      if (!regularBytes(join(results, "plan", "plan.json")).equals(planBytes)) return `the ${name} part did not save this run's plan`;
-      const resolved = resolvePart(planForRun, name, w, { K, dry: dryRun(env) });
-      if (report.K !== resolved.K) return `the ${name} part's report has another placement count than the plan`;
-      if (regular(join(results, "schedule.txt")) !== scheduleLines(resolved.schedule)) return `the ${name} part did not save the seeded schedule`;
-      const identity = { run, plan: sha, shas: binaryDigests(results), sealed: true, resolved };
-      const workload = t.plan.workloads.find((x) => x.name === w), wire = answerProof(workload);
-      const { P, Q, balancedPhase, schedule } = resolved;
-      const used = new Set(schedule.flatMap(({ comparison, i }) => sides(comparison, i, P, Q, balancedPhase)));
-      for (const binary of used) try { verificationRecord(results, binary, w, wire, identity.shas, run, workload.status, undefined, workload.mask); }
-      catch (e) { return `the ${name} part: ${binary}: ${clean(e.message)}`; }
-      const other = stray(results, schedule, w, kept[w], wire, kept[w].diff, identity, workload.status, workload.mask);
-      if (other) return `the ${name} part: ${clean(other)}`;
-      const replay = exec(process.execPath, [kit("report.mjs"), "--recompute-digest", results], { env, timeout: 120_000 });
-      if (replay.status !== 0 || String(replay.stdout).trimEnd() !== digest) return `the ${name} part's report does not match its recomputed evidence`;
-      return null;
-    };
-    let failed = part("pilot", pilot);
-    if (failed) return failed;
-    const pilotSaved = saved(pilot), p = pilotSaved.json;
-    if (p.part !== "pilot" || p.workload !== w || p.plan !== sha || p.dry !== dry || p.exit !== 0) return "the pilot part's report is not a complete pilot's of this run";
-    failed = evidence("pilot", pilot, pilotSaved);
-    if (failed) return failed;
-    const K = p.pilot?.sizing?.ok === true ? p.pilot.sizing.K : null;
-    if (!dry && K === null) return "the pilot did not size K for the gated part";
-    failed = part("gated", gated, ["--sized-from", join(pilot, "results")]);
-    if (failed) return failed;
-    const gatedSaved = saved(gated);
-    failed = evidence("gated", gated, gatedSaved, K);
-    if (failed) return failed;
-    return { report: gatedSaved.json, expect: { plan: sha, base, head, dry, K, from: p.run } };
+    const work = join(dir, `${w}-gated`);
+    let failed = step(`${w}-gated-plan`, process.execPath, [kit("plan.mjs"), file, "gated", w, work], { pattern: /^plan\.mjs: / });
+    if (failed) return `the gated part was not resolved: ${failed.said.replace(/^plan\.mjs: /, "")}`;
+    failed = step(`${w}-gated-build`, "sh", [kit("build.sh"), work]);
+    if (failed) return failed.status === 3 ? clean(said(join(work, "bin", "refused.txt"))).replace(/^REFUSED: /, "the kit refuses the run: ") : `the gated part was not built: ${failed.said}`;
+    failed = step(`${w}-gated-run`, "sh", [kit("run.sh"), work], { pattern: /^RUN-ENDED / });
+    if (failed) return `the gated part ended ${failed.said.replace(/^RUN-ENDED /, "")}`;
+    const { json: report, digest } = saved(work);
+    if (!obj(report)) return `the gated part left no report`;
+    const results = join(work, "results");
+    const run = v2Run(results);
+    if (report.run !== run) return `the gated part's report does not name its saved run ID`;
+    if (!regularBytes(join(results, "plan", "plan.json")).equals(planBytes)) return `the gated part did not save this run's plan`;
+    const resolved = resolvePart(planForRun, "gated", w, { dry: dryRun(env) });
+    if (report.K !== resolved.K) return `the gated part's report has another placement count than the plan`;
+    if (regular(join(results, "schedule.txt")) !== scheduleLines(resolved.schedule)) return `the gated part did not save the seeded schedule`;
+    const identity = { run, plan: sha, shas: binaryDigests(results), sealed: true, resolved };
+    const workload = t.plan.workloads.find((x) => x.name === w), wire = answerProof(workload);
+    const { P, Q, balancedPhase, schedule } = resolved;
+    const used = new Set(schedule.flatMap(({ comparison, i }) => sides(comparison, i, P, Q, balancedPhase)));
+    for (const binary of used) try { verificationRecord(results, binary, w, wire, identity.shas, run, workload.status, undefined, workload.mask); }
+    catch (e) { return `the gated part: ${binary}: ${clean(e.message)}`; }
+    const other = stray(results, schedule, w, kept[w], wire, kept[w].diff, identity, workload.status, workload.mask);
+    if (other) return `the gated part: ${clean(other)}`;
+    const replay = exec(process.execPath, [kit("report.mjs"), "--recompute-digest", results], { env, timeout: 120_000 });
+    if (replay.status !== 0 || String(replay.stdout).trimEnd() !== digest) return `the gated part's report does not match its recomputed evidence`;
+    if (!dry) {
+      const placements = report[`aa-${w}`].placements;
+      const medians = [...placements].sort((a, b) => a.seq - b.seq).map((p) => p.medians[GATE].median);
+      const complete = report.complete[`aa-${w}`];
+      say(`${w}: same-run A/A diagnostics (not a second gate):`);
+      for (const line of eligibilityLines(eligibility({ complete, medians }), complete, "placement")) say(line);
+    }
+    return { report, expect: { plan: sha, base, head, dry, K: workload.K } };
   };
   // Whatever of a workload's own files cannot be read leaves that workload not read, and the row is still written.
   const inputs = names.map((w) => {

@@ -29,8 +29,9 @@ keeping or changing the cadence. No schedule is in effect until approved.
    required checks, candidate-versus-tag evidence below, publication approval or any applicable
    P0/P1 defect. For a release from `main`, take the
    [standing trend](../bench/placement/trend/README.md) row for the candidate against the last
-   release's tag. Normally every workload in that comparison must be read, its A/A must
-   resolve, and no lower bound may reach +2%.
+   release's tag. New runs use K = 69 for `plain` and 49 for `unstaged`, without a pilot.
+   Normally every workload in that comparison must be read, its A/A must resolve below
+   +1% both ways, and no lower bound may reach +2%. Read older rows under their saved plans.
 
    At the release checkpoint, read the previous-head reading in every trend row of the
    interval, through the candidate's row inclusive. The interval starts after the row the last

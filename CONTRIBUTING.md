@@ -1097,7 +1097,7 @@ establish a general ranking.
       but complete A/A; the catalog's +1% threshold and outside-band miss still bind, and a
       missing bound is still a failure. Report the affected-route, memory and waiting readings
       as applicable. The older single-build and pilot rules below are retained for already
-      declared readings and the standing trend; they do not size a fixed-class gate.
+      declared readings; they do not size a fixed-class gate or a new trend run.
 
       <a id="accepting-a-correctness-cost"></a>**Accepting a correctness cost.** Correctness,
       security, privacy and reliability come before performance. Under item 2, a necessary fix
@@ -1143,7 +1143,8 @@ establish a general ranking.
 
       The release comparison can miss a step after earlier savings and cannot separate one
       merge from another. The same run compares the standing workloads with the newest
-      previous row's exact head when it differs, with a separate pilot and A/A for that pair;
+      previous row's exact head when it differs. Both pairs use K = 69 for `plain` and 49 for
+      `unstaged`, without a pilot. Each pair's own A/A must resolve below +1% both ways;
       when that head is the release's own commit, the release pair is that comparison, read
       under both rules.
       A lower bound strictly above +0.5% flags release readiness, not a pull request. Do not
