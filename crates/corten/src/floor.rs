@@ -92,7 +92,7 @@ impl Floor {
     /// Call it while the request is answered, not from a task spawned for it: the connection's peer
     /// is known there alone.
     pub fn client_ip(&self, req: &Request) -> Option<IpAddr> {
-        crate::client::address(req, self.0.proxies())
+        crate::client::address_of(req, self.0.proxies())
     }
 
     /// `res` with the lines the floor gives every answer. `whole` is false for the answer to a `HEAD`.

@@ -12,11 +12,15 @@ use std::convert::Infallible;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-async fn serving(service: impl crate::Serve + Send + 'static) -> std::net::SocketAddr {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(Server::default().serve_on(vec![listener], service, std::future::pending()));
-    addr
+/// `$service` on a server of its own: where. A macro, since a server's future is known to be `Send`
+/// for a service it can name, and not for any [`crate::Serve`].
+macro_rules! serving {
+    ($service:expr) => {{
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(Server::default().serve_on(vec![listener], $service, std::future::pending()));
+        addr
+    }};
 }
 
 /// The whole answer to `head`, sent on a connection of its own that closes after it, without its
@@ -45,16 +49,18 @@ async fn a_handler_is_served_with_nothing_added() {
         Err((StatusCode::IM_A_TEAPOT, "short and stout"))
     }
     let get = "GET /here HTTP/1.1\r\nhost: anyone.example";
-    let ok = |body: &str| {
-        format!("HTTP/1.1 200 OK\r\ncontent-type: text/plain; charset=utf-8\r\ncontent-length: {}\r\nconnection: close", body.len())
-    };
-    for (addr, body) in [(serving(crate::service(text)).await, "text"), (serving(crate::service(path)).await, "/here")] {
+
+    for (addr, body) in [(serving!(crate::service(text)), "text"), (serving!(crate::service(path)), "/here")] {
         let answered = answer(addr, get).await;
-        assert!(is(&answered, 200) && answered.ends_with(&format!("\r\n\r\n{body}")), "{answered}");
-        let count = answered.split("\r\n\r\n").next().unwrap().lines().count();
-        assert_eq!(count, ok(body).lines().count(), "a line the handler did not write: {answered}");
+        let mut lines: Vec<&str> = answered.lines().collect();
+        lines.sort_unstable();
+        let length = format!("content-length: {}", body.len());
+        let mut own =
+            ["HTTP/1.1 200 OK", "connection: close", &length, "content-type: text/plain; charset=utf-8", "date: -", "", body];
+        own.sort_unstable();
+        assert_eq!(lines, own, "a line the handler did not write");
     }
-    let teapot = answer(serving(crate::service(fails)).await, get).await;
+    let teapot = answer(serving!(crate::service(fails)), get).await;
     assert!(is(&teapot, 418) && teapot.ends_with("\r\n\r\nshort and stout"), "{teapot}");
 }
 
@@ -130,15 +136,18 @@ async fn by_hand(req: Request) -> Response {
 async fn the_floors_answers_are_an_unstaged_routes() {
     let policies: [fn() -> Policy; 2] = [|| Policy::new().host("shop.example"), || Policy::new().host("shop.example").hsts()];
     for policy in policies {
-        let routed = serving(crate::App::new(fixed::router()).policy(policy())).await;
-        let floored = serving(Floor::of(policy()).around(crate::service(by_hand))).await;
+        let routed = serving!(crate::App::new(fixed::router()).policy(policy()));
+        let floored = serving!(Floor::of(policy()).around(crate::service(by_hand)));
         for path in ["/plain", "/signed-in", "/never-kept", "/boom"] {
             for method in ["GET", "HEAD"] {
                 for host in ["localhost", "shop.example", "evil.example", "shop.example:bad"] {
                     let head = format!("{method} {path} HTTP/1.1\r\nhost: {host}");
                     let (routed, floored) = (answer(routed, &head).await, answer(floored, &head).await);
                     assert_eq!(routed, floored, "{head}");
-                    assert!(floored.contains("\r\nx-content-type-options: nosniff\r\n") || is(&floored, 400), "{head}: {floored}");
+                    assert!(
+                        floored.contains("\r\nx-content-type-options: nosniff\r\n") || is(&floored, 400),
+                        "{head}: {floored}"
+                    );
                     if host == "evil.example" {
                         assert!(is(&floored, 421), "{head}: {floored}");
                     }
@@ -156,7 +165,7 @@ async fn the_floor_refuses_another_sites_write_before_the_service_is_called() {
         "written"
     }
     let policy = || Policy::new().allow_origin("https://partner.example");
-    let addr = serving(Floor::of(policy()).around(crate::service(written))).await;
+    let addr = serving!(Floor::of(policy()).around(crate::service(written)));
     let mut taken = 0;
     for method in ["POST", "PUT", "DELETE", "PURGE", "GET", "HEAD", "OPTIONS"] {
         for more in [
@@ -188,11 +197,10 @@ async fn the_floor_refuses_another_sites_write_before_the_service_is_called() {
 /// A panic in the call itself, before the service has made its future, is the service's too.
 #[tokio::test]
 async fn the_floor_answers_a_panic_in_the_call_and_serves_on() {
-    let addr = serving(Floor::of(Policy::new()).around(tower::service_fn(|req: Request| {
+    let addr = serving!(Floor::of(Policy::new()).around(tower::service_fn(|req: Request| {
         assert_ne!(req.uri().path(), "/boom", "what went wrong inside");
         std::future::ready(Ok::<_, Infallible>(Response::new("ok".into())))
-    })))
-    .await;
+    })));
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
     for (path, status) in [("/boom", "500"), ("/", "200")] {
         stream.write_all(format!("GET {path} HTTP/1.1\r\nhost: localhost\r\n\r\n").as_bytes()).await.unwrap();
@@ -211,10 +219,10 @@ async fn the_floor_finds_the_client_by_its_policys_proxies() {
         let floor = Floor::of(policy);
         let asked = floor.clone();
         let who = move |req: Request| std::future::ready(format!("{:?}", asked.client_ip(&req)));
-        let addr = serving(floor.around(crate::service(who))).await;
+        let addr = serving!(floor.around(crate::service(who)));
         let answered = answer(addr, &format!("GET / HTTP/1.1\r\nhost: localhost\r\nx-forwarded-for: {forwarded}")).await;
         assert!(answered.ends_with(&format!("\r\n\r\nSome({client})")), "{forwarded}: {answered}");
     }
     // Served by something that lends it no peer.
-    assert_eq!(Floor::of(Policy::new()).client_ip(&Request::new(crate::http::Body::empty())), None);
+    assert_eq!(Floor::of(Policy::new()).client_ip(&Request::new(crate::http::Body::default())), None);
 }

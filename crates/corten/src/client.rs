@@ -260,7 +260,7 @@ impl Found {
 
 /// The address of who sent `req` where no stage keeps it with the request's signal
 /// ([`crate::stage::Floor::client_ip`]).
-pub(crate) fn address(req: &crate::http::Request, proxies: &[Network]) -> Option<IpAddr> {
+pub(crate) fn address_of(req: &crate::http::Request, proxies: &[Network]) -> Option<IpAddr> {
     Found::walk(req.extensions(), req.headers(), proxies).0.map(|ClientIp(ip)| ip)
 }
 
