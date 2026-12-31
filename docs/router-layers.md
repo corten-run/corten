@@ -2018,6 +2018,15 @@ Smallest first, each pull request reviewable and readable alone.
     saving nothing (step 5); and words built for a stage whose gate was not read.
 14. A public `Methods::without`: a `Methods` has lost its handler's types, so the checks of
     guarantees 2 to 7 could not be made where it is built.
+15. A server driven by the program's own accept loop (`Server::drive`, which would hand the loop a place
+    for each connection). `corten::Listener` already is that loop: its `accept` gives the next
+    connection to serve, from a socket, from a task of the program's over a channel or from anywhere
+    else ([guide](guide/app.md#an-accept-loop-of-your-own)). A loop that asked for places would have
+    three duties a `Listener` around tokio's does not (`TCP_NODELAY`, the wait after a failed accept, a
+    wait that ends at the stop), and could hold a place it never serves. Counted on 2026-12-30 under
+    callgrind on x86-64 Linux, a connection that asks one request of a bare service, median of three:
+    14,094 instructions on tokio's listener, 14,211 on one of the program's around it and 15,958 over
+    the channel, so what `drive` could save is a channel's 1,864, once a connection.
 
 The page layer behind a feature, the last step of
 [#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030),
@@ -2089,6 +2098,8 @@ In the kinds [design.md's Choices](design.md#choices) use, the one most likely t
    own, with its rules in CONTRIBUTING.md.
 10. A condition under [Revisit handoff when](#revisit-handoff-when) comes true: it binds as
     these do.
+11. A program needs to serve a connection at a moment of its own choosing, not in the order its
+    `Listener` gives them, or pays for the channel where connections carry one request each.
 
 ## Last checked
 
