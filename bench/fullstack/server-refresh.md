@@ -42,9 +42,9 @@ Comparison apps take new releases without the 72-hour wait
   apps: fixes to its writer side.
 - **bitflags** 2.13.4 (2026-12-31T02:15Z), **syn** 3.0.14 (2026-12-30T21:58Z) and **wasm-bindgen**
   0.2.132 with js-sys 0.3.109 (2026-12-31T03:22Z), in all seven Rust apps, and web-sys 0.3.109 in
-  all but Live Topcoat, which has none. **thiserror** 2.0.28 (02:50Z) is in all but axum + Maud, and **uuid** 1.30.1 (02:15Z) in both
-  Leptos apps and ntex. `cargo-leptos` takes its wasm-bindgen tool's version from the lock, so no
-  Dockerfile changes.
+  all but Live Topcoat, which has none. **thiserror** 2.0.28 (02:50Z) is in all but axum + Maud, and
+  **uuid** 1.30.1 (02:15Z) in both Leptos apps and ntex. `cargo-leptos` takes its wasm-bindgen
+  tool's version from the lock, so no Dockerfile changes.
 
 No package is new and none adds an install script. Proa's lock loses anyhow.
 
