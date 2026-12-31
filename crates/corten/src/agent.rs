@@ -7462,8 +7462,9 @@ mod tests {
             assert!(body.contains("-32600") && !body.contains("result"), "{what}: {body}");
             size
         }
-        let table =
-            |route: crate::Methods<()>| crate::App::new(crate::Routes::from(Table::new().route("/mcp", route.0))).router();
+        let table = |route: crate::Methods<(), Endpoint>| {
+            crate::App::new(crate::Routes::from(Table::new().route("/mcp", route.0))).router()
+        };
 
         // No tool at all.
         let tools = Tools::<()>::new("empty", "1.0");
@@ -7680,7 +7681,7 @@ mod tests {
     /// reads it, the call is its second run.
     #[tokio::test]
     async fn a_count_kept_in_a_lookup_must_count_a_route_tool_s_call() {
-        fn endpoint(kind: usize) -> crate::Methods<()> {
+        fn endpoint(kind: usize) -> crate::Methods<(), Endpoint> {
             let tools = || {
                 Tools::<()>::new("metered", "1.0")
                     .from_route::<metered_routes::MeteredGet>()
