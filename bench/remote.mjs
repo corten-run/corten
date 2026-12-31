@@ -125,7 +125,7 @@ const list = (o) => droplet(o, "list", "--tag-name", tag, "--output", "json");
 const get = (o, id) => droplet(o, "get", id, "--output", "json");
 const remove = (o, id) => droplet(o, "delete", id, "--force");
 const keys = (o) => doctl(o, "compute", "ssh-key", "list", "--output", "json");
-const create = (o, p, key) => droplet(o, "create", p.name, "--image", "ubuntu-24-04-x64",
+const create = (o, p, key) => droplet(o, "create", p.name, "--image", "ubuntu-26-04-x64",
   "--size", p.size, "--region", p.region, "--ssh-keys", key, "--tag-name", tag, "--droplet-agent=false",
   "--output", "json", "--http-retry-max", "0");
 const validId = (id) => /^[1-9]\d*$/.test(String(id));
