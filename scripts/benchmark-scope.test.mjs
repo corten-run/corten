@@ -1220,6 +1220,12 @@ test("the Request Cost reader and its test need portable evidence, not a kernel 
     assert.equal(selectKernel([...paths, "scripts/ci/benchmark-kernel-ci.sh"]), true);
   }
   assert.equal(selectKernel(["scripts/ci/another-tool.test.mjs"]), true);
+  // A selector matches a file by its exact path, so one that moved would silently stop matching.
+  for (const selector of ["scripts/benchmark-scope.mjs", "scripts/ci/catalog-scope.mjs", "scripts/ci/workload-scope.mjs"]) {
+    const named = readFileSync(new URL(selector, root), "utf8").match(/(?<=")scripts\/[^"\s]+\.\w+(?=")/g);
+    assert.ok(named, selector);
+    for (const path of named) assert.ok(existsSync(new URL(path, root)), `${selector}: ${path}`);
+  }
 });
 
 function kernelEntries(read = path => readFileSync(new URL(path, root), "utf8")) {

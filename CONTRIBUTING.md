@@ -323,8 +323,8 @@ is shared. When you remove a checkout, remove its two volumes too.
 For a new contributor-tool test that runs on any checkout without extra setup, put a
 `*.test.mjs` file beside what it tests in `scripts/checks/` (what `npm run check` runs),
 `scripts/ci/` (what only workflows run) or `scripts/lib/` (what other scripts import).
-`npm run check` runs those files without a change to `package.json`. Keep tests that need a browser, Docker, a particular
-platform or a benchmark fixture in the suite that provides it.
+`npm run check` runs those files without a change to `package.json`. Keep tests that need a
+browser, Docker, a particular platform or a benchmark fixture in the suite that provides it.
 
 For portable smoke tests that use stand-ins rather than launching a browser, name the file
 `scripts/smoke/<name>.unit.test.mjs`. The same command picks it up without a manifest edit.
