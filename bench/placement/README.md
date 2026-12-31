@@ -46,9 +46,9 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].request` | `path`, `headers` (each `"Name: value"`) and optionally `method` (default `GET`), `body` (UTF-8 text, absent by default), `chunked` (positive chunk sizes in bytes, with a body), `batch` (identical requests per write, 1 to 256, default 1), and `next` (a GET written after each of them on the same connection, `{ "path", "headers" }` alone, so a write is `batch` pairs). The path starts with `/`, is printable ASCII and holds no quote, backslash or `#`. It is sent as written, including `/./` or `/../`. Opaque `script` entries are refused. |
 | `workloads[].status` | The status every compared answer must have. For a timed 4xx or 5xx, also set `request.countStatus` to the same integer. The load client then checks each response's status, not just its total number of HTTP errors. A different status, incomplete accounting or transport error still refuses the turn. This adds work on the load client, not the measured server. Compare builds within the same workload; do not infer identical load throughput to the default GET. |
 | `workloads[].mask` | The header values masked when two answers are compared: `{ "header": name }`, with `"range": [low, high]` for one the workload's cost depends on. `[]` when none. Every masked header must differ between two starts of the base, and one with a range (`low` under `high`) must also be within it in every answer; a single stated value could not do both, so the kit takes a range alone. A header with a range that the two starts send alike stops the run at `verify.sh`: see [what it does not do](#what-it-does-not-do), item 12. |
-| `workloads[].K` | In a new plan, a [shuffled class](#link-order), or `"brotli"`; a class of pads alone only where a side has code aligned beyond 16 bytes. For a previously declared plan or standing trend (plan 1), `"pilot"` (the smallest K the sizing check passes from this plan's pilot) or a number from 5 to 254. |
+| `workloads[].K` | In a new PR plan, a [shuffled class](#link-order), or `"brotli"`; a class of pads alone only where a side has code aligned beyond 16 bytes. The standing trend uses a number from 5 to 254 (plan 1). Earlier plans can also say `"pilot"` (the smallest K the sizing check passes from this plan's pilot). |
 | `workloads[].retry` | Optional, `true` only with a fixed PR class. The predeclared fallback uses 1.5 times the class K, rounded up. See [Fixed PR classes](#fixed-pr-classes). |
-| `workloads[].sizedFrom` | With a number for K, and only then: which eligible A/A the number was sized from, in words a reader can follow to it (where it is kept, its run, its comparison). The declaration and the report print it. |
+| `workloads[].sizedFrom` | With a number for K, and only then: where to find the sizing evidence. For the trend this names the archived pilots and gated A/As; for a single eligible A/A, name its run and comparison. The declaration and the report print it. |
 | `workloads[].seed` | The seed of the order its placements run in. |
 | `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. In a pull request's comparison, one a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. The former requirement for making `App::own_http1` the default asked for the margin on every workload, with the reduction too on one read for a CPU-cost win; no single build would decide it. The maintainer waived that reading, not the kit's checks ([design Choice 78](../../docs/design.md#choice-own-http1)). |
 | `workloads[].reduction` | The smallest worthwhile reduction as a fraction (`0.02`), or `null` when the plan declares no benefit side. |
@@ -309,7 +309,7 @@ to `plan.mjs` for a non-dry retry. It replays the first run, checks that the pla
 and records the first report's SHA-256 in the resolved retry plan. Keep both reports; review
 checks predeclaration and can verify the digest with `node report.mjs --recompute-digest <first run results dir>` (add `--legacy` for pre-v2 reports).
 Declaring a class does not prove the workload belongs to it; review checks the actual work.
-Previously declared plans and the standing trend keep their sizing and +1% A/A rules.
+Previously declared plans keep their sizing rules. They and the standing trend keep the +1% A/A.
 
 ### Link order
 
@@ -456,8 +456,7 @@ A part is run once. `run.sh` refuses a work directory that already holds results
 that a part of a plan has not been run before, in another work directory or on another host, is
 the author's to keep, and so is keeping every run's results, a failed run's included.
 
-For a previously declared or standing plan in two parts, a pilot and then a gated run whose K
-that pilot gives:
+For a previously declared two-part plan whose pilot sizes the gated run:
 
 1. Run the `pilot` part as above. `node pilot.mjs <pilot work dir>/results` prints whether the A/A
    is eligible, the models kept and the smallest K that passes the sizing check. The scan takes
@@ -562,7 +561,7 @@ give, with the rules that give it. A field that is not in this table is refused.
 | `head` | A remote's branch, `origin/main`, read as the checkout has it when the run starts. |
 | `seed` | `"date"`: a workload's seed is the run's date in UTC as `YYYYMMDD` and then its place in the plan as two digits (2026120201 for the first workload of a run of 2026-12-02), so each run has seeds of its own and nobody chooses one after a result. One run a date: the date names the run's plan too, so a run whose date is not later than every row of the page is refused, and a plan has at most 99 workloads. That is the page in the run's checkout: nothing reserves a date across checkouts or between two runs made at once. |
 | `threshold` | The rise the trend reports against the release, as a fraction (`0.02`), read on the lower bound. The maintainer settled it at +2% on 2026-11-27; [the trend's page](trend/README.md) says what that rests on and when it is read again. |
-| `plan` | The plan, without `base`, `head` and each workload's `seed` and `expect`. Every workload's K is `"pilot"`: each run sizes K from its own pilot. `probe.dir` is a path from the trend's plan file and may lead out of its directory, since the run copies the probe beside its own plan. It copies nothing else, so no workload names a `request.script`. Each workload's `declared` says why it is in the trend and what it does not read. |
+| `plan` | The plan, without `base`, `head` and each workload's `seed` and `expect`. Each workload names a fixed K and its sizing evidence. `probe.dir` is a path from the trend's plan file and may lead out of its directory, since the run copies the probe beside its own plan. It copies nothing else, so no workload names a `request.script`. Each workload's `declared` says why it is in the trend and what it does not read. |
 
 Before anything is made or run the command refuses, with exit 2: a run directory that is not as
 above, a shallow checkout (the commits `main` merged since a row cannot all be listed from one)
@@ -576,10 +575,10 @@ the date), a checkout without a release tag or the plan's branch, and a page tha
 the plan's branch's copy of the page has (a fetch moves `origin/main` and not the page, whose
 newest row is the head a run compares against). The release pair runs first.
 The previous-head pair repeats the steps with the same probe, workloads and seeds, but with its
-own base, answers, pilot-sized K and A/A, under `<run dir>/previous-head/`. Budget an estimated
-6 hours of extra load turns for that pair if its K values match the 2026-12-10 row (62 and 37),
-on top of a single-pair run of about 9.4 hours wall time. The extra estimate excludes builds,
-verification and reporting; the new pair's own pilot can size a different K. No previous row
+own base, answers and A/A, under `<run dir>/previous-head/`. Budget about 5.1 hours of turns
+per pair, excluding builds, verification and reporting. This estimate scales the ten release
+pairs through 2026-12-31 to 236 placements, using each workload's gated seconds per placement
+or its pilot's where it ran no gate. No previous row
 or a same-head row means no second pair. Neither does a previous row whose head is the release
 tag's own commit (the full commit ids compared): the second pair would repeat the first, so the
 release pair is read under both rules, the release's +2% and the previous head's strictly above
@@ -590,9 +589,8 @@ step is one of the commands above with its output in the pair's `log/`:
 1. It writes the run's plan from the trend's: the two commits, the seeds and a copy of the probe.
 2. For each workload it resolves and builds a dry part and turns nothing, so a probe that does
    not build at the pair's base, or a side `build.sh` refuses for its sections, is known before
-   any turn. That is all the dry build shows: a placement of a pilot or a gated part that no
-   second pad fits is refused when that part is built, which for a gated part is after its
-   pilot's turns. It then starts the two sides' unpadded binaries once and compares their
+   any turn. A placement that no second pad fits is refused when the gated part is built.
+   The check starts the two sides' unpadded binaries once and compares their
    answers as `turns.sh` compares a placement's, stopped at the plan's `placementSeconds` as a
    placement is. That limit is on this check, which the command adds; `verify.sh`, which each
    part's `run.sh` runs first, holds each placement's comparison to the same limit, gives
@@ -682,18 +680,19 @@ step is one of the commands above with its output in the pair's `log/`:
    `<run dir>/previous-head/` for the previous head (none when the previous head is the release
    commit, whose pair is the release's). If the workload is read with a difference,
    the row says "answers differ as recorded". Nobody reviewed that difference: the run recorded it.
-3. It runs each workload's pilot and then its gated part at the K that pilot sizes. After each
-   part it rebuilds the expected schedule from the checked plan and, for the gated part, the
-   pilot's result. It checks the saved schedule, then uses the same placement inventory and
+3. It runs each workload's gated part alone. For both the A/A and the change, K is 69 for
+   `plain` and 49 for `unstaged`. The [sizing evidence](../../docs/design.md#choice-placement-runs)
+   is outside the run, so the standalone report says the kit did not check K against a pilot.
+   The runner checks the saved schedule against the plan, then uses the same placement inventory and
    receipt checks as the standalone report, including both binary digests and the order of valid UTC
    starts and ends. It checks the post-stop handoff and verdict for every scheduled placement,
    so editing `plan/resolved.json` cannot hide missing evidence. It reads the bodies line through
    that handoff, not independently, and requires the two bodies
-   the check kept: the pair's base on both sides of a pilot's or an A/A's placement, the pair's
+   the check kept: the pair's base on both sides of an A/A placement, the pair's
    base and `main` in the change. `turns.sh` holds a placement of the change to the expected
    difference, which has the header lines that differ and a bodies line of the two bodies'
    lengths and SHA-256s (of the one body, when the headers alone differ), so a third body of
-   the same length fails it there. A pilot's or an A/A's placement has no
+   the same length fails it there. An A/A placement has no
    expected difference: `turns.sh` holds its two sides to each other, and this holds them to the
    body recorded for the pair's base.
 
@@ -724,17 +723,18 @@ step is one of the commands above with its output in the pair's `log/`:
    gives each report recomputation two minutes to finish. It keeps the row as `<run dir>/row.md` and then adds
    it to the page, which it replaces whole from a file written beside it.
 
-A workload is read for a pair only when every step of its pilot and its gated part ended with status 0
+A workload is read for a pair only when every step of its gated part ended with status 0
 and the gated part's `report.json` says it is this run's (the plan file's SHA-256, the two
-commits and the workload), complete, at the K this run's pilot sized (the pilot is named by its
-run id), with figures that are numbers, and its A/A resolved. Against the release a lower bound
-at or above +2% is past the threshold; otherwise the release reading passes. Against the
+commits and the workload), complete, at the plan's K, with figures that are numbers, and its
+A/A resolved. The runner prints the A/A's eligibility tests for review, not as another gate.
+Against the release a lower bound at or above +2% is past the threshold; otherwise the
+release reading passes. Against the
 previous head a lower bound strictly above +0.5% flags the row for release readiness, not for
 pull requests. A release pass says the run did not show a rise of at least the threshold. It does not say
 the cost is under it: a lower bound of +1.9% under a bound of +5% is a pass. Anything else is
 "not read", with the reason in the row, never a pass: a probe that does not build at the
 release tag, answers not compared in time or a comparison whose files are not what its handoff
-sealed (one that found the answers the same leaves an empty `diff.txt`), a pilot that sizes no K, a step that failed whatever
+sealed (one that found the answers the same leaves an empty `diff.txt`), a step that failed whatever
 report it left, a report that cannot be read, a placement with another body, an A/A that does
 not resolve, a comparison without a bound. One workload not read leaves the other to be read
 and the row to be written. Nothing is run again for its result. The kit's own page for a gated
@@ -1102,7 +1102,7 @@ and reported.
 The second, kept under `evidence/trend-2026-12-03`, read `380ead3e1` against `v0.3.1` for
 `unstaged` alone, with a resolved A/A at K = 26. It was the first trend run with an ineligible
 pilot and a workload not read. The `plain` pilot read all 100 placements, but its lag-1
-permutation test gave p = 0.045, below 0.05. As the [reading rules](#the-trend) require, it sized
+permutation test gave p = 0.045, below 0.05. As the rules then required, it sized
 no K, no gated part was planned for `plain`, and the row is not a pass. The dry run exited 0
 and read nothing.
 
