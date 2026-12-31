@@ -1,6 +1,6 @@
 //! An API's routes served with no `App` ([`Router::of`]), over a socket through [`crate::Server`]:
 //! what the floor and the stages do for them, and what an app has that they have not
-//! (docs/router-layers.md, guarantee 10). What the readers' and answers' lists hold is in `words`,
+//! (docs/design.md#choice-fixed-stages). What the readers' and answers' lists hold is in `words`,
 //! and what the environment changes is in `tests/alone.rs`, in processes of its own.
 
 use super::*;
@@ -360,7 +360,7 @@ async fn a_router_alone_reads_the_value_its_connection_was_given() {
 }
 
 /// A router taken out and driven by something that lends it no peer: the reader answers `500`,
-/// and says what was missing in the log and not to the client (guarantee 3).
+/// and says what was missing in the log and not to the client.
 #[tokio::test]
 async fn a_router_alone_driven_without_its_context_answers_500() {
     #[cfg(feature = "log")]

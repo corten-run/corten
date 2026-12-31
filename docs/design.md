@@ -1789,6 +1789,12 @@ rules something out.
 
     1. Transport: tokio's TCP listeners, and the app's own (`corten::Listener`, a TLS step in
        `serve_wrapped`). UDP is only HTTP/3's, which [Limit 14](#limit-http1) leaves to the proxy.
+       A `Listener` is also how a program uses an accept loop of its own
+       ([guide](guide/app.md#an-accept-loop-of-your-own)). Not chosen: a `Server` that such a loop
+       drives, asking it for a place for each connection. The loop would then have three duties that
+       a `Listener` around tokio's does not have (setting `TCP_NODELAY`, waiting after a failed
+       accept and ending its wait at the stop), and it could hold a place it never serves. What it
+       could save is the channel between the two, 1,864 instructions once a connection.
     2. Protocol: this step originally kept hyper's HTTP/1.1 to read and write the connection.
        Framing is where a server's worst bugs live (request smuggling, chunked bodies, pipelining),
        and nothing measured here pointed at hyper. [Choice 78](#choice-own-http1) reopens this
@@ -1987,9 +1993,10 @@ rules something out.
     own whose service asks it of the service inside. A router is `Clone`, so what a server's
     stop tells (work a handler finishes, a kept page made again, a live or feed stream) is found by
     the number of the server that accepted the request, lent to the connection beside its
-    peer's address, and not kept in the router
-    ([Router layers](router-layers.md#built-beside-the-steps)). These are not competing HTTP implementations
-    or ways to write handlers. The connection contract is [Choice 78](#choice-own-http1).
+    peer's address, and not kept in the router. A live or feed stream waits on a copy of that
+    stop which its thread keeps. With one signal that every worker shares, a stream cost more with
+    each worker (Stands on). These are not competing HTTP implementations or ways to write handlers.
+    The connection contract is [Choice 78](#choice-own-http1).
     No stage, route or handler is a `Service`. At that edge the router gives a `HEAD` the
     length its `GET`'s body has, where its `GET` says one (none for a `1xx`, a `204` or a
     `304`, nor for an answer that says `Transfer-Encoding`), and drops the body. It leaves
@@ -2488,13 +2495,23 @@ rules something out.
     status in the layer; separately, [card-market's tests](../examples/card-market/src/app.rs)
     drive the router as a service; a standalone server needs no new request or service trait,
     and App's router need not repeat the transport-only target check);
+    measured (callgrind on x86-64 Linux, a connection that asks one request of a bare service,
+    median of three: 14,094 instructions on tokio's listener, 14,211 on one of the program's
+    around it and 15,958 through a channel from a loop of the program's); measured (cycles of
+    `GET /live`, a stream of one fragment, on a router's `Server` with a stop of its own, against
+    `1970c8c130`, at 1, 2, 4, 8 and 16 per-core workers: +3.68% to +12.59% with one signal for
+    all of them, at `01d93d2f10`, and +0.52% to +1.25% with a copy for each thread, at
+    `850adf7b09`; medians of 12 pairs on one host of 32 processors, one placement of each build,
+    so a diagnostic and not a gate);
     value (fast and proven fast, Value 1; one way to serve HTTP and match typed routes, Value 5;
     small surface, deliberate dependencies, Value 6; correctness before speed,
     which is why the dispatch suite comes first and an opt-in protocol must not silently
     weaken a security bound even though the no-proxy live app already fails).
 
     Revisit when: ordinary middleware can cover the whole-request uses above or a breaking
-    change in tower's traits would reach apps (revisit the tower edge); a single connection
+    change in tower's traits would reach apps (revisit the tower edge); a program needs to serve
+    a connection at a moment of its own choosing, not in the order its `Listener` gives them, or
+    pays for the channel where connections carry one request each; a single connection
     entry point is needed independently of listener ownership, or the standalone target check
     can replace App's check with identical refusals and no extra work; a router of Corten's
     cannot pass the dispatch suite without changing a case
@@ -2528,7 +2545,9 @@ rules something out.
     are known and accepted (Stands on): the one can be told which answers to retry and the other
     replaced by an alert built from access logs, so neither alone reopens it.
 
-    Last checked: 2026-12-23, at `0a927b5e60`, the error page's instructions and allocations, by
+    Last checked: 2026-12-30, the three listeners' counts, recorded at `18ce2df602`; 2026-12-29,
+    a stream's wait on its server's stop, at `01d93d2f10` and `850adf7b09` against `1970c8c130`;
+    2026-12-23, at `0a927b5e60`, the error page's instructions and allocations, by
     `bench/request-cost`'s `error-page` cases (callgrind, by hand); 2026-12-22, at `0561029779`,
     `Cargo.lock` for HTTP/2: no `h2`, and `hyper` only as a dev-dependency of `corten`;
     2026-12-16, at `bc8818d14f`, the 128-byte bound in `response.rs` against
@@ -2943,8 +2962,9 @@ rules something out.
 
     A route's stack is built once. Every route keeps the safety floor: the host check, same-origin
     check for writes (but for `same_origin` and `unchecked_origin`, below), panic response, response
-    security headers, API
-    JSON failures and HSTS where configured.
+    security headers, API JSON failures and HSTS where configured. `nosniff` and `sandbox` have no
+    word: Corten cannot see from a route whether a browser reaches it (decided by the maintainer on
+    2026-12-11).
     `without(deadline, error_pages, compression, allowed_origins)` is the only partial form of the
     stages. It is a typed route form: each of the route's handlers, a write's as a read's, is held
     to the words. `unstaged` is the only all-stage omission, and answers reads only. A route that
@@ -2957,9 +2977,46 @@ rules something out.
     header to its answers, leaves a preflight to the route (its 405, or its `any` or `options`
     handler) and refuses a write from one of them, since they no longer widen
     its same-origin check. A route without `compression` never codes its answer and
-    does not send `Vary: accept-encoding`. These rules and the reader and answer tables live in
-    [Router layers](router-layers.md); the implementation is in `App::build_router`, `Stack`,
-    `Layer` and `Applied`.
+    does not send `Vary: accept-encoding`. What each reader keeps is the `corten::stage` traits it
+    implements, and what each answer keeps is its `Answer::KEEPS_STAGES`. `tests::words` lists
+    every one of both, and fails for one added without a row. The implementation is in
+    `App::build_router`, `Stack`, `Layer` and `Applied`.
+
+    Four rules hold for the words there are and for any later one:
+
+    1. The route says what it goes without, not what it keeps, so a word forgotten keeps a
+       protection. A stage added later applies to every stack, `unstaged` included, unless the
+       change that adds it also names a word for it.
+    2. Only the route says it, so its stack is read in one place: a module, an area and the app
+       cannot take a stage away. The macro is the one spelling. A `Methods` built by hand has lost
+       the handler's types the checks read, so it carries no words and its route keeps every stage.
+    3. What a word lets a handler read is an allow list, never a list of what to refuse, so a reader
+       nobody classified keeps the stage. An app adds an extractor of its own by implementing the
+       trait, and then holds the obligation the trait documents. Sealed traits were not chosen: they
+       would send an app with one such extractor back to `unstaged`. A relay's list
+       (`stage::UncheckedOrigin`, below) is sealed, since its handler has nothing to extract.
+    4. A stack is a subset of the stages in their one order, which no route or app chooses. So the
+       paths to test are each stage present and absent, not every order.
+
+    **One boxed future, and when a shape is typed.** Stages are never boxed one by one. A route's
+    stack is one value with a slot a stage, resolved at startup. It picks the one future the
+    route's requests run, and a request reads none of its slots, only the words. Three boxed
+    layers in place of the `unstaged` lane's one future cost a request 411 to 416 instructions
+    and two allocations more, about 207 and one for each box added. Eight more boxes would then
+    cost a route that keeps every stage about 1,650 instructions and eight allocations (estimated).
+    A stack with middleware, an error page or a document stays one boxed stage future, whose
+    steps are the app's own types.
+
+    A stack is typed over its handler's future one shape at a time, and only where a counted
+    reading shows every kit case that takes the shape lower by more than
+    [Choice 76](#choice-counted-or-measured)'s budget and no other case over it. The binary's size
+    and the build's time are recorded beside it, and a claim of speed needs cycles. This is a
+    standing rule and no planned work. The planned JSON
+    read was the first such shape. The planned text read and the planned write, below, take the
+    same form, and no other shape has met the rule. The `unstaged` lane does not: with its
+    handler's future held inline, a handler that answers a `&'static str` took 120 to 122
+    instructions fewer, but one that reads `Params` and answers a `String` took 37 more, and the
+    probe grew by 118,000 bytes (2.2%).
 
     `without(same_origin)` lets a form on any site post to one route, for a sign-in provider that
     returns the visitor by a form (OAuth 2.0's `form_post`, SAML's POST binding) from an origin the
@@ -3070,6 +3127,30 @@ rules something out.
     earlier; and the environment read as an app reads it, since a library that serves an API inside
     another program would then answer to hosts its caller never named.
 
+    What serves an API is a type, so the compiler leaves what only pages run out of a program with
+    no `App`: a stripped program of one JSON API is 19% smaller for it. Not chosen: the pages behind
+    a crate feature, which any crate in a program turns on for all of it; and an `App` made of a
+    router alone with a page layer around it, since each stage asks what the route is as it goes (a
+    nonce, the error page in the deadline's place, a document's tag), so a layer around finished
+    answers would do that work again or need a hook in each stage.
+
+    `corten::stage::Floor` puts the safety floor, but for an API's JSON failures, around a service
+    with no router: one handler (`corten::service`) or any other tower service. It wraps a service
+    and not a call, so a program writes no clone for each request, and it adds no box. Its answers
+    are finished by the function that finishes an `unstaged` route's (`route::unstaged_headers`).
+    Its `403` is its own, since such a route answers no write. It takes a `Policy`, never none,
+    and reads nothing from the environment. `Floor::client_ip` knows the peer in the service's
+    future alone: lent to its call as well, the peer cost every tower service on a `Server` 40
+    instructions a request. An answer that read the address is not marked private, since with no
+    stages nothing carries the mark.
+
+    **The HttpArena entry is an `App`.** It is submitted as Standard, in HttpArena's terms, the way
+    it is meant to be. HttpArena is not asked beforehand: it says if that is not allowed. The entry
+    moves to another composition, or to a new version, only once a side-by-side measurement on
+    HttpArena's profiles shows that it should beat the entry as it is (decided by the maintainer on
+    2026-12-31). By the counts an API served with no `App` does not clear that: a `GET` takes 9,473
+    instructions, against 9,524 in an `App` (0.5% fewer).
+
     `unstaged` is for a public, uniform answer that needs no body, deadline or same-origin
     protection. It still performs the host check, supplies the response floor, adds the sandbox
     and `nosniff` headers, preserves HSTS, makes cookie and `NoStore` answers private, and
@@ -3122,6 +3203,9 @@ rules something out.
     (upper bound -1.35%), `compression` -1.09% (upper bound -0.85%) and `error_pages` -1.25%
     (upper bound -0.87%). The maintainer accepted the latter two by median despite their bounds,
     in [#3343 Let a read name the stages it goes without: without(..)](https://github.com/corten-run/corten/pull/3343).
+    A stage has a word only by such a reading. `middleware` read -0.37% (upper bound +0.12%), and a
+    route without the security headers or the cache rule counted 4 and 5 instructions more than
+    with it, so those three have none.
     The route stack's 72-byte value and up to +0.48% cost for routes naming nothing were accepted
     inside the +0.5% budget in that same decision; the 64-byte alternative reached +0.54% and was
     rejected. The page's about 3,500-cycle security-header cost is accepted because correctness
@@ -3709,8 +3793,9 @@ rules something out.
     `words-write`, a text `POST` without `allowed_origins`,
     16,686 to 9,866 instructions a request and 10 allocations to 5, `post` 9,865 to 9,864, and
     four cases over the budget by up to 1.719%, which rose by at most 6.5 instructions (0.015%)
-    when read again in six rounds of three windows a build, in
-    [Router layers](router-layers.md#the-order-it-is-built-in), step 6); reasoned (`same_origin`
+    when read again in six rounds of three windows a build, for
+    [#3685 Let a write or a body reader name the stages its route goes without](https://github.com/corten-run/corten/pull/3685));
+    reasoned (`same_origin`
     costs a route that names nothing no step: the word is read only of a write the check has
     already refused, and the credentials are taken off by a `Stages` value of its own, which
     `Stack::staged` gives a route that names the word); platform (a browser sends no
@@ -3734,7 +3819,30 @@ rules something out.
     allocations a request over the same relay without it, `relay-unchecked` 19,928 to 22,648 at
     `d131bf62bc`); bet (the server behind a relay that says `unchecked_origin` refuses the writes it
     does not want, on every method, as the guide's first warning asks, and reads a path in no way
-    the list above leaves out);
+    the list above leaves out); measured (the `unstaged` lane put together three ways, the request
+    cost kit's median of three counts of 1,000 requests on one kept connection, two rounds within
+    one instruction of each other, the answers byte-identical, as `unstaged` and `pipeline` at depth
+    1 and then 16: one boxed future, at `c6d973c068`, 10,545, 9,204, 8,138 and 6,796 instructions
+    with 10 and 8 allocations; three boxed layers, at `bafacfe50b`, 10,956, 9,619, 8,550 and 7,212
+    with 12 and 10; the handler's future inline, at `bbde601cff`, 10,582, 9,084, 8,175 and 6,674
+    with 9 and 7, and the staged `get` 15,593 against 15,577. No cycles were read, so they rank
+    shapes and claim no speed); measured (`Floor`, callgrind, runs not recorded, at `28bc7cf252`:
+    one handler's `GET` on a `Server` 6,633 instructions with no floor and 8,199 with it, with no
+    allocation more, and 8,498 for the same answer from an `unstaged` route of an `App`); measured
+    (one module in an `App` and served alone, callgrind, in process, runs not recorded, at
+    `15114391e6`: a `GET` 9,524 and 9,473 instructions, a `POST` 13,104 and 13,110, an unknown path
+    9,285 and 9,160); measured (a program of one JSON API with no `App`, default features and
+    `json`, a stripped release build for x86-64 Linux, runs not recorded: 3,561,536 bytes with the
+    page stages in it and 2,874,656 without, where the same module in an `App` is 3,558,640);
+    platform (HttpArena's rules for Standard, at `http-arena/HttpArena@dad3e5792d`, allow
+    "Non-default configuration" only where the framework's own production deployment guide
+    recommends it, and its validation reads `Content-Type` on text and JSON, `Content-Encoding` on
+    the compressed profile, `Allow` on `OPTIONS /spec` and the echoed headers, and no other line);
+    bet (the apps that want part of the stages are APIs that services call, behind a
+    gateway, and such an API needs `Caller<T>` and not an app's health paths; a client that is not a
+    browser sends neither `Sec-Fetch-Site` nor `Origin`, so the floor's check refuses it nothing;
+    and an app that implements a word's trait for its extractor keeps the obligation the trait
+    documents);
     value (one way to do each thing, Value 5, and good defaults with easy
     overrides, Value 7; one place that says what goes around a route, the stages or an unstaged
     route's lane, for 71 to 86 instructions that keep the route inside the bound below, Value 5
@@ -3758,8 +3866,15 @@ rules something out.
     that only a form on a site not known in advance can send, and
     that `Api::allow_any_origin` cannot let in; a browser keeps something to identify its visitor by,
     other than a cookie, that an API open to any origin takes for a caller;
-    an app needs a step at a stage the tuple's place cannot
-    reach and a tower layer around the app cannot serve it; or a stage with no word (the middleware,
+    browsers stop sending `Sec-Fetch-Site`, or send a `SameSite=Lax` cookie on another site's post;
+    an app's extractor that implements a word's trait is found reading what the stage protects,
+    which says the documented obligation is not enough and the traits should close; a counted
+    reading shows another stack shape that meets the rule for typing one, or an app needs planned
+    byte answers; an API served with no `App` needs an app's health paths or a page; HttpArena says
+    the entry is not Standard, or changes what Standard allows or what its validation reads, or a
+    side-by-side measurement on its profiles puts another composition ahead of the entry; an app
+    needs the stages in another order, or a step at a stage the tuple's place cannot reach and a
+    tower layer around the app cannot serve it; or a stage with no word (the middleware,
     the security headers, the cache rule) saves cycles a request under load beyond the spread of
     alternated rounds when a route goes without it, after taking out the work the request or the
     route's declaration already shows the answer cannot use, without taking away a document's
@@ -3906,7 +4021,10 @@ rules something out.
     comes to read the request after the handler's call has taken it.
 
     Last checked: 2026-12-31, a router served with no `App`, by `tests::alone`, `tests/alone.rs`,
-    `tests::words` and the doctests of `corten::stage`, at `a985fd7575`; 2026-12-28, the paths of
+    `tests::words` and the doctests of `corten::stage`, at `a985fd7575`; 2026-12-30, `Floor`, by
+    `tests::floor` and its counts at `28bc7cf252`; 2026-12-30, the size of a program with no `App`,
+    recorded at `b3b502d57a`; 2026-12-29, one module's counts in an `App` and alone, at
+    `15114391e6`; 2026-12-28, the paths of
     `unchecked_origin`, by `tests::relay` at `777a003d68`, read by a
     model of 6,144 readers, with no other server run; 2026-12-27, the word itself, by `tests::relay`,
     `tests::words` and the doctests of `corten::stage` at `d131bf62bc`, and its form of `..` by the `url` crate
@@ -3925,7 +4043,9 @@ rules something out.
     in Chromium 160, Firefox 162 and WebKit 27.2; 2026-12-19, planned header holding and future
     sizes at `4fb7969c53` against `8f7065a4b8`; 2026-12-16, `http` 1.6.0 and the String/Bytes
     write plan at `703f451667` and `bc8818d14f`; 2026-12-22, the stage and route implementation
-    reasoning at `3c31079f59`.
+    reasoning at `3c31079f59`; 2026-12-11, the lane's three forms, at `c6d973c068`, `bafacfe50b` and
+    `bbde601cff`; 2026-12-11, HttpArena's Standard rules and its `scripts/validate.sh`, read at
+    `http-arena/HttpArena@dad3e5792d`.
 29. <a id="choice-upload-xhr"></a>**A write whose form hears its progress (`on:corten:progress`) is sent by
     `XMLHttpRequest`, in a module of its own; every other submit is a `fetch`.** `fetch` reports
     nothing of a request body as it is sent, and `XMLHttpRequest`'s `upload` reports each step as
@@ -14032,7 +14152,11 @@ rules something out.
     request an empty 500 and a closing connection, whether it offered a switch or not. The only
     101 sent is a committed switch, by one rule for App and standalone: a 101 to a client that
     asked for no switch names a protocol nobody will speak. Standalone makes the same offer, and
-    a Corten router inside the service is what can take it.
+    a Corten router inside the service is what can take it. The offer is made before the connection
+    can know whether a route takes it, so one that nothing takes costs a tower service 1,353
+    instructions and four allocations more than when standalone made none. That missed the counted
+    budget and, at +4.27% cycles, the +2% margin, and the maintainer accepted it on 2026-12-29
+    ([#3821 Switch protocols for a tower service on a Server](https://github.com/corten-run/corten/pull/3821)).
 
     Batching is the default. `App::strict_pipelining(true)` makes each next handler wait for the
     previous final answer to be written and flushed. It does not prove that the client read the
@@ -14040,9 +14164,11 @@ rules something out.
     always in document mode. The target is host and port only. A path, absolute URL or `*`, bad
     framing, an unadmitted success, a 101 or a 2xx without `Connect::tunnel` is refused. A
     `Connect` is what the endpoint admitted, given to the handler of `App::connect` and to nothing
-    else, so a claim is written nowhere but there. Only an
+    else, so a claim is written nowhere but there. It is no reader, which any route could ask for
+    and be refused on each request. Only an
     admitted final 2xx hands over the flushed socket and buffered suffix without HTTP content or
-    framing headers. Standalone refuses CONNECT. Every refusal closes without another request.
+    framing headers. Standalone refuses CONNECT ([Limit 13](#limit-protocol-switch)). Every refusal
+    closes without another request.
     The gate requires no unadmitted tunnel.
 
     <a id="own-http1-half-close"></a>**Half-close and FIN.** A clean FIN alone does not cancel a
@@ -14235,6 +14361,11 @@ rules something out.
     complete write and transport flush); measured (paired wire and middleware tests for CONNECT,
     summarized below); reasoned (readiness gates dispatch, not a connection's sending and
     header watch; the public-server regressions cover both waits);
+    measured (an `Upgrade: websocket` that a service with no Corten router answers `200`, counted
+    with a copy of the request-cost kit, medians of five windows, `3fd35f1782` against
+    `eaa42406a7`: 8,176 to 9,529 instructions and 3 to 7 allocations); bet (no app relies on a
+    handler's own `101` to a request that offered no switch, and a tunnel's handler needs nothing
+    of its request but its `Connect` and readers of the head);
     measured (a quiet `live_watch` stream over loopback at `d639d3f344`, from its client's close
     to its drop: 29.901 s unmarked and under 1 ms with its body marked, two rounds of each);
     reasoned (which streams Corten marks: a `live_watch` stream ends by itself only once its
@@ -14276,7 +14407,10 @@ rules something out.
     six idle seconds saves, which decided against the thread's lists).
 
     Revisit when: an app needs CONNECT across HTTP versions or the differential gate finds a
-    different tunnel boundary; the toolchain the kit builds with changes (count `get`, `pipeline`
+    different tunnel boundary; an app is found to rely on a handler's own `101` where the client
+    offered no switch (the looser rule is weighed again for App and standalone at once); a tunnel's
+    handler needs something that its `Connect` and a reader of the head cannot give it; the
+    toolchain the kit builds with changes (count `get`, `pipeline`
     and `post` without the attributes on `Conn::poll_head` and `Conn::poll_body`, and take them
     out if nothing moves), or the connection loop stops being compiled once for each service
     (take them out);
@@ -14367,7 +14501,7 @@ rules something out.
     to need the plain look on a kqueue platform (read Tokio's guard there and measure it).
 
     Last checked: 2026-12-29, RFC 9110 section 7.8 for the one rule for a `101`, as built at
-    `733793ce7e`; 2026-12-26, the
+    `733793ce7e`; 2026-12-29, an offer that nothing takes, counted at `3fd35f1782`; 2026-12-26, the
     two always-inlined reads at `b955dc5a11`, each attribute alone,
     the cost by function and the sizes at `d639d3f344`, and how long a `live_watch` stream
     outlives its client, unmarked and marked, at `d639d3f344`; 2026-12-25, the marked-body FIN controls and wrapper propagation for [#3699 A relayed event stream keeps its upstream request open for up to a minute after the client closes, and an app cannot say that the stream ends with its client](https://github.com/corten-run/corten/issues/3699) at `f76e1cf57859`; 2026-12-05,
@@ -15394,7 +15528,7 @@ rules something out.
     `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Permissions-Policy`,
     `Reporting-Endpoints`). Three things stay: HSTS under `hsts`, which names it; an `unstaged`
     route's `nosniff` and `sandbox` lines, which the maintainer decided on 2026-12-11 stay with no
-    word to drop them (`docs/router-layers.md`); and every check on requests.
+    word to drop them ([Choice 28](#choice-fixed-stages)); and every check on requests.
     `Policy::without_default_cache_control` sends an answer that says nothing of caching with no
     `Cache-Control` instead of `private, no-cache`. An answer Corten knows is one visitor's (a
     cookie set, the nonce, a drawn submit key, a caller read) or one it makes itself and never
@@ -15407,9 +15541,10 @@ rules something out.
     that adds lines of its own, or a benchmark entry that should send only what its harness
     requires. Each is a method named for what it removes, so a reader of the app's setup sees it
     and a search finds it. Not chosen: a setting per area or route, which would let one part of
-    a browser-facing app quietly lose its protections and needs the per-route layer design in
-    `docs/router-layers.md`; a header filter in the app's own middleware, which runs after the
-    stages and so cannot skip the work, and is a string list the compiler does not check.
+    a browser-facing app quietly lose its protections, and a route has no word for either stage,
+    since going without them measured no saving ([Choice 28](#choice-fixed-stages)); a header filter
+    in the app's own middleware, which runs after the stages and so cannot skip the work, and is a
+    string list the compiler does not check.
 
     With either set, the one pass that gives an answer its scope's lines leaves a visitor's
     answer to the stages. Without the default `Cache-Control`, neither native-writer shortcut is
@@ -15427,8 +15562,9 @@ rules something out.
     with a cookie, so a visitor's answer must say `private` itself); value
     ([Good defaults, easy overrides](../README.md#values): every default can be replaced in one line).
 
-    Revisit when: the per-route layers in `docs/router-layers.md` are built, so a route can drop
-    a stage for itself; or an app needs one of the dropped lines back without the others.
+    Revisit when: the security headers or the cache rule get a word, so a route can drop the stage
+    for itself ([Choice 28](#choice-fixed-stages)); or an app needs one of the dropped lines back
+    without the others.
 
     Last checked: 2026-12-15, answer sizes and throughput rounds against `6ab6a7d699`.
 
@@ -18496,14 +18632,15 @@ by design; where it is known, a limit says what would lift it or why it is so.
     Corten router switches nothing: the extractor it may call answers `500` for want of the
     stages that hold a switch to the app's origins. That guards against a mistake, not against a
     service that puts an `App`'s `Signal` in the request on purpose, which is then held to that
-    app's origins. HTTP/2's extended `CONNECT` is not
-    supported. Tunnels for a `Server`'s service or router are designed
-    ahead of their code in [Router layers](router-layers.md#protocol-handoff-without-app). On
-    Corten's connection a helper's work starts only for the final 101 the connection sends after
-    middleware. It must carry this request's `Switch` and the helper's selection; a `Switch`
-    dropped, replaced or lost to an error or a panic starts nothing. An invalid helper 101 gives
-    an empty 500 and closes. The connection proves where the request ends and flushes the 101
-    without content or framing headers before handing over the socket ([Choice 78](#choice-own-http1)).
+    app's origins. Not chosen: a public call that takes the socket from any request. A browser's
+    switch is held to what a write is, and a service with no `Policy` has no origins to hold it to.
+    An app that needs the socket from such a service reopens this, for an admission that carries its
+    own origin rule. HTTP/2's extended `CONNECT` is not supported. On Corten's connection a helper's
+    work starts only for the final 101 the connection sends after middleware. It must carry this
+    request's `Switch` and the helper's selection; a `Switch` dropped, replaced or lost to an error
+    or a panic starts nothing. An invalid helper 101 gives an empty 500 and closes. The connection
+    proves where the request ends and flushes the 101 without content or framing headers before
+    handing over the socket ([Choice 78](#choice-own-http1)).
     Frames, message limits, buffering, per-message checks and how long
     the connection may sit idle are the WebSocket library's and the route's, though
     `App::send_timeout` still ends a write the client makes no room for. `App::header_timeout`
@@ -18515,7 +18652,9 @@ by design; where it is known, a limit says what would lift it or why it is so.
     So a route that accepts switched connections must end idle ones (a deadline from the last
     frame the client sent, with pings so one that only listens answers) and should bound how
     many it keeps: otherwise sockets no one uses take the cap from every other request. The work
-    on a switched connection is told when shutdown begins and is not waited for.
+    on a switched connection is told when shutdown begins. It is not waited for, and its socket is
+    not cut at the grace: a server cannot know when such a socket is done, and only the app's code
+    can end its protocol cleanly. An app that needs its server to do either reopens this.
 
     Each protocol switch or CONNECT callback has its own `Signal` state, which aborts with
     `Abort::Shutdown` at the first of two: the process's drain, which it observes directly,
@@ -18552,6 +18691,30 @@ by design; where it is known, a limit says what would lift it or why it is so.
     statuses. A registered CONNECT callback starts only when the final success still carries the
     acceptance for that exact request. The app bounds idle tunnel work and uses the callback's
     shutdown `Signal`, as on a protocol switch.
+
+    There is no tunnel without an `App` (above), and `Router::of` has no `.connect` (2026-12-31): no
+    app needs one, and an `App` given to a `Server` already offers it. An app that needs one lifts
+    this limit
+    ([#3048 Hand off WebSockets and tunnels on a standalone Server](https://github.com/corten-run/corten/issues/3048)).
+    What is built then keeps three rules:
+
+    1. One admission rule. The router's one authority-form endpoint admits the tunnel, after the
+       host check, the same-origin check and the app's middleware, and the request's framing is
+       checked there and in no second place. Every connection offers its socket for a well-formed
+       HTTP/1.1 `CONNECT`, with no setting to turn that on: a `Server` cannot see inside its
+       service, so a setting could only disagree with what is there. The setting is weighed again if a
+       service with no router mishandles a `CONNECT`, or if the offer costs an `App` with no
+       endpoint more than the setting is worth. A target that is not `host:port`, or a bad `Host`,
+       stays the connection's `400`.
+    2. An explicit claim. Only `Connect::tunnel` takes the socket, and only the endpoint makes a
+       `Connect`. A service with no Corten router is then asked about a `CONNECT` and can claim
+       nothing: its `2xx` or `101` is sent as the closing `501`, any other status as it is, and
+       the connection closes.
+    3. The stop is the owning server's. The callback's `Signal` aborts as it does under an `App`
+       (above), with no second hook and no other `Abort`.
+
+    [The design as last written](https://github.com/corten-run/corten/blob/952c2f9b4496f10f5d1352e9b49d139511fd07e3/docs/router-layers.md#handoff-steps)
+    lists the tests and what the change breaks.
 14. <a id="limit-http1"></a>Connections are HTTP/1.1. An app with live streams needs an HTTP/2
     proxy or CDN even when it ends TLS itself. The connection bounds, measured tradeoff and
     reopening criteria are in [Choice 25](#choice-axum-router), protocol step 2; configuration

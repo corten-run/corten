@@ -1,5 +1,5 @@
 //! A route's stack as one value: what [`App::router`](super::App::router) resolves once, when the
-//! router is built, of everything the route's requests meet (docs/router-layers.md).
+//! router is built, of everything the route's requests meet.
 //!
 //! A [`Stack`] holds the floor every route keeps and a slot for each layer of the fixed order
 //! (docs/design.md#choice-fixed-stages), with what that layer resolved at startup, or nothing
@@ -136,7 +136,7 @@ pub(super) struct Stack<'a, M = std::convert::Infallible, F = ()> {
     direct: bool,
     /// Whether a write on this stack is counted against the answers the app keeps
     /// (`crate::kept::Answers::writing`), which only the stage future does. No layer holds it and
-    /// no word removes it (docs/router-layers.md, The floor). The stack that keeps no layer
+    /// no word removes it. The stack that keeps no layer
     /// answers no write, so none of its is counted. Read for the write plans, JSON's and text's.
     counts_writes: bool,
     deadline: Option<Deadline>,
