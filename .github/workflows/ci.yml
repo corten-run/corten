@@ -371,12 +371,24 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Add swap for the corten test harness
+        run: |
+          swapon --show; free -m; df -h / /mnt
+          sudo fallocate -l 12G /swap-rust-release
+          sudo chmod 600 /swap-rust-release
+          sudo mkswap -q /swap-rust-release
+          sudo swapon /swap-rust-release
+          free -m
+          (while sleep 15; do echo "$(date +%T) $(free -m | awk 'NR==2{print "avail", $7} NR==3{print "swap", $3}' | tr '\n' ' ') $(ps -eo rss=,comm= --sort=-rss | head -2 | awk '{print $2, int($1/1024)}' | tr '\n' ' ')"; done > "$RUNNER_TEMP/memory.log" 2>&1 &)
       # Every test program. The doc tests run in rust-checks alone: thin LTO links each of them on
       # its own, which took eight minutes here.
       - run: cargo test --locked --release --workspace --all-features --all-targets
         env:
           # Keep the build override out of nested Cargo fixtures such as link_clash.
           CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER: env -u CARGO_PROFILE_RELEASE_CODEGEN_UNITS
+      - name: Show the memory samples (diagnostic, not for merge)
+        if: always()
+        run: awk 'NR%2' "$RUNNER_TEMP/memory.log"; df -h /
       # The gate's totals are pinned for each feature set. The first run keeps the workspace
       # feature selection so Cargo reuses the release suite's library harness; the second builds
       # only corten-run's library tests, with its default features.
