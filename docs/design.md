@@ -3905,8 +3905,8 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-30, a router served with no `App`, by `tests::alone`, `tests/alone.rs`,
-    `tests::words` and the doctests of `corten::stage`, at `409b423f95`; 2026-12-28, the paths of
+    Last checked: 2026-12-31, a router served with no `App`, by `tests::alone`, `tests/alone.rs`,
+    `tests::words` and the doctests of `corten::stage`, at `a985fd7575`; 2026-12-28, the paths of
     `unchecked_origin`, by `tests::relay` at `777a003d68`, read by a
     model of 6,144 readers, with no other server run; 2026-12-27, the word itself, by `tests::relay`,
     `tests::words` and the doctests of `corten::stage` at `d131bf62bc`, and its form of `..` by the `url` crate

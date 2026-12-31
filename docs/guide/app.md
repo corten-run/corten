@@ -1928,10 +1928,11 @@ an `App` with the same policy answers the same bytes:
    sets a cookie, the API's security headers, and `Strict-Transport-Security` under `Policy::hsts`.
 6. `Public` answers kept in 32 MiB and given again in the handler's place, as [an app keeps
    them](#the-pages-the-app-keeps). A write to an answer's path drops it. `.kept_answers(bytes)` sets
-   how much is kept, and `0` keeps none: it keeps them under `corten dev` too, where an app does not.
-   For data that changes anywhere else, `Alone::with_kept_invalidation(|kept| Router::of(policy)..)`
-   hands its closure the `KeptAnswers` whose `changed(&prices::All)` drops what is kept at a route's
-   path, to put in the state of the routes that write.
+   how much is kept, and `0` keeps none. A router with no app keeps answers under `corten dev` too,
+   where an app does not. For data that changes anywhere else,
+   `Alone::with_kept_invalidation(|kept| Router::of(policy)..)` hands its closure a `KeptAnswers`, to
+   put in the state of the routes that write: `kept.changed(&link)` drops what is kept at the path of
+   a `Public` route's link.
 
 `.layer(..)` puts a tower layer around the whole router, as `App::layer` does around an app. It sees
 a request before the host and same-origin checks, and an answer it makes itself has met none of them
