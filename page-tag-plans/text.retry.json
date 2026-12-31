@@ -1,0 +1,73 @@
+{
+  "plan": 2,
+  "name": "page-tag-text",
+  "base": "42292a84c1a119fad434e5fc0660c6e82065c2d2",
+  "head": "24694bf9e6a1589e1ad701eb102f559c48c6d94d",
+  "probe": {
+    "dir": "probe",
+    "tree": [
+      "Cargo.toml",
+      "Cargo.lock",
+      "README.md",
+      "crates",
+      "docs"
+    ],
+    "toolchain": "1.100.1",
+    "env": {
+      "ZSTD_SYS_USE_PKG_CONFIG": "1"
+    },
+    "build": "cargo build --release",
+    "binary": "release/probe",
+    "start": "env LD_PRELOAD=libjemalloc.so.2 MALLOC_CONF=background_thread:true,tcache_max:65536 PROBE_ALLOCATOR=jemalloc $BIN $PORT pages"
+  },
+  "host": {
+    "cpuModel": null,
+    "cpus": {
+      "server": 2,
+      "load": [
+        4,
+        5
+      ],
+      "driver": 7
+    }
+  },
+  "load": {
+    "threads": 2,
+    "connections": 64,
+    "seconds": 3
+  },
+  "R": 4,
+  "placementSeconds": 600,
+  "workloads": [
+    {
+      "name": "text",
+      "declared": "GET /short with a browser's headers: a two-byte text, tagged on both sides. It is under 1,024 bytes, so the head does not fold it: the request pays for the choice, 38 instructions by the count, and saves nothing (kind 3). Margin only: no reduction in cycles is claimed. Class ordinary-shuffled: one short request at a time on a kept connection, no deliberate wait, no pipelining, no Brotli.",
+      "request": {
+        "path": "/short",
+        "headers": [
+          "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+          "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+          "Accept-Language: en-US,en;q=0.5",
+          "Accept-Encoding: gzip, deflate, br, zstd",
+          "Sec-Fetch-Dest: document",
+          "Sec-Fetch-Mode: navigate",
+          "Sec-Fetch-Site: none"
+        ]
+      },
+      "status": 200,
+      "mask": [
+        {
+          "header": "etag"
+        }
+      ],
+      "K": "ordinary-shuffled",
+      "seed": 2026123103,
+      "reads": [
+        "margin"
+      ],
+      "reduction": null,
+      "recordsSpread": false,
+      "retry": true
+    }
+  ]
+}
