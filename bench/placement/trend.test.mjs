@@ -1034,6 +1034,9 @@ test("the trend refuses extra placements and invalid placement records", () => {
     const file = join(res, comparison, `p${i.padStart(3, "0")}`, "placement.txt");
     writeFileSync(file, readFileSync(file, "utf8").replace(/^started \S+/m, "started 2026-02-30T00:00:00Z"));
   } });
+  const planBytes = compactCommand({ afterRun: (key, _work, res) => {
+    if (key === "gated plain") appendFileSync(join(res, "plan", "plan.json"), "\n");
+  } });
   const schedule = compactCommand({ afterRun: (key, _work, res) => {
     if (key === "gated plain") appendFileSync(join(res, "schedule.txt"), "139 change-plain 999\n");
   } });
@@ -1053,6 +1056,7 @@ test("the trend refuses extra placements and invalid placement records", () => {
     [start, /p001: placement.txt has no started and ended lines/],
     [timing, /ended before it started/],
     [impossible, /no valid UTC start and end instants/],
+    [planBytes, /gated part did not save this run's plan/],
     [schedule, /gated part did not save the seeded schedule/],
     [verification, /handoff does not name this run's verification binary pair/],
   ]) {

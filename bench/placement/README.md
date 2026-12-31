@@ -456,8 +456,7 @@ A part is run once. `run.sh` refuses a work directory that already holds results
 that a part of a plan has not been run before, in another work directory or on another host, is
 the author's to keep, and so is keeping every run's results, a failed run's included.
 
-For a previously declared or standing plan in two parts, a pilot and then a gated run whose K
-that pilot gives:
+For a previously declared two-part plan whose pilot sizes the gated run:
 
 1. Run the `pilot` part as above. `node pilot.mjs <pilot work dir>/results` prints whether the A/A
    is eligible, the models kept and the smallest K that passes the sizing check. The scan takes

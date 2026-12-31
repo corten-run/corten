@@ -11428,13 +11428,22 @@ rules something out.
     At the pilot maxima (62 and 37), two gated spreads per workload missed the sizing rule.
     At 69 and 49 none did. All 28 measured A/As resolved at their original K. Taking the
     first 69 or 49 placements in run order, all 31 pilots resolve too. Neither check measures
-    what a longer gated run would have read. A noisier host can still leave a workload unread.
+    what a longer gated run would have read. The counts are an in-sample estimate: the same
+    spreads set K and test it. A noisier host can still leave a workload unread.
 
     The ten release pairs averaged 6.49 hours of turns from start to last placement in the
     logs, including pilots. At each workload's gated seconds per placement (pilot's when
     there was no gate), the estimate for 236 placements is 5.11 hours per pair. Keeping pilots
     and using these counts only after a veto would take an estimated 7.32 hours and keep
-    two ways to size a run. We give up sizing on the day's host, not the same-run control.
+    two ways to size a run.
+
+    We give up sizing on the day's host and the only binding screen for dependence,
+    drift and an off-center A/A. The old rule tested the pilot, not the gated A/A.
+    Replaying those checks on the 28 gated A/As flags five (18%): three on the zero
+    check, one on lag-1 correlation and one on run order. All five resolved. That share
+    is close to the estimate for chance alone in [Choice 76](#choice-counted-or-measured);
+    it does not tell us which warnings were chance. A reading can count despite any of
+    them. Review the diagnostics: dependence can make the nominal rank less reliable.
 
     **Fixed PR classes.** Classify the work the measured request actually does. `ordinary`
     covers short nonwaiting requests served without pipelining or Brotli generation, including
@@ -11638,8 +11647,8 @@ rules something out.
     workload unread in that week's row. With calibrated tests and no dependence, the cutoff
     gives an estimated false rejection rate of about 5% for each test, not a measured rate
     for the kit or a rate for the two tests together. The `plain` pilot might be such a
-    rejection. One run cannot tell chance from real dependence. The rule stands: the pilot
-    sized nothing and the eligible `unstaged` pilot could still size its own gated part.
+    rejection. One run cannot tell chance from real dependence. Under the rule then in force
+    the pilot sized nothing and the eligible `unstaged` pilot sized its own gated part.
 
     For catalog `page` and `json`, no tool reads the image across placements. A matched probe
     can read the changed request path, but the native counts still matter: that probe may miss
@@ -12919,9 +12928,12 @@ rules something out.
     **After the December 31 row.** Three of 20 release pilots stopped a reading before
     its A/A. Drop that veto for both pairs. [Choice 72](#choice-placement-runs) sizes
     `plain` at 69 and `unstaged` at 49 from both pilots and gated A/As, including the
-    spreads the old rule rejected. The cost is losing a fresh size on a noisier day.
-    The same-run A/A still has to resolve below +1% both ways. Neither the release flag
-    (lower bound at least +2%) nor the previous-head flag (strictly above +0.5%) changes.
+    spreads the old rule rejected. These in-sample estimates replace sizing on the day.
+    Dropping the pilot also removes the binding screen for dependence, drift and an
+    off-center A/A. These are now warnings, not vetoes: a reading can count despite them
+    if the A/A resolves below +1% both ways. Dependence can make the nominal rank less
+    reliable. Neither the release flag (lower bound at least +2%) nor the previous-head
+    flag (strictly above +0.5%) changes.
     An unread workload stays unread, including those in the earlier rows.
 
     The idle floor. On 2026-11-27 the maintainer raised the least a rise of idle memory is

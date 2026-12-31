@@ -38,8 +38,8 @@
 //              Each pair keeps the difference turns.sh reports after both servers ended
 //              and nothing accepted on either port when checked (status 4 and its line) in
 //              expect-<workload>.txt, and both bodies' digests in bodies-<workload>.txt.
-//              Every placement of the change must show exactly that difference. Pilots and
-//              A/As must answer alike. Nobody reviewed the difference: the run recorded it.
+//              Every placement of the change must show exactly that difference. Both sides
+//              of an A/A must answer alike. Nobody reviewed the difference: the run recorded it.
 //              The check's files are read only as its handoff binds them: the handoff line
 //              turns.sh printed after that stop names answers/handoff.json by its SHA-256,
 //              which binds the outcome (same for status 0, differ for 4) and the SHA-256s
@@ -191,14 +191,11 @@ export function reading(threshold, workload, { report = null, why = null, expect
   for (const k of ["plan", "base", "head"]) if (typeof report[k] !== "string" || report[k] !== expect[k]) return not(`the report is of another ${k} than this run's`);
   if (report.dry !== Boolean(expect.dry)) return not(report.dry === true ? "the report is a dry run's, and this run is not one" : "the report is not a dry run's, and this run is one");
   const complete = report.exit === 0 && report.complete[`aa-${workload}`] === true && report.complete[`change-${workload}`] === true;
-  const figures = `${fmt(c.lower)} to ${fmt(c.bound)}, median ${fmt(c.median)}, K = ${report.K}${report.balancedPhase ? " blocks" : ""}`;
+  const figures = `${fmt(c.lower)} to ${fmt(c.bound)}, median ${fmt(c.median)}, K = ${report.K}`;
   if (report.dry) return { ...not(`DRY RUN, read for nothing (${figures})`), dry: true, complete };
   if (!complete) return not("the gated part is not complete: a comparison without all its placements has no bound");
   if (!Number.isInteger(report.K) || report.K < K_MIN || report.K > K_MAX) return not("K was not a usable fixed count");
-  if (expect.from !== undefined) { // Earlier rows bound K to a pilot run.
-    if (!obj(report.sized) || report.sized.K !== report.K) return not("K was not checked by the kit");
-    if (report.K !== expect.K || report.sized.from !== expect.from) return not(`K = ${report.K} is not the K this run's pilot sized`);
-  } else if (report.K !== expect.K || report.sized !== null) return not(`K = ${report.K} is not the plan's fixed K`);
+  if (report.K !== expect.K || report.sized !== null) return not(`K = ${report.K} is not the plan's fixed K`);
   const number = (...xs) => xs.every((x) => typeof x === "number" && Number.isFinite(x));
   if (g.resolution === "no bound" || !number(g.aaBound, g.aaBoundSwapped)) return not("the A/A has no bound");
   if (g.resolution !== "resolved") return not(`the A/A did not resolve (bounds ${fmt(g.aaBound)} and ${fmt(g.aaBoundSwapped)}, against +1%)`);
