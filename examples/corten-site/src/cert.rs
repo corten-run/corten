@@ -58,7 +58,7 @@ pub struct Group {
 const SHARED_RUN: Run = Run { measures: "", commit: "2c95a9b3685a", date: "2026-12-20", host: "c-8" };
 /// The nightly run the speed groups' latest results come from.
 const NIGHTLY_RUN: Run = Run { measures: "", commit: "cf73f7e97ea5", date: "2026-12-24", host: "c-8" };
-const CLIENT_HEAVY_RUN: Run = Run { measures: "", commit: "60b9ea013ff8", date: "2026-12-30", host: "c-8" };
+const CLIENT_HEAVY_RUN: Run = Run { measures: "", commit: "28736569ef79", date: "2026-12-31", host: "c-8" };
 const LOCALIZED_MARKETPLACE_RUN: Run = Run { measures: "", commit: "60b9ea013ff8", date: "2026-12-30", host: "c-8" };
 const LIVE_DELIVERY_RUN: Run = Run { measures: "", commit: "60b9ea013ff8", date: "2026-12-30", host: "c-8" };
 /// Recoverable Live is a weekly group and remains on its last run.
@@ -110,7 +110,7 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::ClientHeavy,
         name: "Client Heavy",
         run: Run { measures: "Mounting and updating interactive browser screens", ..CLIENT_HEAVY_RUN },
-        corten: "Corten created 1000 rows in 52.5 ms against Solid's 54.8 ms. Corten's mount-ready time was 36.9 ms against Solid's 32.4 ms. Three samples per adapter, not a ranking.",
+        corten: "Corten created 1000 rows in 66.2 ms against Solid's 67.0 ms. Corten's mount-ready time was 38.2 ms against Remix's 53.3 ms. Three samples per adapter, not a ranking.",
     },
     Group {
         workload: Workload::LiveDelivery,
@@ -789,10 +789,10 @@ mod tests {
 
         // Client Heavy: who mounted and who created rows fastest.
         let mount = ranked(Workload::ClientHeavy.report(), "", "Mount-ready (ms)", false);
-        assert_eq!((mount[0].0.as_str(), mount[1].0.as_str(), mount[2].0.as_str()), ("solid", "svelte", "corten"));
+        assert_eq!((mount[0].0.as_str(), mount[1].0.as_str(), mount[2].0.as_str()), ("corten", "react", "remix"));
         assert!(
             said(Workload::ClientHeavy)
-                .contains(&format!("Corten's mount-ready time was {:.1} ms against Solid's {:.1} ms", mount[2].1, mount[0].1))
+                .contains(&format!("Corten's mount-ready time was {:.1} ms against Remix's {:.1} ms", mount[0].1, mount[2].1))
         );
         let rows = ranked(Workload::ClientHeavy.report(), "", "Create 1000 rows (ms)", false);
         assert_eq!((rows[0].0.as_str(), rows[1].0.as_str()), ("corten", "solid"));

@@ -2,12 +2,12 @@
   "schema": "benchmark-publication/v1",
   "run": {
     "group": "client-heavy",
-    "commit": "60b9ea013ff8eb736268950fcb4b6776ce5aeced",
+    "commit": "28736569ef7941a16c988f1ffb4d305e9f6eb458",
     "size": "c-8",
     "region": "sfo2",
-    "startedAt": "2026-12-30T05:03:01Z",
+    "startedAt": "2026-12-31T05:02:35Z",
     "exitCode": 0,
-    "cpuModel": "Intel(R) Xeon(R) Platinum 8358 CPU @ 2.60GHz",
+    "cpuModel": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
     "architecture": "x86_64"
   },
   "data": {
@@ -20,18 +20,18 @@
         "samples": [
           {
             "passed": true,
-            "readyMs": 33.89999999999418,
-            "createMs": 52.5
+            "readyMs": 30.89999999999418,
+            "createMs": 66.19999999998254
           },
           {
             "passed": true,
-            "readyMs": 37.59999999997672,
-            "createMs": 52.20000000001164
+            "readyMs": 48.19999999998254,
+            "createMs": 64.89999999999418
           },
           {
             "passed": true,
-            "readyMs": 36.89999999999418,
-            "createMs": 54
+            "readyMs": 38.20000000001164,
+            "createMs": 67.5
           }
         ]
       },
@@ -41,18 +41,18 @@
         "samples": [
           {
             "passed": true,
-            "readyMs": 35.10000000000582,
-            "createMs": 65
+            "readyMs": 44.39999999999418,
+            "createMs": 74.20000000001164
           },
           {
             "passed": true,
-            "readyMs": 42.59999999997672,
-            "createMs": 61.19999999998254
+            "readyMs": 45.80000000001746,
+            "createMs": 74.10000000000582
           },
           {
             "passed": true,
-            "readyMs": 46.19999999998254,
-            "createMs": 61.10000000000582
+            "readyMs": 50,
+            "createMs": 73.39999999996508
           }
         ]
       },
@@ -62,18 +62,18 @@
         "samples": [
           {
             "passed": true,
-            "readyMs": 44.89999999999418,
-            "createMs": 100.40000000002328
+            "readyMs": 74.70000000001164,
+            "createMs": 127.39999999999418
           },
           {
             "passed": true,
-            "readyMs": 46.19999999998254,
-            "createMs": 99.79999999998836
+            "readyMs": 57.20000000001164,
+            "createMs": 140.20000000001164
           },
           {
             "passed": true,
-            "readyMs": 49.80000000001746,
-            "createMs": 101.5
+            "readyMs": 73.19999999995343,
+            "createMs": 130.60000000003492
           }
         ]
       },
@@ -83,18 +83,18 @@
         "samples": [
           {
             "passed": true,
-            "readyMs": 32.39999999999418,
-            "createMs": 56.29999999998836
+            "readyMs": 63.10000000000582,
+            "createMs": 65.09999999997672
           },
           {
             "passed": true,
-            "readyMs": 47.60000000000582,
-            "createMs": 54.80000000001746
+            "readyMs": 59.69999999998254,
+            "createMs": 67
           },
           {
             "passed": true,
-            "readyMs": 31.39999999999418,
-            "createMs": 53.80000000001746
+            "readyMs": 68,
+            "createMs": 70.89999999996508
           }
         ]
       },
@@ -104,18 +104,18 @@
         "samples": [
           {
             "passed": true,
-            "readyMs": 47.29999999998836,
-            "createMs": 58.69999999998254
+            "readyMs": 62.5,
+            "createMs": 68.80000000001746
           },
           {
             "passed": true,
-            "readyMs": 36.69999999998254,
-            "createMs": 63.89999999999418
+            "readyMs": 59,
+            "createMs": 70.5
           },
           {
             "passed": true,
-            "readyMs": 32.30000000001746,
-            "createMs": 58.10000000000582
+            "readyMs": 41,
+            "createMs": 73.39999999999418
           }
         ]
       },
@@ -125,18 +125,18 @@
         "samples": [
           {
             "passed": true,
-            "readyMs": 66.79999999998836,
-            "createMs": 138.29999999998836
+            "readyMs": 52.19999999998254,
+            "createMs": 174.89999999999418
           },
           {
             "passed": true,
-            "readyMs": 67.5,
-            "createMs": 132.89999999999418
+            "readyMs": 53.30000000001746,
+            "createMs": 175.39999999999418
           },
           {
             "passed": true,
-            "readyMs": 48.39999999999418,
-            "createMs": 142
+            "readyMs": 78.30000000001746,
+            "createMs": 188.79999999998836
           }
         ]
       }
