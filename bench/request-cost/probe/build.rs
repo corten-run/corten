@@ -8,6 +8,8 @@
 // it is served by (`App::server`): `server-app` then serves the app on it, and on a commit without
 // it with `serve_on`, which is the same server. And whether typed routes can be served with no app
 // (`Router::of`): `server-alone` then does, and on a commit without it serves the app. And whether
+// one handler can be served with the floor around it (`corten::stage::Floor`): `server-floor` then
+// does, and on a commit without it serves the tower service of `server-tower`. And whether
 // a relay takes a `RelayRequest`, and may say `unchecked_origin`, which src/relay.rs does where it
 // can. And whether a tunnel's handler is given its admission (`corten::upgrade::Connect`): on a
 // commit without it the `tunnel` configuration takes the whole request and calls
@@ -25,6 +27,7 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(corten_unchecked_origin)");
     println!("cargo::rustc-check-cfg=cfg(corten_connect)");
     println!("cargo::rustc-check-cfg=cfg(corten_router_of)");
+    println!("cargo::rustc-check-cfg=cfg(corten_floor)");
     println!("cargo::rerun-if-changed={}", stage.display());
     println!("cargo::rerun-if-changed={}", app.display());
     println!("cargo::rerun-if-changed={}", relay.display());
@@ -37,6 +40,9 @@ fn main() {
         }
         if source.contains("pub trait UncheckedOrigin") {
             println!("cargo::rustc-cfg=corten_unchecked_origin");
+        }
+        if source.contains("pub use crate::floor::") {
+            println!("cargo::rustc-cfg=corten_floor");
         }
     }
     let app = std::fs::read_to_string(&app).unwrap_or_default();

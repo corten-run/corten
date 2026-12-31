@@ -5177,7 +5177,7 @@ fn wired<const HSTS: bool>(mut res: crate::response::Response, wire: crate::secu
 /// as one visitor's. Where a cache could join the answer to one it gives everyone
 /// ([`crate::cache::joins_shared`], which `whole` is for) it loses the cookie, and a `304` or a
 /// `HEAD`'s `200` then goes out as everyone's does.
-fn unstaged_headers<const HSTS: bool>(mut res: crate::response::Response, whole: bool) -> crate::response::Response {
+pub(crate) fn unstaged_headers<const HSTS: bool>(mut res: crate::response::Response, whole: bool) -> crate::response::Response {
     use http::header;
     use http::HeaderValue;
     let kept_out = crate::cache::Typed::is_no_store(&res);
@@ -5282,7 +5282,7 @@ impl<F: std::future::Future<Output = crate::response::Response>> std::future::Fu
 /// that sets a cookie.
 #[cold]
 #[inline(never)]
-fn drew_key(res: &mut crate::response::Response) {
+pub(crate) fn drew_key(res: &mut crate::response::Response) {
     let headers = res.headers_mut();
     unshared(headers, false);
     crate::cache::drop_keyed_reuse(headers);

@@ -62,7 +62,8 @@ never runs for it. A router without `App` keeps the floor too. The `Server` adde
 [#3046 Serve a tower service on Corten's HTTP/1 connection without an App](https://github.com/corten-run/corten/pull/3046)
 (merged as `280189fc7d`) checks framing, the target and the authority's syntax and
 nothing of policy, so a router that dropped the host check there would answer to a rebound
-name; that pull request took its bare router out for this reason.
+name; that pull request took its bare router out for this reason. A service with no router can
+have the floor too, but for item 6: `corten::stage::Floor` ([step 10](#the-order-it-is-built-in)).
 
 An answer Corten itself makes on a route that names words (the host refusal, a cross-site
 write's refusal, a panic's `500`, a `404` or `405` at its path, a deadline's answer) carries
@@ -1985,6 +1986,31 @@ Smallest first, each pull request reviewable and readable alone.
    the bytes on the wire recorded.
 9. A typed stack for a shape that earns it (rule 2 of [Typed or boxed](#typed-or-boxed)), a
    shape a pull request.
+10. The floor and a handler with no router. Built out of its order, since it needs nothing after
+    step 7. `corten::service(handler)` is a tower service of one `Fn(Request) -> Future`, and
+    `Floor::of(policy).around(service)` puts the floor around it or around any other tower service.
+    What building it decided:
+
+    1. The floor wraps a service, not a call (`floor.around(req, handler)`, as first designed): the
+       program then writes no clone for each request, and a service from elsewhere takes it as a
+       handler does. No box is added: the wrapped future is one type.
+    2. Its answers are an `unstaged` route's outside an API, by the function that finishes one
+       (`route::unstaged_headers`), a panic's `500` with no `Cache-Control` included. Its `403` is its
+       own, since such a route answers no write.
+    3. `refusal` and `client_ip` are public for a service that has to choose for each request. An
+       answer that read the address is not marked private: nothing carries the mark with no stages. The
+       address is known in the service's future alone: lent to its call as well, it cost every tower
+       service on a `Server` 40 instructions a request.
+    4. It takes a `Policy`, never none, and reads nothing from the environment, as `Router::of`.
+
+    Tests: `tests::floor`, over a socket: each path of a small app's `unstaged` routes answered with
+    the same status, fields and body by the same handlers with no router, by method, host and `hsts`
+    (`Connection: close` alone may stand elsewhere among the fields); the write check against
+    `Policy::same_origin`; a panic in the call and in the future; the address behind a proxy. Reading:
+    counted at `28bc7cf252` under callgrind, the kit's cases on Corten's connection, in instructions a
+    request: the same handler's `GET` is 6,633 with no floor (`server-tower-get`) and 8,199 with it
+    (`floor-get`), and a write 10,063 (`floor-post`), with no allocation more for the floor. An
+    `unstaged` route of an `App`, which has a router too, is 9,732.
 
 ## Not chosen
 
