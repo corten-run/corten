@@ -681,13 +681,10 @@ impl Default for Connections {
 /// and [`Server::send_timeout`] cover admission and write progress, not body reads.
 ///
 /// ```no_run
-/// use corten::{Server, http::{Request, Response}};
-/// use std::convert::Infallible;
+/// use corten::{Server, http::Request};
 ///
 /// # async fn example() -> std::io::Result<()> {
-/// let service = tower::service_fn(|_: Request| async {
-///     Ok::<_, Infallible>(Response::new("ok".into()))
-/// });
+/// let service = corten::service(|_: Request| async { "ok" });
 /// Server::default()
 ///     .serve_on(corten::listeners(3000).await?, service, corten::shutdown_signal())
 ///     .await
@@ -968,7 +965,7 @@ impl Server {
 /// let _serve = Server::default().serve_on(listeners, wrapped, std::future::pending());
 /// ```
 ///
-/// A closure is not a service; `tower::service_fn` makes one of it.
+/// A closure is not a service; [`corten::service`](crate::service) makes one of it.
 ///
 /// ```compile_fail
 /// use corten::{http::{Request, Response}, Server};
@@ -979,7 +976,7 @@ impl Server {
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not something a `corten::Server` serves",
     label = "not an `App`, a `Router`, an `Alone` or an infallible tower service",
-    note = "a tower service is served when it is `Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static` with a `Send` future"
+    note = "a tower service is served when it is `Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static` with a `Send` future; `corten::service` makes one of a handler that takes the `Request`"
 )]
 pub trait Serve: serving::Sealed {}
 impl<S: serving::Sealed> Serve for S {}

@@ -2229,6 +2229,17 @@ impl Policy {
         write_allowed(&self.allowed_origins, self.hsts, uri, headers)
     }
 
+    /// The refusal of the host check, or of [`Policy::same_origin`], for a request no stage holds
+    /// to them ([`crate::stage::Floor`]). Each header line is looked up once for both.
+    pub(crate) fn refusal(&self, req: &Request) -> Option<Response> {
+        let mut origin = Origin::new(req.headers());
+        if let Some(refused) = self.asked(req, &mut origin).refusal() {
+            return Some(refused);
+        }
+        let refuses = Origin::checks(req.method()) && !origin.permits(&self.allowed_origins, self.hsts, req.uri());
+        refuses.then(cross_site_refusal)
+    }
+
     /// The other origins [`Policy::allow_origin`] lets write.
     pub(crate) fn allowed_origins(&self) -> &[String] {
         &self.allowed_origins

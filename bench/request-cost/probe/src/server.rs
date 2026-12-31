@@ -7,6 +7,9 @@
 //! Corten has it, and on `serve_on` where it has not: the same routes, the same server.
 //! `server-alone` is the `api` configuration's routes with no app (`Router::of`), where the
 //! commit's Corten has it, and `server-app` where it has not.
+//! `server-floor` is one handler (`corten::service`) with the floor around it (`stage::Floor`),
+//! which answers `ok` to any request as `server-tower` does, where the commit's Corten has
+//! them, and `server-tower` where it has not.
 use corten::http::{Request, Response};
 use std::convert::Infallible;
 use std::task::{Context, Poll};
@@ -34,7 +37,13 @@ pub async fn serve(port: u16, configuration: &str) -> Result<(), Box<dyn std::er
     let (_, own) = crate::switched(corten::App::new(corten::Routes::new()), crate::own_http1()?)?;
     let listener = crate::listen(port, configuration, own, false)?;
     let (server, stop) = (corten::Server::default(), corten::shutdown_signal());
-    if configuration == "server-tower" {
+    #[cfg(corten_floor)]
+    if configuration == "server-floor" {
+        let floor = corten::stage::Floor::of(corten::security::Policy::new());
+        let service = floor.around(corten::service(|_: Request| async { "ok" }));
+        return Ok(server.serve_on(vec![listener], service, stop).await?);
+    }
+    if matches!(configuration, "server-tower" | "server-floor") {
         return Ok(server.serve_on(vec![listener], Tower, stop).await?);
     }
     #[cfg(corten_router_of)]
