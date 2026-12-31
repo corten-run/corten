@@ -371,7 +371,7 @@ impl<P: Prefix> Area<P> {
     /// [`crate::Refused`], answered as a [`crate::Caller`]'s refusal is; see
     /// [`crate::middleware`].
     pub fn middleware<M: Middleware>(mut self, middleware: M) -> Self {
-        self.middleware.push(Arc::new(middleware));
+        self.middleware.push(crate::middleware::Within::<_, App>::erased(middleware));
         self
     }
 
@@ -532,9 +532,6 @@ pub struct App<M = ()> {
     /// How many bytes of answers sent again a thread holds compressed ([`App::repeated_answers`]).
     #[cfg(feature = "compress-rust")]
     repeated: usize,
-    /// It is what serves [`crate::Router::of`]: its APIs and nothing else that answers, and nothing
-    /// read from the environment. Read while the router is built and never by a request.
-    alone: bool,
     middleware: M,
 }
 
@@ -1030,8 +1027,28 @@ impl<S: HttpService> serving::Sealed for S {
 }
 
 impl<M: Middleware> serving::Sealed for App<M> {
-    async fn serve<L, W, F, Io, E, D>(mut self, on: serving::On<L, W>, stop: impl Future<Output = ()>) -> std::io::Result<()>
+    async fn serve<L, W, F, Io, E, D>(self, on: serving::On<L, W>, stop: impl Future<Output = ()>) -> std::io::Result<()>
     where
+        L: Listener,
+        L::Addr: std::fmt::Debug + 'static,
+        W: Fn(L::Io) -> F + Send + Sync + 'static,
+        F: Future<Output = Result<(Io, D), E>> + Send + 'static,
+        Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        D: ConnectionData,
+    {
+        self.serve_as::<App, _, _, _, _, _, _>(on, stop).await
+    }
+}
+
+impl<M: Middleware> App<M> {
+    /// Serves it as `K`, itself or the router alone it is in, on a [`Server`].
+    async fn serve_as<K, L, W, F, Io, E, D>(
+        mut self,
+        on: serving::On<L, W>,
+        stop: impl Future<Output = ()>,
+    ) -> std::io::Result<()>
+    where
+        K: ServedBy,
         L: Listener,
         L::Addr: std::fmt::Debug + 'static,
         W: Fn(L::Io) -> F + Send + Sync + 'static,
@@ -1042,7 +1059,7 @@ impl<M: Middleware> serving::Sealed for App<M> {
         #[cfg(feature = "log")]
         crate::log::init();
         self.under(on.server);
-        serve_started(on.listeners, on.wrap, self.start(), stop, on.prepare, |_, _| {}).await
+        serve_started(on.listeners, on.wrap, self.start_as::<K>(), stop, on.prepare, |_, _| {}).await
     }
 }
 
@@ -1203,7 +1220,12 @@ impl<M: Middleware> App<M> {
 
     /// The app ready to serve on the connection `serve` uses ([`Started`]). Its router is built
     /// here, so a startup panic (a misplaced area) starts no task.
-    fn start(mut self) -> Started {
+    fn start(self) -> Started {
+        self.start_as::<App>()
+    }
+
+    /// [`App::start`], of the app a router alone is too (`K`).
+    fn start_as<K: ServedBy>(mut self) -> Started {
         let (tasks, grace, drains) = (std::mem::take(&mut self.tasks), self.grace, self.drains);
         let connections = Connections { drain: self.drain(), ..self.connections };
         let finishing = self.finishing.clone();
@@ -1212,7 +1234,7 @@ impl<M: Middleware> App<M> {
         // `test_eager_policy(true)` also disables planned JSON reads: both shortcuts use the native gate.
         #[cfg(test)]
         let direct = !connections.reference && !connections.eager_policy;
-        let router = self.build_router(direct);
+        let router = self.build::<K>(direct);
         Started { router, connections, tasks, finishing, grace, alone: false, drains }
     }
 }
@@ -1462,7 +1484,6 @@ impl App {
             compressed_streams: None,
             #[cfg(feature = "compress-rust")]
             repeated: crate::compress::repeated::BOUND,
-            alone: false,
             middleware: (),
         }
     }
@@ -1513,7 +1534,6 @@ impl App {
             compressed_streams: self.compressed_streams,
             #[cfg(feature = "compress-rust")]
             repeated: self.repeated,
-            alone: self.alone,
             middleware,
         }
     }
@@ -2541,7 +2561,13 @@ impl<M: Middleware> App<M> {
         self.build_router(false)
     }
 
-    pub(crate) fn build_router(mut self, native: bool) -> Router {
+    pub(crate) fn build_router(self, native: bool) -> Router {
+        self.build::<App>(native)
+    }
+
+    /// The router, compiled for what serves it: `K::PAGES` is false for a router with no app, which
+    /// then holds nothing of what an app draws and serves for its pages.
+    fn build<K: ServedBy>(mut self, native: bool) -> Router {
         std::sync::LazyLock::force(&crate::cache::TAG_KEY);
         // The process's stream budget, if the app sets it: set before any request of this app
         // can reserve from it.
@@ -2549,7 +2575,7 @@ impl<M: Middleware> App<M> {
         if let Some(bytes) = self.compressed_streams {
             crate::compress::set_stream_budget(bytes);
         }
-        let alone = self.alone;
+        let alone = !K::PAGES;
         let dev = !alone && self.dev.unwrap_or_else(|| std::env::var_os("CORTEN_DEV").is_some());
         let bounds = self.drain().each;
         // What a server given the router alone keeps of the app (`Server`, `Serve`).
@@ -2666,7 +2692,7 @@ impl<M: Middleware> App<M> {
             .filter(|area| !area.components.is_empty())
             .map(|area| (area.prefix, area.components.as_slice()))
             .collect();
-        let assets = load_assets(self.static_files, dev, &self.components, &sections).map(Arc::new);
+        let assets = if alone { None } else { load_assets(self.static_files, dev, &self.components, &sections).map(Arc::new) };
         let mut head = String::new();
         if let Some(href) = assets.as_ref().and_then(|a| a.stylesheet()) {
             head.push_str(&format!(r#"<link rel="stylesheet" href="{href}">"#));
@@ -2684,7 +2710,7 @@ impl<M: Middleware> App<M> {
             routes = routes.merge(crate::runtime_routes());
         }
         let mut offline = None;
-        if let Some(pwa) = self.pwa {
+        if let Some(pwa) = self.pwa.filter(|_| !alone) {
             let pwa = pwa.resolve(assets.as_deref());
             head.push_str(r#"<link rel="manifest" href="/manifest.webmanifest">"#);
             if let Some(color) = pwa.theme_color() {
@@ -2834,7 +2860,11 @@ impl<M: Middleware> App<M> {
             no_error_page();
         }
         let error_page_language = self.error_page.is_some() || self.locales.is_some() || !self.layout_reads.is_empty();
-        let (error_page, reads_address) = self.error_page.unwrap_or_else(|| (error_page_fn(default_error_page, ()), false));
+        let (error_page, reads_address) = match self.error_page {
+            _ if alone => (page::no_error_page(), false),
+            Some(page) => page,
+            None => (error_page_fn(default_error_page, ()), false),
+        };
         let mut shared = Shared::new(error_page, assets, head);
         shared.error_page_language = error_page_language;
         shared.error_page_address = reads_address || !self.layout_reads.is_empty();
@@ -2971,9 +3001,11 @@ impl<M: Middleware> App<M> {
         let shared = Arc::new(shared);
         let access = self.access_log.then(|| scopes.clone());
         let router = if plain {
-            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Plain(self.middleware) }, base, policies)
+            let steps = K::steps(Plain(self.middleware));
+            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps }, base, policies)
         } else {
-            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps: Scoped(self.middleware) }, base, policies)
+            let steps = K::steps(Scoped(self.middleware));
+            staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps }, base, policies)
         };
         let mut router = router.keep(kept);
         // A lane makes no API's check; a route whose scope its path finds may be another API's.
@@ -6633,6 +6665,9 @@ impl<'a, S: Steps> Next<'a, S> {
 /// own. Chosen when the router is built, so in an app whose areas and APIs have none a request's
 /// future is the app's middleware around the route, as if areas could have none.
 pub(crate) trait Steps: Send + Sync + 'static {
+    /// Whether its routes may be pages' ([`served::Kind::PAGES`]).
+    const PAGES: bool = true;
+
     /// What a request carries to [`Steps::run`]: nothing, or the middleware of its area or API.
     type Scope<'a>: Send;
 
@@ -6654,6 +6689,79 @@ pub(crate) trait Steps: Send + Sync + 'static {
     /// one and that one runs first.
     fn around(_: Around<'_>) -> Option<Arc<dyn crate::router::Stages>> {
         None
+    }
+}
+
+/// What serves a scope's routes, an [`App`] or a router with none ([`Alone`]), as its stages are
+/// compiled for it. Sealed, and named by [`Api::middleware`] alone. Not a public API.
+#[doc(hidden)]
+pub trait ServedBy: served::Kind {}
+impl<K: served::Kind> ServedBy for K {}
+
+pub(crate) mod served {
+    use super::{Alone, App, Lone, Steps};
+
+    pub trait Kind: 'static {
+        /// Whether it has pages: with none, what draws one (the error page, the layout's reads, the
+        /// assets, the PWA, `corten dev`'s routes) is not compiled into its router.
+        const PAGES: bool;
+        /// Its stages' steps, which say so to each request's future ([`Steps::PAGES`]).
+        type Of<S: Steps>: Steps;
+
+        fn steps<S: Steps>(steps: S) -> Self::Of<S>;
+    }
+
+    impl Kind for App {
+        const PAGES: bool = true;
+        type Of<S: Steps> = S;
+
+        fn steps<S: Steps>(steps: S) -> S {
+            steps
+        }
+    }
+
+    impl Kind for Alone {
+        const PAGES: bool = false;
+        type Of<S: Steps> = Lone<S>;
+
+        fn steps<S: Steps>(steps: S) -> Lone<S> {
+            Lone(steps)
+        }
+    }
+}
+
+/// The steps of a router with no app, which has no middleware but its APIs'.
+struct Lone<S>(S);
+
+impl<S: Steps> Steps for Lone<S> {
+    const PAGES: bool = false;
+    type Scope<'a> = S::Scope<'a>;
+
+    #[inline]
+    fn scope<'a>(&'a self, scope: &'a Scope) -> Self::Scope<'a> {
+        self.0.scope(scope)
+    }
+
+    fn has_middleware(scope: &Self::Scope<'_>) -> bool {
+        S::has_middleware(scope)
+    }
+
+    fn names(scope: &Self::Scope<'_>) -> Vec<&'static str> {
+        S::names(scope)
+    }
+
+    #[inline]
+    fn run<'a>(
+        &'a self,
+        req: Request,
+        ends: &'a crate::middleware::Ends<'a>,
+        scope: Self::Scope<'a>,
+    ) -> impl Future<Output = Response> + Send + 'a {
+        self.0.run(req, ends, scope)
+    }
+
+    fn around(around: Around<'_>) -> Option<Arc<dyn crate::router::Stages>> {
+        S::around(around)
     }
 }
 
@@ -6736,9 +6844,10 @@ impl<M: Middleware> Steps for Scoped<M> {
 }
 
 /// The first middleware of one area or API, typed, then the rest of the scope's.
-struct First<N>(Arc<N>);
+struct First<N, K>(Arc<crate::middleware::Within<N, K>>);
 
-impl<N: Middleware> Steps for First<N> {
+impl<N: Middleware, K: ServedBy> Steps for First<N, K> {
+    const PAGES: bool = K::PAGES;
     type Scope<'a> = &'a [Arc<dyn crate::middleware::Erased>];
 
     #[inline]
@@ -6777,7 +6886,10 @@ pub(crate) struct Around<'a> {
 }
 
 impl Around<'_> {
-    pub(crate) fn first<N: Middleware>(self, first: Arc<N>) -> Arc<dyn crate::router::Stages> {
+    pub(crate) fn first<N: Middleware, K: ServedBy>(
+        self,
+        first: Arc<crate::middleware::Within<N, K>>,
+    ) -> Arc<dyn crate::router::Stages> {
         let layer = Arc::new(Layer {
             shared: self.shared.clone(),
             bounds: self.bounds,
@@ -6785,7 +6897,7 @@ impl Around<'_> {
             scopes: self.scopes.clone(),
             steps: First(first),
         });
-        Arc::new(At::<First<N>, false> { layer, scope: Some(self.scope.clone()), wire: self.wire, without: self.without })
+        Arc::new(At::<First<N, K>, false> { layer, scope: Some(self.scope.clone()), wire: self.wire, without: self.without })
     }
 }
 
@@ -6913,7 +7025,7 @@ impl<S: Steps> Layer<S> {
                     (refused, vary)
                 }
                 // A route without the error page is refused as it fails: with the refusal as made.
-                None if !said.has(Words::ERROR_PAGES) && page.refusal_wants_html(headers) => {
+                None if S::PAGES && !said.has(Words::ERROR_PAGES) && page.refusal_wants_html(headers) => {
                     page.credentials = credentials.for_error_page(headers);
                     let watch = Watch(self.signal(&credentials, crate::extract::BODY_LIMIT));
                     let asked = Asked::new(req, &self.shared, &mut page, &watch.0);
@@ -7413,7 +7525,7 @@ mod tests {
             deadline,
             body_limit,
             sources,
-            middleware: vec![Arc::new(()) as Arc<dyn crate::middleware::Erased>],
+            middleware: vec![crate::middleware::Within::<_, App>::erased(())],
         };
         let eight = Some(Duration::from_secs(8));
         let areas = [

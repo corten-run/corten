@@ -403,8 +403,11 @@ impl<P: Prefix, K> Api<P, K> {
     /// what was given before. A request anywhere else never meets it, nor does a route of the
     /// API's that says `unstaged`. It refuses with a [`crate::Refused`], which is JSON here like
     /// every failure; see [`crate::middleware`].
-    pub fn middleware<M: crate::Middleware>(mut self, middleware: M) -> Self {
-        self.middleware.push(std::sync::Arc::new(middleware));
+    pub fn middleware<M: crate::Middleware>(mut self, middleware: M) -> Self
+    where
+        K: crate::app::ServedBy,
+    {
+        self.middleware.push(crate::middleware::Within::<M, K>::erased(middleware));
         self
     }
 

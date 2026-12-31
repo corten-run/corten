@@ -71,9 +71,7 @@ impl Router {
     /// A router with no [`App`] around it, for the APIs [`Alone::api`] adds, under `policy`: which
     /// hosts it answers to and which proxies it trusts. There is none without a policy.
     pub fn of(policy: Policy) -> Alone {
-        let mut app = App::new(crate::Routes::new()).policy(policy);
-        app.alone = true;
-        Alone(app)
+        Alone(App::new(crate::Routes::new()).policy(policy))
     }
 }
 
@@ -118,7 +116,7 @@ impl Alone {
     /// of the program's own, which gives each request what [`App::router`] says. A
     /// [`Server`](crate::Server) takes the [`Alone`] itself.
     pub fn router(self) -> Router {
-        self.0.router()
+        self.0.build::<Alone>(false)
     }
 }
 
@@ -139,7 +137,7 @@ impl serving::Sealed for Alone {
         Io: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         D: ConnectionData,
     {
-        serving::Sealed::serve(self.0, on, stop).await
+        self.0.serve_as::<Alone, _, _, _, _, _, _>(on, stop).await
     }
 }
 
