@@ -3010,7 +3010,7 @@ rules something out.
     reading shows every kit case that takes the shape lower by more than
     [Choice 76](#choice-counted-or-measured)'s budget and no other case over it. The binary's size
     and the build's time are recorded beside it, and a claim of speed needs cycles. This is a
-    standing rule and no planned work (decided by the maintainers on 2026-12-31). The planned JSON
+    standing rule and no planned work. The planned JSON
     read was the first such shape. The planned text read and the planned write, below, take the
     same form, and no other shape has met the rule. The `unstaged` lane does not: with its
     handler's future held inline, a handler that answers a `&'static str` took 120 to 122
@@ -3146,7 +3146,7 @@ rules something out.
     **The HttpArena entry is an `App`.** It is submitted as Standard, in HttpArena's terms, the way
     it is meant to be. HttpArena is not asked beforehand: it says if that is not allowed. The entry
     moves to another composition, or to a new version, only once a side-by-side measurement on
-    HttpArena's profiles shows that it should beat the entry as it is (decided by the maintainers on
+    HttpArena's profiles shows that it should beat the entry as it is (decided by the maintainer on
     2026-12-31). By the counts an API served with no `App` does not clear that: a `GET` takes 9,473
     instructions, against 9,524 in an `App` (0.5% fewer).
 
@@ -18686,8 +18686,8 @@ by design; where it is known, a limit says what would lift it or why it is so.
     shutdown `Signal`, as on a protocol switch.
 
     There is no tunnel without an `App`. A `Server` given a tower service or a router refuses
-    `CONNECT`, and `Router::of` has no `.connect`. The maintainers decided on 2026-12-31 not to
-    build either: no app needs a tunnel without an `App`, and an `App` given to a `Server` already
+    `CONNECT`, and `Router::of` has no `.connect`. Neither is
+    built (2026-12-31): no app needs a tunnel without an `App`, and an `App` given to a `Server` already
     offers it. An app that needs one lifts this limit
     ([#3048 Hand off WebSockets and tunnels on a standalone Server](https://github.com/corten-run/corten/issues/3048)).
     What is built then keeps three rules:
