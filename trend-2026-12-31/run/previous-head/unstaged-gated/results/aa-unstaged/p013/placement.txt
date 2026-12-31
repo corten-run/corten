@@ -1,0 +1,10 @@
+comparison aa-unstaged placement 13 workload unstaged
+A base-p26176 e3cb7ef6cd8f33eff41dc5a745153152af0117e6a1c893c9ac0a5d6dd68b202a
+B base-p38000 2ab2c185a8863b883397310d73c693acdc54bad3095bc1aca72e5fbb26a98ba2
+run sealed-v2-65cba4f9-7aea-433d-b869-129ab17d7040
+plan 7916a90c13e15af5d2326ee93c797383782a0347ae68d893c128fa92a1cf69cf
+seq 20
+started 2026-12-31T18:07:29Z
+answers sha256 c712bb93f9147fe1b1ee279b7acfdb0c6594aed1306ed72a487b576ef20eeece
+counts sha256 8d9cd621ad23f07a586a3d0d69bcba03343bfe0e6f1a22d3445b29f2b6f0dc24
+ended 2026-12-31T18:08:50Z

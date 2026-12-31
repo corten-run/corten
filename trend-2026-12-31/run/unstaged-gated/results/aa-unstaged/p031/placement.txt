@@ -1,0 +1,10 @@
+comparison aa-unstaged placement 31 workload unstaged
+A base-p1504 6bcd53cdc2fae6d1e722e75c4891259ed97cc8bc7789462f3ba18a7969b4e327
+B base-p20528 370013b3f3447a7668037585e7b8259b39c4fa54ab13eb8172b3b03aeeaffb8c
+run sealed-v2-1cac92e7-2cc0-47e9-af0c-577cca2ffee3
+plan db119c4988bf6b6f195e75a8f8cc9a6f6ba9d88fef0f9a77f3050ddc712c8a9f
+seq 13
+started 2026-12-31T08:57:25Z
+answers sha256 a021d35852af9a53e9a4e77c4bb91a2e44cf89d81231edceb0696b47d8cc8dbf
+counts sha256 2148e1a0308b86d5665c850b3c7ae2502613cdc4c7d5a4cc34bcc27db6303391
+ended 2026-12-31T08:58:46Z

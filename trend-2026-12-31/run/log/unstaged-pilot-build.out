@@ -1,0 +1,10 @@
+rustc 1.100.1 (20ddd0171 2026-11-25)
+== base: 42292a84c1a119fad434e5fc0660c6e82065c2d2, 06:14:12
+warning: `placement-example` (bin "probe") generated 1 warning
+    Finished `release` profile [optimized] target(s) in 1m 05s
+base: the captured link run again without a pad, with its map, is byte-identical to the build's own binary
+base 00ff68676ef6c881c29d71aa42fac0345e5f0d10e0de04594432626a19b5393b 5928648 bytes
+base built in 66 s
+base: 0 input sections of .text aligned beyond 16 bytes
+201 binaries, no two of one side with the same sha256; placements linked and checked in 66 s
+BUILD-DONE

@@ -1,0 +1,6 @@
+model Intel(R) Xeon(R) Platinum 8358 CPU @ 2.60GHz
+microcode 0x1
+kernel 6.12.122+deb13-amd64
+os Debian GNU/Linux 13 (trixie)
+machine-id b282e0ac5517cf97ee42a83f8b72d72a3e2b289b100e8f11e689eeb4ac200cd7
+boot-id 95677980-6ec5-479c-8362-918ecbfd3f0d

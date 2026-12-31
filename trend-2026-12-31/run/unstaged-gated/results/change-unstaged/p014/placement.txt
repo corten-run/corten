@@ -1,0 +1,10 @@
+comparison change-unstaged placement 14 workload unstaged
+A base-p36880 b68ac1058c0841bf7d132ed1c92a8771de3aae9f40daff858572d1ca47ade70b
+B head-p36880 971eb1c4782d23e52eda265192202bdb3332884ec8ae5fc8937b92093d07924c
+run sealed-v2-1cac92e7-2cc0-47e9-af0c-577cca2ffee3
+plan db119c4988bf6b6f195e75a8f8cc9a6f6ba9d88fef0f9a77f3050ddc712c8a9f
+seq 51
+started 2026-12-31T09:48:41Z
+answers sha256 95fd123dc48eaf0f563ff33ec57fe2d3b774e690016c694f7c2be3e816a91a81
+counts sha256 cafa8390bc01127cb68e0d8085c001c5d1d076905fce24a0dee8f86138783dde
+ended 2026-12-31T09:50:02Z

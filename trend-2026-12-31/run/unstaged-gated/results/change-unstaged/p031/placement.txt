@@ -1,0 +1,10 @@
+comparison change-unstaged placement 31 workload unstaged
+A base-p1504 6bcd53cdc2fae6d1e722e75c4891259ed97cc8bc7789462f3ba18a7969b4e327
+B head-p1504 caf1c8ac77b904250a3585800a3cbd711828f74299166497531683a4251f7e62
+run sealed-v2-1cac92e7-2cc0-47e9-af0c-577cca2ffee3
+plan db119c4988bf6b6f195e75a8f8cc9a6f6ba9d88fef0f9a77f3050ddc712c8a9f
+seq 14
+started 2026-12-31T08:58:46Z
+answers sha256 0e6312c4e9a4ca4af2c9c5acdfa98e82fffb7ea7703c5cdea174b412270422e0
+counts sha256 a564afcb05eafb0b8130cb60797373ba487bb6b6ebec6058cde2c4789ba28a66
+ended 2026-12-31T09:00:07Z

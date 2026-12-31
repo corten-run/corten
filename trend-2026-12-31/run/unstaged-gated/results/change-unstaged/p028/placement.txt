@@ -1,0 +1,10 @@
+comparison change-unstaged placement 28 workload unstaged
+A base-p6320 eb90bd39c970e95d771fe370c0ddcb506ba795155f5533be86762ddaf4456aaf
+B head-p6320 b5759235aab7293add09c0d547abd08040c9834afdebd2f1ca56ed2de4e8a6c8
+run sealed-v2-1cac92e7-2cc0-47e9-af0c-577cca2ffee3
+plan db119c4988bf6b6f195e75a8f8cc9a6f6ba9d88fef0f9a77f3050ddc712c8a9f
+seq 6
+started 2026-12-31T08:48:04Z
+answers sha256 6b2be365ec43e64705a5176d2079ca2115b81049018f93a707867c8812c54273
+counts sha256 4741cc6d093527baf9459c0e3c8bb3c224fa22ec7e3fae17b56b7c6c6bbf259f
+ended 2026-12-31T08:49:24Z

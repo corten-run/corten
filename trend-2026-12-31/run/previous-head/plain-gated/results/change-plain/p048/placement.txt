@@ -1,0 +1,10 @@
+comparison change-plain placement 48 workload plain
+A base-p7088 85c0fd7c7a5dc672c78f47fba77cfcd4a994a8e7d5ce20b4d66374dddd31b442
+B head-p7088 2ddadcfc24df3d6259a4bd8b44965c265e99b77c3e53ff130e884e472ac93e93
+run sealed-v2-672d96a9-0f34-41a5-80da-e9d33ec23e01
+plan 7916a90c13e15af5d2326ee93c797383782a0347ae68d893c128fa92a1cf69cf
+seq 58
+started 2026-12-31T14:09:00Z
+answers sha256 7f9a76839452794f1fb6fdd709ed2d1acd8fc0662e3fc61f9bef0c5b93e1579f
+counts sha256 20661beccac8cb58f11ac6113ea903b7b2fe8dfd057be027be6e575cdac052e3
+ended 2026-12-31T14:10:21Z

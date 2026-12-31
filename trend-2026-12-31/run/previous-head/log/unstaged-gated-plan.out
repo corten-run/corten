@@ -1,0 +1,32 @@
+plan trend-2026-12-31, sha256 7916a90c13e15af5d2326ee93c797383782a0347ae68d893c128fa92a1cf69cf: base 60b9ea013ff8eb736268950fcb4b6776ce5aeced, head 28736569ef7941a16c988f1ffb4d305e9f6eb458
+sizing: K = 5: normal 158786 (the 5th), smoothed 158843 (the 5th) failing draws of 200000, against at most 10000
+sizing: K = 6: normal 169732 (the 6th), smoothed 169898 (the 6th) failing draws of 200000, against at most 10000
+sizing: K = 7: normal 177883 (the 7th), smoothed 177870 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 8: normal 105413 (the 7th), smoothed 105913 (the 7th) failing draws of 200000, against at most 10000
+sizing: K = 9: normal 120123 (the 8th), smoothed 120683 (the 8th) failing draws of 200000, against at most 10000
+sizing: K = 10: normal 133317 (the 9th), smoothed 133852 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 11: normal 67444 (the 9th), smoothed 68247 (the 9th) failing draws of 200000, against at most 10000
+sizing: K = 12: normal 80110 (the 10th), smoothed 80654 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 13: normal 34120 (the 10th), smoothed 34736 (the 10th) failing draws of 200000, against at most 10000
+sizing: K = 14: normal 42742 (the 11th), smoothed 43334 (the 11th) failing draws of 200000, against at most 10000
+sizing: K = 15: normal 51875 (the 12th), smoothed 52264 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 16: normal 21636 (the 12th), smoothed 22008 (the 12th) failing draws of 200000, against at most 10000
+sizing: K = 17: normal 27220 (the 13th), smoothed 27659 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 18: normal 10618 (the 13th), smoothed 10841 (the 13th) failing draws of 200000, against at most 10000
+sizing: K = 19: normal 13797 (the 14th), smoothed 13986 (the 14th) failing draws of 200000, against at most 10000
+sizing: K = 20: normal 17317 (the 15th), smoothed 17643 (the 15th) failing draws of 200000, against at most 10000
+sizing: K = 21: normal 6914 (the 15th), smoothed 6837 (the 15th) failing draws of 200000, against at most 10000
+sizing from pilot-unstaged of run sealed-v2-42f5687f-5cdf-4154-8894-88ce27488f9e (plan 7916a90c13e15af5d2326ee93c797383782a0347ae68d893c128fa92a1cf69cf): 100 of 100 placements read, R = 8
+eligible: yes (every placement read with all its pairs: yes; lag-1 autocorrelation r1 0.046, p 0.575; Spearman's correlation with run order rho -5.5e-2, p 0.591; zero inside -0.09% to +0.33%, the 42nd to the 59th sorted median: yes)
+placement medians: standard deviation 0.91%; Shapiro-Wilk p 0.655, Anderson-Darling p 0.750; models kept: normal and smoothed
+K = 21, the smallest from 5 to 254 at which every kept model's count of failing draws is at most 10000 of 200000 (seed 1983): normal 6914 (the 15th), smoothed 6837 (the 15th); at the K's before it: 18: normal 10618 (the 13th), smoothed 10841 (the 13th); 19: normal 13797 (the 14th), smoothed 13986 (the 14th); 20: normal 17317 (the 15th), smoothed 17643 (the 15th)
+gated unstaged: K = 21 placements (from the pilot, by the sizing rule), R = 8 recorded pairs each after one that is not, 3 s turns; comparisons aa-unstaged and change-unstaged
+thresholds: the margin (+1%, no floor): read by this run
+the A/A records no placement spread
+the bound is the 15th smallest of the 21 placement medians, the lower bound the 7th; the order is drawn from seed 2026123102
+pads p (base and head in the change, the A/A's first side): 320 15120 25824 40624 10304 21008 35808 5552 20288 30992 736 15536 26176 36880 10720 21424 36160 5904 16608 31408 1088
+pads q (the A/A's second side): 22848 12160 38336 27648 12880 2192 32464 17680 7008 33184 22496 11808 38000 27312 12528 1840 32064 17280 6592 32768 22096
+42 distinct sizes from 320 to 40624 bytes; p by 64-byte-line phase (0, 16, 32, 48): 6, 5, 5, 5, by quarter of a page: 6, 5, 6, 4; q: 8, 5, 4, 4 and 5, 6, 5, 5
+the pairs: 16 ordered combinations of the line phases of p and q; q - p mod 4096 takes 21 distinct values, 6, 5, 5, 5 by quarter of a page (at least 2 asked in each)
+inputs: sha256 48bed34b7444dd0836ace5f3eb43f3626b02d1cc8462fd61b5e8e12763df8878 over the 3 files the plan names by path (the probe's, the request script), each listed with its own
+written: [evidence directory]/run/previous-head/unstaged-gated/plan

@@ -1,0 +1,10 @@
+comparison change-unstaged placement 11 workload unstaged
+A base-p736 386a81cb10997cacca12310309e52bf4b6aa99b5039982ade0d8b0d4e3236e59
+B head-p736 0a998ed87f5e0fd723f368685fdfe13f7b0935bddd32d5b094ae7b304a5f127d
+run sealed-v2-1cac92e7-2cc0-47e9-af0c-577cca2ffee3
+plan db119c4988bf6b6f195e75a8f8cc9a6f6ba9d88fef0f9a77f3050ddc712c8a9f
+seq 3
+started 2026-12-31T08:44:04Z
+answers sha256 24f65c6bd81ee089f8013ae1db4045a2f2f96a400759deee7e5ac29dc293cf9d
+counts sha256 f33fb78d3907c7ee76b9e5a59a76248a3d6210a956d65e1012d60594572d0636
+ended 2026-12-31T08:45:24Z
