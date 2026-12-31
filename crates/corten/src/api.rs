@@ -210,7 +210,7 @@ impl<P: Prefix> Api<P> {
     /// Nor does a parameter or a catch-all (`/api/{id}`, `/api/{*rest}`) answer a path under a
     /// nested API's prefix: that API answers every path under it, with a 404 where it has no route.
     /// Only an app's API has it: what a route added by hand takes and answers is not held to
-    /// [`crate::stage::Standalone`].
+    /// [`crate::stage::Standalone`]. One served with no app takes an MCP endpoint with `Api::tools`.
     ///
     /// ```compile_fail,E0080
     /// # use corten::prelude::*;
@@ -345,6 +345,64 @@ impl<P: Prefix> Api<P> {
         methods: crate::Methods<(), impl crate::answer::AnswerKind + crate::route::__private::DataMatches<R::Data>>,
     ) -> Self {
         self.__standalone_route::<R>(methods)
+    }
+}
+
+#[cfg(feature = "agent")]
+impl<P: Prefix> Api<P, crate::Alone> {
+    /// The MCP endpoint of `tools` at `R::PATH`, for an API served with no app
+    /// ([`crate::Router::of`]), whose tools' caller is found with `state` (`()` where they read none).
+    /// In an app it is a route as any other ([`Tools::route`](crate::agent::Tools::route),
+    /// [`Api::route`]); here no route is added by hand, since nothing has checked its handlers, and an
+    /// endpoint's is Corten's own.
+    ///
+    /// ```
+    /// use corten::{agent::Tools, prelude::*, security::Policy, FromJson, Router, ToJson};
+    ///
+    /// #[corten::routes(api = Mcp, standalone)]
+    /// mod mcp {
+    ///     #[route("/mcp")]
+    ///     pub struct Mcp;
+    /// }
+    ///
+    /// #[derive(FromJson)]
+    /// struct Add {
+    ///     a: i64,
+    ///     b: i64,
+    /// }
+    ///
+    /// #[derive(ToJson)]
+    /// struct Sum {
+    ///     sum: i64,
+    /// }
+    ///
+    /// let tools = Tools::new("sums", "1").read_tool("add", "Adds two numbers", |(), add: Add| async move {
+    ///     Ok(Sum { sum: add.a + add.b })
+    /// });
+    /// let router = Router::of(Policy::new()).api(|api| mcp::api(api).tools::<mcp::Mcp, _>(tools, ()));
+    /// # let _ = router;
+    /// ```
+    ///
+    /// It takes the tools and not their route, to which a program could add a handler:
+    ///
+    /// ```compile_fail,E0308
+    /// use corten::{agent::Tools, prelude::*, security::Policy, Router};
+    ///
+    /// #[corten::routes(api = Mcp, standalone)]
+    /// mod mcp {
+    ///     #[route("/mcp")]
+    ///     pub struct Mcp;
+    /// }
+    ///
+    /// let route: Methods = Tools::<()>::new("sums", "1").route();
+    /// let router = Router::of(Policy::new()).api(|api| mcp::api(api).tools::<mcp::Mcp, _>(route, ()));
+    /// ```
+    pub fn tools<R: TypedRoute<Data = crate::route::NoData>, S: Clone + Send + Sync + 'static>(
+        self,
+        tools: crate::agent::Tools<impl crate::agent::ToolCaller<S>>,
+        state: S,
+    ) -> Self {
+        self.__standalone_route::<R>(tools.route::<S>().with_state(state))
     }
 }
 
