@@ -5,6 +5,56 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Proa, SvelteKit, nitro, FastAPI and Rust locks, 2026-12-31
+
+Comparison apps take new releases without the 72-hour wait
+([rule](../../CONTRIBUTING.md#comparison-apps)). By each release's notes or source:
+
+- **Proa** 0.4.6 to [0.4.7](https://crates.io/crates/proa/0.4.7), with proa_dsl 0.2.4 and RSJS 0.4.2
+  (2026-12-31T10:46Z to 10:52Z). `FrameworkBuilder`, which the adapter uses, now resolves its
+  handlers once and puts its middleware in one layer instead of boxing each, and a request's headers
+  are copied into the render only when something renders. What that saves was not measured. False
+  ARIA values are now written out; the adapter has only fixed `aria-label` text.
+- **SvelteKit** 3.7.0 to
+  [3.7.1](https://github.com/sveltejs/kit/releases/tag/%40sveltejs%2Fkit%403.7.1) (2026-12-31T09:23Z):
+  it checks the request method before it reads `accept` for a form action, passes the request's
+  headers on as an object and copies a page's data less often.
+- **adapter-node** 6.0.8 to
+  [6.0.9](https://github.com/sveltejs/kit/releases/tag/%40sveltejs%2Fadapter-node%406.0.9)
+  (2026-12-31T09:21Z), with adapter-server 0.3.0 (09:21Z), where its environment parsing now is. The
+  images set only `HOST`, `PORT` and, for Marketplace, `ORIGIN`, which it reads as before. An invalid
+  `XFF_DEPTH` now stops the server at startup; neither image sets it.
+- **nitro** 3.0.26122300 to
+  [3.0.26123000](https://github.com/nitrojs/nitro/releases/tag/v3.0.26123000) (2026-12-30T19:11Z), in
+  TanStack Start: matched route rules are on the event context. The other changes are for hosts,
+  tasks and development.
+- **FastAPI** 0.170.7 to [0.170.8](https://github.com/fastapi/fastapi/releases/tag/0.170.8)
+  (2026-12-30T18:54Z): a fix for OpenAPI with more than 128 parameter models, which the app does not
+  have.
+- **ntex-polling** 4.5.0 (2026-12-30T22:47Z) and **ntex-tls** 4.13.1 (19:46Z), under ntex 4.13.5,
+  which is still the newest: their changes are for kqueue and Windows, and ntex-polling drops its
+  optional `tracing` feature.
+- **async-compression** 0.4.58 (2026-12-31T04:21Z), in axum + Maud, Fullstack Leptos and both Topcoat
+  apps: fixes to its writer side.
+- **bitflags** 2.13.4 (2026-12-31T02:15Z), **syn** 3.0.14 (2026-12-30T21:58Z) and **wasm-bindgen**
+  0.2.132 with js-sys and web-sys 0.3.109 (2026-12-31T03:22Z), in all seven Rust apps.
+  **thiserror** 2.0.28 (02:50Z) is in all but axum + Maud, and **uuid** 1.30.1 (02:15Z) in both
+  Leptos apps and ntex. `cargo-leptos` takes its wasm-bindgen tool's version from the lock, so no
+  Dockerfile changes.
+
+No package is new and none adds an install script. Proa's lock loses anyhow.
+
+Still held on 2026-12-31, each by the newest release of what asks for it:
+
+- tower-http 0.6.11 in both Leptos apps while 0.7.1 is out: leptos_axum 0.8.10 asks for `^0.6`.
+  Fullstack Leptos declares 0.6 itself too, to match those layers.
+- tokio-tungstenite 0.29.0 in both Leptos and both Topcoat apps while 0.30.0 is out: axum 0.8.9 and
+  topcoat 0.12.1 ask for `^0.29`.
+- matchit 0.8.4 in both Leptos apps while 0.9.2 is out: axum 0.8.9 pins it.
+- base64 0.22.1 in Live Topcoat while 0.23.1 is out: topcoat-core 0.12.1 asks for `^0.22`.
+
+These are inputs to future builds: do not read a change in one of these rows across this date as
+Corten's or the runner's. Saved results keep theirs, and this makes no performance claim.
 ## Rust, FastAPI, Laravel and Gin apps, 2026-12-30
 
 Comparison apps take new releases without the 72-hour wait
