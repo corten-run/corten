@@ -9,7 +9,7 @@ import { expectedPage, labels } from "./records.mjs";
 import { alertCases, alertReady, alertResponse, alignNumberSpaces, comparePage, compareStyles, liveViewAlertEvent, liveViewAlertReply, liveViewPollEvent, liveViewPollReply, liveViewPollSession, navigationFinished, numericFields, numericText, observeAlertTransport, snapshotPage, styleSnapshot, submitAlert, verifyNumberSpaces } from "./check.mjs";
 import { referenceHtml } from "./reference.mjs";
 import { probeAlertCase, profile as probeProfile } from "./alert-probe.mjs";
-import { steady } from "../../scripts/steady.mjs";
+import { steady } from "../../scripts/lib/steady.mjs";
 
 test("LiveView form frames require the native root, origin, V2 types and exact unique fields", () => {
   const action = "https://localhost/marketplace/fr-FR/item_1", socket = "wss://localhost/live/websocket?vsn=2.0.0";

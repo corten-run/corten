@@ -3,7 +3,7 @@
 // Usage: node examples/deck-builder/preview-bench.mjs <base url> [baseline URL]
 import { chromium } from "@playwright/test";
 import { gzipSync } from "node:zlib";
-import { steady } from "../../scripts/steady.mjs";
+import { steady } from "../../scripts/lib/steady.mjs";
 
 const base = process.argv[2];
 if (!base) throw new Error("A base URL is required");

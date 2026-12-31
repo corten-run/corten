@@ -1,5 +1,5 @@
 // tags.mjs: reads files kept under the repository's evidence tags, for the kit's tests. The kept
-// maps and an earlier run's counts are too large to copy into bench/ (scripts/bench-size.mjs), so
+// maps and an earlier run's counts are too large to copy into bench/ (scripts/checks/bench-size.mjs), so
 // the tests read them where they are kept. A clone without the tags gets them with
 //   git fetch https://github.com/corten-run/corten.git "+refs/tags/evidence/*:refs/tags/evidence/*"
 import { execFileSync } from "node:child_process";

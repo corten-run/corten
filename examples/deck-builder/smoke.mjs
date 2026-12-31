@@ -3,8 +3,8 @@
 // Usage: node examples/deck-builder/smoke.mjs http://localhost:18487 [--autosave-only | --handoff-only | --validity-only]
 import http from "node:http";
 import { chromium, firefox, webkit } from "@playwright/test";
-import { steady } from "../../scripts/steady.mjs";
-import { stall } from "../../scripts/stall.mjs";
+import { steady } from "../../scripts/lib/steady.mjs";
+import { stall } from "../../scripts/lib/stall.mjs";
 
 const base = process.argv[2];
 if (!base) throw new Error("usage: node examples/deck-builder/smoke.mjs <base url>");

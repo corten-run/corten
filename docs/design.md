@@ -9,7 +9,7 @@ Each Choice, Rule and Limit has an anchor after its number, and a citation links
 Markdown `[design Choice 20](../design.md#choice-layout-reads)`, in code the path alone,
 `docs/design.md#choice-layout-reads`. A new item goes at the end of its list with an anchor of its
 own, so no citation moves. Removing one, or inserting one, keeps every link pointing where it did,
-but the links' text still names the old numbers: `npm run check` (`scripts/design-refs.mjs`)
+but the links' text still names the old numbers: `npm run check` (`scripts/checks/design-refs.mjs`)
 lists each one to correct, and fails on a citation by number with no link and a link to an anchor
 that is gone.
 
@@ -51,11 +51,11 @@ the commit that wrote it. An entry moves only when its evidence is taken, probed
 the pull request that moves it says how, so the next check can repeat it; an old date is the premise
 to check next. `npm run check` refuses a Choice without all three, a premise of a kind not listed
 here or a value before another kind, a Last checked entry without a date no later than today and a
-commit or versions, and Choices out of order (`scripts/choices.mjs`). A commit is cited in
+commit or versions, and Choices out of order (`scripts/checks/choices.mjs`). A commit is cited in
 backticks, another repository's as GitHub writes it (`owner/repo@sha`), and one of Corten's alone,
 on GitHub: on `main`'s history, or, when no branch keeps it, under `refs/tags/evidence/<name>`
 (usually its short name); `npm run check` fails on one that is on neither
-(`scripts/design-refs.mjs`).
+(`scripts/checks/design-refs.mjs`).
 
 The Rules and Limits below have none of the three: a Rule applies the values to code and changes
 with them, and a Limit is what Corten does not do, saying, where it is known, what would lift it
@@ -240,7 +240,7 @@ rules something out.
    classes, `<corten-live>` (its fields `source` and `applied`) and `corten/read`'s `ReadError`
    (`status` and `redirected`; its `name` is a field's first value), and each declares its fields
    and writes them only through a typedef of them (`LiveFields`, `ReadErrorFields`), so `tsc`
-   refuses a misspelled write in either; `scripts/escapes.mjs` lists the two, keyed by the tag
+   refuses a misspelled write in either; `scripts/checks/escapes.mjs` lists the two, keyed by the tag
    `customElements.define` gives `<corten-live>`, fails when the runtime, kit, template or example
    scripts gain a class or lose one, and refuses a class's public field written through a `this`
    that no cast or `@this` tag types (by assignment, `++`, `delete`, a `for` target or
@@ -252,7 +252,7 @@ rules something out.
    generates, one per view (the macro writes them) and one per typed event (`assets.rs` writes
    them), are typed by the declarations written beside them; each of the runtime's untyped `new Promise`s and `new Set()`s
    was read, and none's value is used as a type it is not; the compiler's own parser API lets
-   `scripts/escapes.mjs` inspect JSDoc and `scripts/events.mjs` compare the compiler's DOM event
+   `scripts/checks/escapes.mjs` inspect JSDoc and `scripts/checks/events.mjs` compare the compiler's DOM event
    maps with `crates/corten-macros/src/dom.rs` without a separate parser dependency. Since 7.1
    that API is released under `typescript/sync`, `typescript/fs` and `typescript/ast`, no longer
    under `typescript/unstable/` (only `typescript/wasm` is marked experimental); 7.0 to 7.1 still
@@ -276,7 +276,7 @@ rules something out.
    could carry in place of JSDoc; or a script needs a check `checkJs` cannot give with a JSDoc type
    (an object built up a property at a time that cannot be written as a literal or a typed value);
    or a component or the runtime has a hand-written class beyond the two that
-   `scripts/escapes.mjs` lists, or one of those writes a field other than through its typedef, or a
+   `scripts/checks/escapes.mjs` lists, or one of those writes a field other than through its typedef, or a
    function called with `new` sets properties it does not declare, or a function reads
    `arguments`; or TypeScript stops reading a JSDoc form the scripts use (7.0 dropped several,
    among them `@enum`, `@class`, Closure function types, a bare `?` or postfix `!`, and a value written where a type belongs, none of
@@ -285,7 +285,7 @@ rules something out.
    or TypeScript commits to keeping them compatible across minor releases (then a version range
    could replace the exact pin); or the
    `@typescript/typescript-<platform>-<arch>/lib/lib.dom.d.ts` package layout that
-   `scripts/events.mjs` resolves through the root compiler changes; or the runtime or kit
+   `scripts/checks/events.mjs` resolves through the root compiler changes; or the runtime or kit
    needs a DOM type unavailable at the TypeScript 6.0 minimum (CI checks both 6.0.3 and 7.1.2),
    or TypeScript changes the checked-JavaScript inference differences at that minimum.
 
@@ -300,7 +300,7 @@ rules something out.
    (five typed `Event` that lib.dom types more narrowly; `formdata` and `securitypolicyviolation`
    now take theirs, and an element's `error`, `abort` and `progress` were probed as plain `Event`s
    in Chromium 156, Firefox 157 and WebKit 27.2; a media element's `resize` is one in the HTML
-   standard's event table, not probed), held by `scripts/events.mjs`
+   standard's event table, not probed), held by `scripts/checks/events.mjs`
    ([#1072 A formdata handler cannot take its FormDataEvent: the event map types formdata as Event, so since the handler check a lib.dom-typed handler does not compile](https://github.com/corten-run/corten/issues/1072));
    2026-11-10, JSDoc against TypeScript source at `c480d006` with TypeScript 5.9.3: deck-builder's
    and seller-desk's largest scripts converted by TypeScript's own JSDoc-to-annotation fix (148
@@ -318,7 +318,7 @@ rules something out.
    `rg` for `arguments` (only in comments)
    ([#1040 Reassess JSDoc versus TypeScript for component scripts using measured safety and authoring tradeoffs](https://github.com/corten-run/corten/issues/1040));
    2026-11-14, TypeScript 7.0.2 on `4cbc5e627` and the change: `tsc -p jsconfig.json`, including
-   every `@ts-expect-error` in `scripts/typecheck-fixture.js`, passes. Moving the compiler reopens
+   every `@ts-expect-error` in `scripts/checks/typecheck-fixture.js`, passes. Moving the compiler reopens
    the compiler premise, not the authoring format: the known inference limits above remain
    reasons for precise JSDoc, not a serving-time syntax pass. Three sequential wall-time
    runs on the same workstation: 5.9.3 took 4.532, 3.697 and 4.178 s, and 7.0.2 took 1.389, 1.064
@@ -342,7 +342,7 @@ rules something out.
    and its alias lookup is confined to the checkout supplying `crates/corten/js`, never a
    registry dependency or arbitrary ancestor. The escape scan parses all files in one native
    session rather than starting a process per file. Three sequential wall-time runs of
-   `node scripts/escapes.mjs` before batching: 9.392, 8.134, 8.427 s, after: 2.431, 2.337,
+   `node scripts/checks/escapes.mjs` before batching: 9.392, 8.134, 8.427 s, after: 2.431, 2.337,
    2.255 s (medians 8.427 and 2.337 s on the same workstation, not controlled for load);
    2026-11-14, at `630ceb703` and the change: external TypeScript 6.0.3 and pinned 7.0.2
    run on `jsconfig.json`, including the runtime and kit (both pass). CI now installs 6.0.3
@@ -356,14 +356,14 @@ rules something out.
    2026-11-20, at `cdd1525e0` and the measured head `60f89ec39`: separating the benchmark
    parser let the root move to 7.0.2 and removed the compiler alias and CLI lookup for it;
    2026-11-22, at `06d7a766a` and the change, with TypeScript 6.0.3 and 7.0.2 on `jsconfig.json`:
-   the scripts it checks, searched for a class with 7.0.2's parser (`scripts/escapes.mjs`), have
+   the scripts it checks, searched for a class with 7.0.2's parser (`scripts/checks/escapes.mjs`), have
    `<corten-live>` and `ReadError`, besides the typing fixture's two and the declarations of
    generated classes. As written there, a misspelled `status` in `ReadError`'s constructor
    failed only at the fixture's typed read of it (TS2551), and a misspelled `redirected`, or
    either of `<corten-live>`'s two writes misspelled, passed on both. Written through a typedef,
    each of the four misspellings is refused at the write (TS2551) on both, a misspelled field
    declaration at each cast (TS2352), and a plain `this.` write is still accepted by `tsc`, so
-   `scripts/escapes.mjs` refuses one (its test writes it each of those ways, and restoring either
+   `scripts/checks/escapes.mjs` refuses one (its test writes it each of those ways, and restoring either
    class's plain write fails the scan at that line). `tsc` also accepted
    `Object.assign(this, { redirecetd: redirected })` in `ReadError`'s constructor, after which a
    redirect's error had `redirected` false, and the scan refuses that form too. 7.0.2 refused the fields declared with no value
@@ -407,7 +407,7 @@ rules something out.
 
    Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
    Linux), `style-src 'self'` blocked an inline style and an invalid `@property` value fell back to
-   its registered initial value. All 79 `scripts/css-scan.mjs` cases passed, with Firefox now keeping
+   its registered initial value. All 79 `scripts/lib/css-scan.mjs` cases passed, with Firefox now keeping
    the two declarations with a brace-wrapped `var()` name as WebKit does;
    2026-11-18, CSS rule, declaration and priority boundaries in the shared
    stylesheet fixture against constructed and external sheets in Chromium 159, Firefox 159
@@ -5220,7 +5220,7 @@ rules something out.
     the Navigation API, so the former `navigation.d.ts` is removed: only `NavigateEvent.info`
     is narrowed to the runtime's own symbol-keyed `Info` at the listener boundary. The shared
     `RuntimeNavigateEvent` typedef also types `startedBy`, so its separately annotated event
-    cannot restore the DOM's unchecked `info`. `scripts/navigation-types.test.mjs` compiles
+    cannot restore the DOM's unchecked `info`. `scripts/checks/navigation-types.test.mjs` compiles
     misspelled source-property reads inside both functions in memory and requires TS2339,
     without exporting the runtime's private symbol keys for a fixture. The DOM's
     `NavigationResult` dictionary has optional fields; `go` asserts both returned promises,
@@ -5230,7 +5230,7 @@ rules something out.
     format's function is `(value: never) => string`, its branches typed. Typing the Navigation
     API's `info` found a read the checker had not seen: the place a `data-keep-place`
     navigation returns to was read when it could be `null`, kept safe only by the element
-    lookup before it, now checked. `scripts/escapes.mjs` (in `npm run check`) reads those
+    lookup before it, now checked. `scripts/checks/escapes.mjs` (in `npm run check`) reads those
     files with TypeScript's parser and fails on an `any` (or JSDoc's `*` or `?`) in a JSDoc type
     or a declaration file, and on a `@ts-ignore`, `@ts-nocheck` or `@ts-expect-error` comment,
     which belong to the typing fixtures. An implicit `any` (what `JSON.parse` returns, used as it is) is not found
@@ -5283,7 +5283,7 @@ rules something out.
     changes, which ends the limit above.
 
     Last checked: 2026-11-11, the sizes against `27530e82` (esbuild 0.28.2 and terser 5.51.2) and
-    `scripts/escapes.mjs` on the change; 2026-11-10, TypeScript 5.9.3 on `560c4cf7` and the change
+    `scripts/checks/escapes.mjs` on the change; 2026-11-10, TypeScript 5.9.3 on `560c4cf7` and the change
     (the explicit-`any` count, 26 and 0); 2026-11-08, TypeScript
     6.0.3 on the change, which checks clean, and the timings in Chromium 156 (Playwright 1.64.1),
     again on 2026-11-09; 2026-11-14, reopened for TypeScript 7.0.2 on `4cbc5e627` and the change:
@@ -7415,7 +7415,7 @@ rules something out.
 
     Last checked: 2026-12-14, in Chromium 160, Firefox 162 and WebKit 27.2 (Playwright 1.66.0 on
     Linux), the 825 top-level cases in `patch-parsing.json` parsed in a template as expected for each
-    engine, and all 87 `scripts/markup-scan.mjs` cases passed;
+    engine, and all 87 `scripts/lib/markup-scan.mjs` cases passed;
     2026-11-19, for the whole-patch send boundary: on Rust 1.89.0 and stable 1.99.1,
     a cross-crate probe with a lazy constant passed `cargo check` and reported the lost `<tr>`
     at its macro invocation under `cargo build`. A generic `Patch` caller and reference, optional,
@@ -7526,12 +7526,12 @@ rules something out.
     `</input>` before its control the browsers ignore; 2026-11-16, the same check of the 795 shapes
     there on `2ae79c0a5`, among them a `<col>` the patch ends in before its `>`, an `<image>` read
     as an `<img>` and a `<div>` in a `<p>`, and of the 3,000 patches of
-    `scripts/patch-generated.json` (seed 1409), where the debug check reported a loss only in an
+    `scripts/lib/patch-generated.json` (seed 1409), where the debug check reported a loss only in an
     engine that loses something and, where one did, reported it or stopped; 2026-11-16, the same
     check of the 802 shapes there on `81d83650e`, among them a doctype a quoted `>` ends early, a
     `<form>` holding only `&#32;` after a `<tr>`, kept, names past ASCII, and a `<template>`'s
     `<form>` holding a `<label>` after a `<td>`, moved out of it in every engine, and of the 3,000
-    patches of `scripts/patch-generated.json` (seed 1409, now with characters past ASCII, character
+    patches of `scripts/lib/patch-generated.json` (seed 1409, now with characters past ASCII, character
     references, NUL and doctypes, compared with their text and the id check's verdict), with the
     same result and the id check reporting only what an engine's parse shows at its top level;
     2026-11-16, the same check of the 819 shapes there on `80e9fa8f8`, among them a `<form>`
@@ -7539,7 +7539,7 @@ rules something out.
     `encoding` is `text&#x2F;html`, an HTML integration point, an `<a>` in an `<a>` across a
     `<foreignObject>`, which closes the outer one, and a `<template>` in an `<mi>` after a
     `<tbody>`, past which Firefox alone reads the rest as a body's, and of the 3,000 patches of
-    `scripts/patch-generated.json` (now with forms holding a tag the patch ends in), with the same
+    `scripts/lib/patch-generated.json` (now with forms holding a tag the patch ends in), with the same
     result; 2026-11-17, the same check of the 824 shapes there on `7f9cb8ad8`, among them a loss
     found before a start tag the patch ends in, kept, and a `<select>` in a `<foreignObject>` or
     `<mi>` after a `<tr>`, past which every engine, Firefox 157 included, keeps a later row, and of
@@ -9229,7 +9229,7 @@ rules something out.
     new member of a workspace whose lock held `itoa` 1.0.0: `cargo generate-lockfile` moved it to
     1.0.19, `cargo update --workspace` kept 1.0.0, and for a standalone app with no lock the two
     wrote identical locks; 2026-11-20, each image's one build read as a locked release build by
-    `scripts/images.test.mjs`, and card-market's timed recipe as a locked fetch and build by
+    `scripts/checks/images.test.mjs`, and card-market's timed recipe as a locked fetch and build by
     `bench/fullstack/builds.test.mjs`, at `d8832da25`; 2026-11-20, the starter's image read by
     the same test as two `RUN`s, each in its one shape: the install of the `corten` command,
     locked, and the build, `cargo build` or `corten build`, locked either way, at `99c6ccc85`
@@ -18383,13 +18383,13 @@ rules something out.
 11. <a id="rule-no-unsafe"></a>Corten's own code has no `unsafe`. Every library, proc-macro, binary
     and build-script root of a member under `crates/` has `#![forbid(unsafe_code)]`, which no
     `allow` in the crate or its manifest and no `-A unsafe_code` (in `RUSTFLAGS` or
-    `.cargo/config.toml`) can override; `npm run check` enforces it (`scripts/no-unsafe.mjs`, which
+    `.cargo/config.toml`) can override; `npm run check` enforces it (`scripts/checks/no-unsafe.mjs`, which
     needs cargo). The check takes the members and each target's kind and root file from
     `cargo metadata --no-deps`, and fails when such a root lacks the `forbid` on a line of its own,
     when a member under `crates/` has no such root, when no member is under `crates/`, when a
     workspace member has no package, or when a target is of a kind it does not know. Its tests read
     recorded metadata and fail when it no longer matches the workspace, saying to write it again
-    with `node scripts/no-unsafe.mjs --record`. Its limits: it does not parse Rust, so a `forbid`
+    with `node scripts/checks/no-unsafe.mjs --record`. Its limits: it does not parse Rust, so a `forbid`
     line inside a comment or string literal passes it; and a build flag or configuration that caps
     lints (`--cap-lints allow` or `warn`, `--force-warn unsafe_code`) gets past any source
     attribute, the `forbid` included. Tests, examples and the other targets are covered only by
@@ -18486,7 +18486,7 @@ by design; where it is known, a limit says what would lift it or why it is so.
    Firefox, unlike the standard and the other engines, reads the rest of the patch as a body's. There it
    reports a loss found before and otherwise logs a warning naming where it stopped, so markup
    written through `raw` is checked only as far as these rules reach, and what a patch loses after
-   one of them is found by neither the check nor `html!`. `scripts/patch-generated.json` holds
+   one of them is found by neither the check nor `html!`. `scripts/lib/patch-generated.json` holds
    the check to these rules in 3,000 patches generated from a fixed seed (with characters past
    ASCII in names, values and text, character references, doctypes and text at the top level),
    which the smoke parses in all three engines, text included: it reports a loss only where an

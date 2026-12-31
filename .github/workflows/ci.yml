@@ -117,7 +117,7 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/patch/')
         env:
           PATCH_SHA: ${{ inputs.candidate }}
-        run: bash scripts/ci-patch-tip.sh
+        run: bash scripts/ci/patch-tip.sh
 
   patch-preflight:
     needs: [main-tip, rust, msrv, browser]
@@ -140,7 +140,7 @@ jobs:
       - name: Recheck the candidate after CI
         env:
           PATCH_SHA: ${{ inputs.candidate }}
-        run: bash scripts/ci-patch-tip.sh
+        run: bash scripts/ci/patch-tip.sh
 
   # Whether a pull request changes only changelog notes and files under bench/ that no Rust job and
   # no example's browser test reads. What they do read there is its Rust sources (corten fmt) and
@@ -345,7 +345,7 @@ jobs:
       - name: Verify the matching workspace crates from their package tarballs
         shell: bash
         run: |
-          cargo metadata --locked --no-deps --format-version 1 | node scripts/package-versions.mjs
+          cargo metadata --locked --no-deps --format-version 1 | node scripts/ci/package-versions.mjs
           CARGO_TARGET_DIR="$RUNNER_TEMP/publish" cargo publish --workspace --dry-run --locked
 
   # The tests again in release, with debug assertions off: what a deployed app runs, and the tests
@@ -545,9 +545,9 @@ jobs:
       # bench/ only. The two benchmark groups run in it as in any other.
       EXAMPLES: ${{ needs.scope.outputs.bench_only == 'true' && !startsWith(matrix.group, 'benchmark-') && 'skip' || 'run' }}
     steps:
-      # npm run check resolves every commit the Markdown cites (scripts/design-refs.mjs), so the group
+      # npm run check resolves every commit the Markdown cites (scripts/checks/design-refs.mjs), so the group
       # that runs it takes the whole history, and with it every tag: refs/tags/evidence/<sha> keeps a
-      # cited commit no branch has. scripts/bench-size.mjs reads every commit between its base and the
+      # cited commit no branch has. scripts/checks/bench-size.mjs reads every commit between its base and the
       # tip and refuses a shallow clone. For PRs, the apparatus group needs both merge parents to
       # prove its scope. On other events the other groups take one commit and run everything.
       - uses: actions/checkout@v7
@@ -563,7 +563,7 @@ jobs:
         env:
           CORTEN_BENCH_SIZE_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          decision=$(node scripts/ci-workload-scope.mjs) || decision=run
+          decision=$(node scripts/ci/workload-scope.mjs) || decision=run
           if [ "$decision" = skip ]; then
             echo "decision=skip" >> "$GITHUB_OUTPUT"
           else
@@ -623,11 +623,11 @@ jobs:
             *) base= ;;
           esac
           if [ -z "$base" ]; then
-            echo "::error::no base for scripts/bench-size.mjs on a $GITHUB_EVENT_NAME event; give it one in .github/workflows/ci.yml"
+            echo "::error::no base for scripts/checks/bench-size.mjs on a $GITHUB_EVENT_NAME event; give it one in .github/workflows/ci.yml"
             exit 1
           fi
           echo "CORTEN_BENCH_SIZE_BASE=$base" >> "$GITHUB_ENV"
-      # scripts/no-unsafe.mjs reads the workspace with cargo metadata.
+      # scripts/checks/no-unsafe.mjs reads the workspace with cargo metadata.
       - name: Rust for npm run check
         if: contains(env.PARTS, ' npm-check ')
         run: rustup toolchain install stable --profile minimal && rustup default stable
@@ -637,7 +637,7 @@ jobs:
       - name: Benchmark workload fixtures
         if: contains(env.PARTS, ' npm-check ')
         run: |
-          decision=$(node scripts/ci-workload-scope.mjs) || decision=run
+          decision=$(node scripts/ci/workload-scope.mjs) || decision=run
           if [ "$decision" = skip ]; then
             echo "Only listed framework or example test drivers and their allowed companions changed."
           else
@@ -677,11 +677,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PLAYWRIGHT_BASE: ${{ steps.apparatus-base.outputs.base }}
         run: |
-          if ! key=$(bash scripts/benchmark-evidence-tools.sh input-key "$PLAYWRIGHT_BASE"); then
+          if ! key=$(bash scripts/ci/benchmark-evidence-tools.sh input-key "$PLAYWRIGHT_BASE"); then
             echo 'Benchmark Evidence artifact key unavailable; using signed Git source'
             exit 0
           fi
-          node scripts/ci-apparatus-tools.mjs "$key"
+          node scripts/ci/apparatus-tools.mjs "$key"
       - name: Download the verified main-run Git install
         id: apparatus-download
         if: contains(env.PARTS, ' group-apparatus ') && steps.apparatus-install.outputs.artifact != ''

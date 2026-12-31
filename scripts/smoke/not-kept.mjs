@@ -1,4 +1,4 @@
-import { steady } from "../steady.mjs";
+import { steady } from "../lib/steady.mjs";
 import { base, check, driverStep, skip, withContext, withCleanup, openPage } from "./helpers.mjs";
 
 /** What a statement says (`/smoke/kept`, `statement_of`). */

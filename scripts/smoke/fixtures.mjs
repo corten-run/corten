@@ -1,4 +1,4 @@
-import { retrying } from "../steady.mjs";
+import { retrying } from "../lib/steady.mjs";
 import { base, check, driverStep, openOwnedContext, openPage, preservePendingRequests, reportChecksAfter, seen, watchRoute, watchlistBrowserBug, withCleanup, withPage } from "./helpers.mjs";
 
 /** @template T @param {import("@playwright/test").Page} page @param {string} name @param {string} match
@@ -15,7 +15,7 @@ function withProbeRoute(page, name, match, handler, run) {
 
 /** @param {import("@playwright/test").Browser} browser */
 export async function openWatchlist(browser) {
-  // A console error the browser logs for its own bug (scripts/browser-bugs.mjs) is not the page's.
+  // A console error the browser logs for its own bug (scripts/lib/browser-bugs.mjs) is not the page's.
   const bug = watchlistBrowserBug(browser);
   // A navigation Chromium aborts gives way to its error page, which would interrupt a retry made at
   // once (#839). The smoke's retry is for ERR_NETWORK_CHANGED, which a test cannot make; an abort it

@@ -3346,7 +3346,7 @@ fn the_hand_written_declarations_are_the_generated_ones() {
 }
 
 /// The strings handlers write, as the runtime's parser expects them (`wire.json`, which
-/// `scripts/wire.mjs` parses with the runtime's own parser).
+/// `scripts/checks/wire.mjs` parses with the runtime's own parser).
 #[cfg(feature = "json")]
 #[test]
 fn handlers_write_the_shared_wire_vectors() {

@@ -264,7 +264,7 @@ answer on every keystroke, keep the two small: the arithmetic in one pure functi
 the JavaScript one in a `script!` module that imports nothing (`refund.js`, which the
 component's script imports as `./refund.js`), and one table of cases a test runs through both.
 `corten check` runs the tests, so a change to one side that misses the other fails it; Corten
-checks its own formats against the server's the same way (`scripts/format.mjs`). The test runs
+checks its own formats against the server's the same way (`scripts/checks/format.mjs`). The test runs
 `node`, so it needs Node on the `PATH` of every machine that runs `cargo test` (CI included).
 
 The helper is the same module the browser uses, not a test copy:
@@ -1180,7 +1180,7 @@ ISO text), in UTC unless `.zone(Offset::hours(-5))`, and `t.js().percent(2)` a `
 `t.js().change(2)` is one that writes as `t.change(ratio, 2)` does). A format of the wrong kind does not compile
 at the call. Each is sent in `data-on` as the locale's separators, templates and names, and the
 runtime writes with the server's algorithm, so the text a script writes is the text the server
-rendered (`scripts/format.mjs` checks the two on every case), not what the browser's `Intl`
+rendered (`scripts/checks/format.mjs` checks the two on every case), not what the browser's `Intl`
 writes, which differs by browser and version. A zone with daylight saving time has no fixed
 offset to send: write those dates on the server.
 

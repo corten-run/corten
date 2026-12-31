@@ -2,8 +2,8 @@
 // other, a third bids without JavaScript, and the house ends the lot.
 // Usage: node examples/auction-room/smoke.mjs http://localhost:18486 <house key>
 import { chromium } from "@playwright/test";
-import { steady } from "../../scripts/steady.mjs";
-import { stall } from "../../scripts/stall.mjs";
+import { steady } from "../../scripts/lib/steady.mjs";
+import { stall } from "../../scripts/lib/stall.mjs";
 
 const [base, houseKey] = process.argv.slice(2);
 if (!base || !houseKey) throw new Error("usage: node examples/auction-room/smoke.mjs <base url> <house key>");

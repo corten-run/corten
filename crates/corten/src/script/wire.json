@@ -1,5 +1,5 @@
 {
-  "//": "The data-on wire format, shared by both sides: script/tests.rs checks that handlers write each attr (HTML-unescaped; corten-ui's tests check the cases it writes), and scripts/wire.mjs that the runtime's parser (crates/corten/js/on.js) reads it as parsed.",
+  "//": "The data-on wire format, shared by both sides: script/tests.rs checks that handlers write each attr (HTML-unescaped; corten-ui's tests check the cases it writes), and scripts/checks/wire.mjs that the runtime's parser (crates/corten/js/on.js) reads it as parsed.",
   "cases": [
     {
       "name": "a ref",

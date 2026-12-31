@@ -84,7 +84,7 @@ async function run(repo, { failRun = 1, failRemove = false, failNetwork = false,
       for (const file of [checkerPath, "bench/marketplace/contract.mjs", "bench/marketplace/records.mjs",
         "bench/marketplace/labels.json", "bench/marketplace/reference.mjs", "bench/catalog/check.mjs",
         "bench/catalog/contract.mjs", "bench/catalog/group.mjs", "bench/catalog/record-attempt.mjs",
-        "bench/fullstack/inventory.mjs", "bench/fullstack/passes.mjs", "bench/workloads/registry.mjs", "scripts/steady.mjs"]) {
+        "bench/fullstack/inventory.mjs", "bench/fullstack/passes.mjs", "bench/workloads/registry.mjs", "scripts/lib/steady.mjs"]) {
         const target = join(repo, file);
         mkdirSync(dirname(target), { recursive: true });
         copyFileSync(new URL(file, sourceRoot), target);

@@ -4,7 +4,7 @@ import { appendFileSync } from "node:fs";
 
 // Every Catalog and Evidence job sets up Node from .node-version.
 const tooling = [".node-version", "package.json", "package-lock.json", ".dockerignore", ".gitattributes", ".gitignore",
-  "scripts/benchmark-scope.mjs", "scripts/steady.mjs"];
+  "scripts/benchmark-scope.mjs", "scripts/lib/steady.mjs"];
 const rustInputs = ["Cargo.toml", "Cargo.lock", ".cargo", "rust-toolchain", "rust-toolchain.toml", "crates"];
 const kernelInputs = [...tooling, ".github/workflows/benchmark-evidence.yml", "bench", "scripts"];
 // Client Heavy binds committed framework inputs. Keep guides and shared tooling in Evidence scope too.
@@ -34,7 +34,7 @@ export function selectEvidence(paths) {
 export function selectKernel(paths) {
   // The watchlist smoke helpers and the author-side Request Cost reader are portable inputs.
   return paths === undefined || paths.some(path => matches(path, kernelInputs) && !path.startsWith("scripts/smoke/")
-    && path !== "scripts/request-cost-record.mjs" && path !== "scripts/contributor/request-cost-record.test.mjs");
+    && path !== "scripts/request-cost-record.mjs" && path !== "scripts/request-cost-record.test.mjs");
 }
 
 export function selectRequestCost(paths) {
@@ -156,7 +156,7 @@ if (import.meta.main) {
   } else {
     const paths = await eventPaths(process.env, undefined, process.env, options);
     if (workflow === "catalog") {
-      const { selectCatalog } = await import("./catalog-scope.mjs");
+      const { selectCatalog } = await import("./ci/catalog-scope.mjs");
       const { apps, json } = selectCatalog(JSON.parse(PARITY_APPS), paths, catalogScopeInputs);
       appendFileSync(GITHUB_OUTPUT, `apps=${JSON.stringify(apps)}\njson=${json}\n`);
     } else if (workflow === "evidence") {

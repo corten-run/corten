@@ -26,6 +26,9 @@ examples/ui-gallery/ corten-ui and every UI kit component; smoke.mjs tests them 
 examples/corten-site/ Corten's own site, a page that demonstrates itself, with the files that deploy it; smoke.mjs tests it
 docs/              Guides (docs/guide), design decisions and limits, surfaces (architecture.md)
 skills/corten/     The agent skill for building apps on Corten
+scripts/           Commands people type, and two files whose paths main's CI reads (benchmark-scope.mjs, benchmark-evidence-git.sh)
+  checks/            What npm run check runs over the repository
+  ci/                What only a workflow runs
 bench/fullstack/     Historical marketplace implementations and diagnostic scripts; localization work differs
 bench/marketplace/   Equivalent-localization marketplace v2, the nightly workload from official r17
 bench/catalog/       Optional locale-neutral record detail and JSON diagnostic, with a separate baseline
@@ -261,7 +264,7 @@ keep the harness, Corten's root-context build and both JSON jobs, but do not sel
 app builds. Changes to the workload registry still select all adapters.
 Browser CI omits the workload fixture suite, Marketplace browser oracle and
 native workload apparatus on a pull request only when the verified merge diff changes one or more
-of the three exact test drivers in `scripts/ci-workload-scope.mjs` and no other files except
+of the three exact test drivers in `scripts/ci/workload-scope.mjs` and no other files except
 optional changelog notes or the no-JavaScript Watchlist driver's own unit test with that driver.
 It still runs the ordinary Rust and example-browser gates and remaining host fixture checks.
 The Fullstack guide and the
@@ -322,16 +325,17 @@ digits, `_`, `.` and `-`). The registry volume, `corten-cargo`, holds only downl
 is shared. When you remove a checkout, remove its two volumes too.
 
 For a new contributor-tool test that runs on any checkout without extra setup, put a
-`*.test.mjs` file directly in `scripts/contributor/`. `npm run check` runs those files
-without a change to `package.json`. Keep tests that need a browser, Docker, a particular
-platform or a benchmark fixture in the suite that provides it.
+`*.test.mjs` file beside what it tests in `scripts/checks/` (what `npm run check` runs),
+`scripts/ci/` (what only workflows run) or `scripts/lib/` (what other scripts import).
+`npm run check` runs those files without a change to `package.json`. Keep tests that need a
+browser, Docker, a particular platform or a benchmark fixture in the suite that provides it.
 
 For portable smoke tests that use stand-ins rather than launching a browser, name the file
 `scripts/smoke/<name>.unit.test.mjs`. The same command picks it up without a manifest edit.
 Keep browser-backed smoke tests in their browser job.
 
 `npm run check` fails on a commit the Markdown cites that is not on the checkout's history or
-under `refs/tags/evidence/` (`scripts/design-refs.mjs`), so it needs the whole history and those
+under `refs/tags/evidence/` (`scripts/checks/design-refs.mjs`), so it needs the whole history and those
 tags, which keep cited commits no branch has. A plain `git clone` of corten-run/corten has both,
 but a fork's clone may lack the tags, and `git fetch` brings a new one only with `--tags`; when
 the check names a commit, run
@@ -490,11 +494,11 @@ Name and bound browser-driver setup and cleanup calls. Put a case's private page
 context with `withPage`; remove its routes before closing it, even when the check fails. A case
 using a shared page should remove only its own fixtures, not close the shared page.
 
-A browser smoke that goes five minutes without reporting progress stops itself (`scripts/stall.mjs`),
+A browser smoke that goes five minutes without reporting progress stops itself (`scripts/lib/stall.mjs`),
 printing the last check or named step and, for the runtime's smoke, the requests still loading.
 Give a new smoke script's `check` the same watchdog. A long check made of individually bounded
 steps can report their names as it advances, as the Watchlist startup probes do; this does not
-extend any step's own timeout. Each smoke launches its browser through `steady` (`scripts/steady.mjs`), which
+extend any step's own timeout. Each smoke launches its browser through `steady` (`scripts/lib/steady.mjs`), which
 retries a page's `goto` or `reload` once on `net::ERR_NETWORK_CHANGED` alone: Chromium aborts a
 navigation when Docker changes the machine's network interfaces, which says nothing about the app.
 A resource the page loads can be aborted the same way, and the page's console listeners are not
@@ -782,12 +786,12 @@ A benchmark's `.gitignore` keeps part of its default raw output out of `git add`
 The standalone round packer is retired. Catalog, Marketplace, Live Delivery and Recoverable Live
 ignore their results directories. An output path given explicitly is used as given.
 
-`npm run check` runs `scripts/bench-size.mjs`, which keeps raw data out of what a pull request
+`npm run check` runs `scripts/checks/bench-size.mjs`, which keeps raw data out of what a pull request
 merges. It does not publish, fetch or verify an archive.
 
 1. A file under `bench/` whose name ends in `.tar`, `.tgz`, `.gz`, `.xz`, `.zst`, `.bz2`,
    `.zip` or `.7z` (in any case), or that is larger than 256 KiB, fails unless
-   `scripts/bench-size.allow` lists its path with its exact blob ID. The name is matched, not the
+   `scripts/checks/bench-size.allow` lists its path with its exact blob ID. The name is matched, not the
    contents: an archive under another name is not necessarily found by the check, and review has to.
    Source documentation has no byte limit: a regular `.md` or `.markdown` file (in any case)
    containing UTF-8 text without NUL bytes is exempt outside `results/` and `evidence/` directories. Those
@@ -804,7 +808,7 @@ merges. It does not publish, fetch or verify an archive.
    keeps them all: a file added in one commit and deleted or shrunk in the next still fails, and
    the problem names the commit.
 4. A dependency lock file larger than 256 KiB is source input, not output. It passes only at a
-   path listed in `LOCKS` in `scripts/bench-size.mjs` (today the Fullstack Laravel and Nuxt locks
+   path listed in `LOCKS` in `scripts/checks/bench-size.mjs` (today the Fullstack Laravel and Nuxt locks
    and the Live Laravel lock), and only when it and the manifest `LOCKS` names are regular files
    in the same directory of the same commit (a directory, submodule or symbolic link named like the
    manifest does not count), in every commit the pull request brings that changes either of them.
@@ -848,7 +852,7 @@ establish a general ranking.
 
 1. One change per pull request, with a test for each behavior: a Rust test, a `compile_fail`
    doctest for a compile-time guarantee, an `@ts-expect-error` line in
-   `scripts/typecheck-fixture.js` for a typing guarantee, and a browser smoke check for anything
+   `scripts/checks/typecheck-fixture.js` for a typing guarantee, and a browser smoke check for anything
    the runtime does.
 2. A change to rendering, the runtime or the request path is measured before and after, with
    the number that can see the change:

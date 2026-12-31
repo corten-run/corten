@@ -11,7 +11,7 @@ import { selectedApps } from "../workloads/registry.mjs";
 import { configurationNames } from "./contract.mjs";
 import { depInputs, compilerSourcePath, cargoMetadata, collectCompiler } from "./compiler.mjs";
 import { vendorConfiguration } from "./build.mjs";
-import { fixtureGitEnv, withFixtureGitEnv } from "../../scripts/fixture-git.mjs";
+import { fixtureGitEnv, withFixtureGitEnv } from "../../scripts/lib/fixture-git.mjs";
 import { captureExecutable, executableBytes } from "./launch.mjs";
 
 // All fixtures here are collector unit inputs, NOT saved native framework evidence.

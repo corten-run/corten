@@ -1,6 +1,6 @@
 // @ts-check
 // The `data-on` wire format: what `on:click={js::confirm(event, dialog)}` prints and the runtime
-// reads. No DOM here, so `scripts/wire.mjs` checks this parser against the strings the Rust side
+// reads. No DOM here, so `scripts/checks/wire.mjs` checks this parser against the strings the Rust side
 // writes (`crates/corten/src/script/wire.json`). Bundled into dist/corten.js.
 
 /**

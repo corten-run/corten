@@ -1019,7 +1019,7 @@ export {};
     }
 
     /// A `#[local]` property is declared on the class, which reads and writes it, and as `never` in
-    /// the data `fill`, `keyOf` and `rows().push` take: `scripts/typecheck-fixture.js` checks a row's
+    /// the data `fill`, `keyOf` and `rows().push` take: `scripts/checks/typecheck-fixture.js` checks a row's
     /// data with it does not compile, written in the call or not.
     #[test]
     fn a_local_property_is_the_class_s_and_not_the_data_s() {

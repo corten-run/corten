@@ -100,7 +100,7 @@ jobs:
         with:
           node-version-file: .node-version
       - name: Check strict APT retry against a signed loopback repository
-        run: python3 scripts/benchmark-evidence-apt.test.py --helper bench/fullstack/apps/aspnet-aot/apt-update.sh
+        run: python3 scripts/ci/benchmark-evidence-apt.test.py --helper bench/fullstack/apps/aspnet-aot/apt-update.sh
       - name: Find a matching signed Git install on main
         id: main-tools
         if: >-
@@ -110,17 +110,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          base=$(bash scripts/benchmark-evidence-tools.sh base)
+          base=$(bash scripts/ci/benchmark-evidence-tools.sh base)
           printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
-          key=$(bash scripts/benchmark-evidence-tools.sh input-key "$base")
+          key=$(bash scripts/ci/benchmark-evidence-tools.sh input-key "$base")
           printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
-          node scripts/ci-apparatus-tools.mjs "$key"
+          node scripts/ci/apparatus-tools.mjs "$key"
       - id: export
         if: steps.main-tools.outputs.artifact == ''
         continue-on-error: true
         env:
           RESOLVED_PLAYWRIGHT_BASE: ${{ steps.main-tools.outputs.base }}
-        run: bash scripts/benchmark-evidence-tools.sh export "$RUNNER_TEMP/evidence-git" "$RESOLVED_PLAYWRIGHT_BASE"
+        run: bash scripts/ci/benchmark-evidence-tools.sh export "$RUNNER_TEMP/evidence-git" "$RESOLVED_PLAYWRIGHT_BASE"
       - id: upload
         if: steps.export.outcome == 'success'
         continue-on-error: true
@@ -201,12 +201,12 @@ jobs:
           TOOL_SHA256: ${{ needs.evidence-tools.outputs.sha256 }}
         run: |
           if [[ "$MAIN_DOWNLOAD_OUTCOME" == success ]]; then
-            bash scripts/benchmark-evidence-tools.sh reuse-main "$RUNNER_TEMP/main-evidence-git" "$MAIN_PLAYWRIGHT_BASE" "$MAIN_TOOL_KEY" "$MAIN_TOOL_SHA256"
+            bash scripts/ci/benchmark-evidence-tools.sh reuse-main "$RUNNER_TEMP/main-evidence-git" "$MAIN_PLAYWRIGHT_BASE" "$MAIN_TOOL_KEY" "$MAIN_TOOL_SHA256"
           elif [[ "$DOWNLOAD_OUTCOME" == success ]]; then
-            bash scripts/benchmark-evidence-tools.sh reuse "$RUNNER_TEMP/evidence-git" "$PLAYWRIGHT_BASE" "$TOOL_BINDING" "$TOOL_SHA256"
+            bash scripts/ci/benchmark-evidence-tools.sh reuse "$RUNNER_TEMP/evidence-git" "$PLAYWRIGHT_BASE" "$TOOL_BINDING" "$TOOL_SHA256"
           else
             echo "::notice::No verified Git install downloaded; using the cold build."
-            bash scripts/benchmark-evidence-tools.sh cold
+            bash scripts/ci/benchmark-evidence-tools.sh cold
           fi
       - name: Run serial evidence controls as the checkout owner
         env:
@@ -244,9 +244,9 @@ jobs:
       # list the cache within a minute; it rolls nothing back.
       - name: Add Google's Docker Hub cache to Docker's registry mirrors
         # sudo resets the environment, so the two variables the script's guard reads are passed on.
-        run: sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CI="$CI" /bin/bash scripts/ci-docker-hub-mirror.sh "$(command -v node)"
+        run: sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CI="$CI" /bin/bash scripts/ci/docker-hub-mirror.sh "$(command -v node)"
       - name: Prove Mixed source mounts on a synthetic Docker participant
-        run: sudo /bin/bash scripts/benchmark-kernel-ci.sh "$(command -v node)" "$PWD"
+        run: sudo /bin/bash scripts/ci/benchmark-kernel-ci.sh "$(command -v node)" "$PWD"
       - name: Prove bracketed JSON resource reads on a synthetic Docker participant
         timeout-minutes: 3
         run: |

@@ -301,7 +301,7 @@
 //! handler whose JSDoc takes a `NumberFormat`, `MoneyFormat`, `DateFormat` or `PercentFormat`
 //! (from `"corten"`), and the script calls `price(123450)` (minor units), `when(Date.now())` or
 //! `rate(0.029)`. The format is sent as the locale's separators, templates and
-//! names (`%{..}`), and the runtime writes with the same algorithm (`scripts/format.mjs` checks
+//! names (`%{..}`), and the runtime writes with the same algorithm (`scripts/checks/format.mjs` checks
 //! it on every case the server is checked on), not the browser's `Intl`, whose data differs by
 //! browser and version. A zone with daylight saving time has no fixed offset to send: write
 //! those dates on the server.
@@ -1867,7 +1867,7 @@ mod tests {
     }
 
     /// The format each case's page would send a script (`t.js().number()`, `.money(..)`,
-    /// `.date(..)`), by locale: `scripts/format.mjs` runs `crates/corten/js/format.js` with them
+    /// `.date(..)`), by locale: `scripts/checks/format.mjs` runs `crates/corten/js/format.js` with them
     /// on the same cases, so the browser writes what the server does. Rewritten here when the
     /// data changes, failing the test until the new file is committed (as `corten::types` does).
     #[test]
@@ -1916,7 +1916,7 @@ mod tests {
                         16..=17 => DateFormat::date(data, DAYS[style - 16]),
                         _ => DateFormat::date(data, WEEKDAYS[style - 18]),
                     };
-                    // In UTC: scripts/format.mjs sets each case's offset (wire.json has one written).
+                    // In UTC: scripts/checks/format.mjs sets each case's offset (wire.json has one written).
                     Arg::<ts::DateFormat>::write_arg(&format, &ctx, &mut out);
                     format!("date {style}")
                 }
