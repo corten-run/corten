@@ -692,7 +692,7 @@ readings. There is no fallback to observer-off receipts or to RSS if live bytes 
 
 ## Compare a release with its candidate
 
-For [release readiness](../../RELEASING.md#readiness-checkpoints), use one clean kit
+For [release readiness](../../docs/releasing.md#readiness-checkpoints), use one clean kit
 checkout with the published tag and the exact candidate commit available. A tag
 from a maintenance branch need not be an ancestor of the candidate. Use the
 same Linux tools as above, an unused loopback port 8080 and a CPU available to the

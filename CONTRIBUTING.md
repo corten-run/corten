@@ -151,7 +151,7 @@ outside that exception and is counted or measured by the kinds in [Pull requests
 item 2, like any change. A miss can merge under [accepting a correctness
 cost](#accepting-a-correctness-cost), including its recorded decision. When the vulnerable code is
 reachable through a published Corten crate, also raise that crate's minimum version requirement past
-the vulnerable releases and ship it as an [urgent patch](RELEASING.md#urgent-patches). An app's own
+the vulnerable releases and ship it as an [urgent patch](docs/releasing.md#urgent-patches). An app's own
 `cargo update` already picks up the fix; the raised requirement keeps a vulnerable version from
 staying in an app's lock when it updates Corten. If the fixed version needs a newer compiler,
 [Choice 51](docs/design.md#choice-msrv) is reopened in the same pull request; if the fix exists only
@@ -233,7 +233,8 @@ Native benchmark evidence controls also run in the separate
 `Benchmark Evidence` workflow: `npm run check:groups:evidence:contracts` and `npm run check:groups:evidence:browser`.
 On pull requests that are not drafts and pushes to `main`, its scope job starts the suites
 only when the benchmark, tooling, workflow or committed source-custody inputs change. These inputs
-include `docs/`, `crates/`, and the Cargo manifests and locks for the portable suites.
+include `docs/` (except the release archives in `docs/changelog/` and `docs/releasing.md`),
+`crates/`, and the Cargo manifests and locks for the portable suites.
 The native Linux job scopes separately to benchmark, scripts, tooling and workflow inputs.
 Changes confined to the watchlist's browser helpers in `scripts/smoke/` run the browser
 checks and portable evidence suites, but do not start the native benchmark fixtures.
@@ -471,7 +472,7 @@ one removes before a tip is tested is never seen. It does not
 cover an untested tip. The pull request that made Corten's connection the default had to pass
 the long run on its candidate before merging, and on `main` at its exact merge commit.
 Do not cut a release from `main` without a passing long run on that exact tip
-([Prepare the candidate](RELEASING.md#prepare-the-candidate)).
+([Prepare the candidate](docs/releasing.md#prepare-the-candidate)).
 
 The three example groups use the pinned Playwright image directly. Two more groups run the
 benchmark checks beside them: `benchmark-checks` runs the `npm-check` part, and
@@ -823,7 +824,7 @@ tag's first push among them), means the merge base with `origin/main` as it is w
 runs. That is not a replay of the range the push brought: a rerun after `main` advances can check
 a different range, a tag on a commit already on `main` checks its tree with no history, and a push
 that creates `main` itself has none. A release needs green CI on the exact commit before it is
-tagged ([RELEASING.md](RELEASING.md)), which is its history check; the tag's check is in addition.
+tagged ([docs/releasing.md](docs/releasing.md)), which is its history check; the tag's check is in addition.
 CI supplies the base explicitly: a pull request uses its merge commit's first parent; a main
 push uses an earlier successful main CI commit as described in [Checks](#checks); a Release
 tag push uses its `before`; and manual dispatch uses the validated `base` input. In GitHub
@@ -1125,7 +1126,7 @@ establish a general ranking.
       what to measure to verify recovery without backing out the fix. Do not change the reported
       benchmark verdict. Required checks, independent review, release safeguards and the trend
       still apply. For an embargoed fix, record the decision, evidence and follow-up privately
-      as described in [Urgent patches](RELEASING.md#urgent-patches).
+      as described in [Urgent patches](docs/releasing.md#urgent-patches).
 
       **Trend.** The maintainers own the weekly run; the coordinator runs it and handles
       investigation with them. Read `main` across placements against the last release weekly
@@ -1134,7 +1135,7 @@ establish a general ranking.
       is at or above +2%. A pass says no such rise was shown; it does not establish that the cost
       is under +2%. An unread workload is not a pass. The row gates no PR; only a release
       candidate from `main` needs release evidence, under
-      [Release readiness](RELEASING.md#readiness-checkpoints). No row reads an untested commit
+      [Release readiness](docs/releasing.md#readiness-checkpoints). No row reads an untested commit
       or a workload outside its plan.
 
       The release comparison can miss a step after earlier savings and cannot separate one
@@ -1809,4 +1810,4 @@ says so, and names what it could not check.
 
 ## Releasing
 
-Maintainers follow the [release policy and runbook](RELEASING.md).
+Maintainers follow the [release policy and runbook](docs/releasing.md).

@@ -46,7 +46,7 @@ for (const [name, paths, apps, json] of [
   ["scope selector edit", ["scripts/benchmark-scope.mjs"], allApps, true],
   ["scope test only", ["scripts/benchmark-scope.test.mjs"], [], false],
   ["scope test and one app", ["scripts/benchmark-scope.test.mjs", "bench/fullstack/apps/rails/app.rb"], ["rails"], false],
-  ["docs only", ["docs/design.md", "CHANGELOG.md"], [], false],
+  ["docs only", ["docs/design.md", "docs/changelog/0.2.0.md", "docs/releasing.md", "CHANGELOG.md"], [], false],
   ["JSON-only app", ["bench/fullstack/apps/aspnet-aot/Program.cs"], [], true],
   ["unknown app directory", ["bench/fullstack/apps/newapp/catalog.test.mjs"], allApps, true],
   ["file directly in the apps directory", ["bench/fullstack/apps/express"], allApps, true],
@@ -1193,6 +1193,11 @@ test("Evidence covers Client Heavy source roots, shared tooling and guides", () 
     assert.equal(selectEvidence([path]), true, path);
   }
   assert.equal(selectEvidence(["CHANGELOG.md", "examples/watchlist/src/main.rs", "docs-other/file"]), false);
+  const release = ["docs/changelog/0.2.0.md", "docs/releasing.md"];
+  assert.equal(selectEvidence(release), false);
+  for (const path of ["docs/design.md", "docs/changelog.md", "docs/releasing.md.txt"]) {
+    assert.equal(selectEvidence([...release, path]), true, path);
+  }
   assert.equal(selectEvidence(undefined), true);
 });
 

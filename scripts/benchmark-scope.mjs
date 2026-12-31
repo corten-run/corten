@@ -10,6 +10,8 @@ const kernelInputs = [...tooling, ".github/workflows/benchmark-evidence.yml", "b
 // Client Heavy binds committed framework inputs. Keep guides and shared tooling in Evidence scope too.
 const evidenceInputs = [...kernelInputs, ...rustInputs,
   "README.md", "CONTRIBUTING.md", "AGENTS.md", "docs", "examples/card-market"];
+// In docs/, but read by no Evidence suite: the release archives and the release runbook.
+const notEvidenceInputs = ["docs/changelog", "docs/releasing.md"];
 // What the Request Cost job counts, and what it counts with: the crates the request path is built
 // from and their locked versions, the kit, and the job itself. The kit's probe builds from
 // crates/corten and crates/corten-macros alone; the feed's two crates are here because a request
@@ -26,7 +28,7 @@ const cumulativeVersion = "-cumulative-v1";
 const mainRunLimit = 100;
 
 export function selectEvidence(paths) {
-  return paths === undefined || paths.some(path => matches(path, evidenceInputs));
+  return paths === undefined || paths.some(path => matches(path, evidenceInputs) && !matches(path, notEvidenceInputs));
 }
 
 export function selectKernel(paths) {
