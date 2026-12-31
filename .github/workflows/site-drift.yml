@@ -10,8 +10,8 @@ on:
   # A change to the check runs its fixtures (no production read, no token beyond reading).
   pull_request:
     paths:
-      - scripts/site-drift.sh
-      - scripts/site-drift.test.sh
+      - scripts/ci/site-drift.sh
+      - scripts/ci/site-drift.test.sh
       - .github/workflows/site-drift.yml
       - .github/workflows/site.yml
 
@@ -32,7 +32,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: bash scripts/site-drift.test.sh
+      - run: bash scripts/ci/site-drift.test.sh
 
   check:
     # Site machine also checks pull requests; only its main/dispatch completions should inspect
@@ -55,4 +55,4 @@ jobs:
       - name: Compare the live site with main and the latest release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/site-drift.sh
+        run: bash scripts/ci/site-drift.sh

@@ -14,7 +14,7 @@ const notCatalogInputs = new Set([
   "bench/live/apps/laravel/composer.lock", "bench/live/apps/laravel/Dockerfile", "bench/live/apps/laravel/README.md",
   "bench/live/apps/laravel/test/inputs.mjs", "bench/workloads/deployments.test.mjs",
 ]);
-const catalogShared = [".github/workflows/catalog.yml", "scripts/catalog-scope.mjs", "bench/load-tool.mjs", "bench/load-lead.js",
+const catalogShared = [".github/workflows/catalog.yml", "scripts/ci/catalog-scope.mjs", "bench/load-tool.mjs", "bench/load-lead.js",
   "bench/catalog", "bench/client-heavy", "bench/fullstack-browser", "bench/hardening",
   "bench/json-api", "bench/live", "bench/marketplace", "bench/mixed-production", "bench/workloads",
   // The catalog and marketplace checkers read these for every app.
@@ -27,13 +27,13 @@ export function selectCatalog(allApps, paths, { tooling, rustInputs, matches }) 
   let json = false;
   for (const path of paths) {
     if (notCatalogInputs.has(path)) continue;
-    if (path === "scripts/catalog-leptos-tools.sh" || path === "scripts/ci-apparatus-tools.mjs") {
+    if (path === "scripts/ci/catalog-leptos-tools.sh" || path === "scripts/ci/apparatus-tools.mjs") {
       selected.add("leptos");
-    } else if (path === "scripts/ci-compiled-alert-network-events.py") {
+    } else if (path === "scripts/ci/compiled-alert-network-events.py") {
       for (const peer of ["gin", "drogon", "topcoat", "leptos"]) selected.add(peer);
-    } else if (path === "scripts/ci-compiled-alert-network-events.test.py") {
+    } else if (path === "scripts/ci/compiled-alert-network-events.test.py") {
       selected.add("gin");
-    } else if (path === "scripts/ci-docker-hub-mirror.sh" || path === "scripts/ci-docker-hub-mirror.mjs") {
+    } else if (path === "scripts/ci/docker-hub-mirror.sh" || path === "scripts/ci/docker-hub-mirror.mjs") {
       // A Corten parity selection starts the shared harness; the helper is not a JSON or app input.
       selected.add("corten");
     } else if (matches(path, rustInputs) || matches(path, ["bench/catalog/corten"])) {

@@ -1,4 +1,4 @@
-// Tests for bench-size.mjs: node --test scripts/bench-size.test.mjs (npm run check runs it).
+// Tests for bench-size.mjs: node --test scripts/checks/bench-size.test.mjs (npm run check runs it).
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { LIMIT, LIST, check, committedList, listFor, parseList, reason, tracked } from "./bench-size.mjs";
 // The checks against a base, through the module's namespace, so one missing export fails only the tests that use it.
 import * as size from "./bench-size.mjs";
-import { fixtureGitEnv } from "./fixture-git.mjs";
+import { fixtureGitEnv } from "../lib/fixture-git.mjs";
 
 const blob = (/** @type {string} */ c) => c.repeat(40);
 const small = { path: "bench/fullstack/results/r1/summary.json", blob: blob("1"), size: 4096 };
@@ -28,7 +28,7 @@ test("a new archive or compressed file under bench/ is refused, whatever its siz
     const added = { path: `bench/live/evidence/new/run${ext}`, blob: blob("4"), size: 20 };
     const problems = check([small, archive, big, added], listed);
     assert.equal(problems.length, 1, ext);
-    assert.match(problems[0], /^bench\/live\/evidence\/new\/run\S+: an archive or compressed file \(\.\S+\), not in scripts\/bench-size\.allow$/, ext);
+    assert.match(problems[0], /^bench\/live\/evidence\/new\/run\S+: an archive or compressed file \(\.\S+\), not in scripts\/checks\/bench-size\.allow$/, ext);
   }
   assert.equal(reason({ path: "bench/x/notes.gzip.md", blob: blob("4"), size: 20 }), null, "an extension in the middle of a name is not one");
 });
@@ -42,7 +42,7 @@ test("a new file over 256 KiB under bench/ is refused", () => {
 
 const live = "bench/live/apps/laravel";
 const notLock = (/** @type {string} */ path) =>
-  `${path}: 256.0 KiB (262145 bytes), over the 256 KiB limit (a lock file over the limit passes only at a path in LOCKS in scripts/bench-size.mjs, beside its manifest: add its path there, for review), not in ${LIST}`;
+  `${path}: 256.0 KiB (262145 bytes), over the 256 KiB limit (a lock file over the limit passes only at a path in LOCKS in scripts/checks/bench-size.mjs, beside its manifest: add its path there, for review), not in ${LIST}`;
 
 test("a lock file over 256 KiB at a path in LOCKS beside its manifest needs no listing; any other is refused and told to add its path to LOCKS", () => {
   assert.deepEqual([...size.LOCKS], [
@@ -75,7 +75,7 @@ test("a lock file over 256 KiB at a path in LOCKS beside its manifest needs no l
 });
 
 test("each lock file in LOCKS is in this repository, over 256 KiB, and exempt beside its manifest", () => {
-  const root = fileURLToPath(new URL("..", import.meta.url));
+  const root = fileURLToPath(new URL("../..", import.meta.url));
   const entries = tracked(root, "HEAD");
   for (const [path, manifest] of size.LOCKS) {
     assert.ok((entries.find((e) => e.path === path)?.size ?? 0) > LIMIT, `${path} is over the limit; when a lock no longer is, remove it from LOCKS`);
@@ -102,7 +102,7 @@ test("a small file that is not an archive needs no listing", () => {
 
 test("files outside bench/ are not read", () => {
   const outside = [
-    { path: "scripts/patch-generated.json", blob: blob("8"), size: 535101 },
+    { path: "scripts/lib/patch-generated.json", blob: blob("8"), size: 535101 },
     { path: "docs/raw.tar.xz", blob: blob("9"), size: 10 },
     { path: "benchmarks/raw.tar.xz", blob: blob("a"), size: 10 },
   ];
@@ -146,7 +146,7 @@ before(() => {
   dir = mkdtempSync(join(tmpdir(), "bench-size-"));
   git(dir, ["init", "-q"]);
   mkdirSync(join(dir, "bench", "r1"), { recursive: true });
-  mkdirSync(join(dir, "scripts"));
+  mkdirSync(join(dir, "scripts", "checks"), { recursive: true });
   writeFileSync(join(dir, "bench", "r1", "summary.json"), "{}\n");
   writeFileSync(join(dir, "bench", "r1", "raw.tar.xz"), "not really xz");
   writeFileSync(join(dir, "bench", "r1", "run.log"), Buffer.alloc(LIMIT + 1, 97));
@@ -182,8 +182,8 @@ test("the tree is read as committed: untracked and uncommitted files are not", (
   git(dir, ["commit", "-q", "-m", "two"]);
   const problems = check(tracked(dir, "HEAD", env), /** @type {string} */ (committedList(dir, "HEAD", env)));
   assert.deepEqual(problems, [
-    "bench/r1/untracked.zip: an archive or compressed file (.zip), not in scripts/bench-size.allow",
-    "scripts/bench-size.allow: bench/r1/run.log is no longer an archive or over 256 KiB; remove its line",
+    "bench/r1/untracked.zip: an archive or compressed file (.zip), not in scripts/checks/bench-size.allow",
+    "scripts/checks/bench-size.allow: bench/r1/run.log is no longer an archive or over 256 KiB; remove its line",
   ]);
   // The earlier commit still passes: a revision is read as it was.
   assert.deepEqual(check(tracked(dir, "HEAD~1", env), /** @type {string} */ (committedList(dir, "HEAD~1", env))), []);
@@ -266,7 +266,7 @@ test("a grandfathered archive moved with its line is refused", () => {
   const head = commit(d, { "bench/r1/raw.tar.xz": null, "bench/r9/raw.tar.xz": "grandfathered", [LIST]: `${header}${blobId} bench/r9/raw.tar.xz\n` });
   const { problems } = size.run(d, { head, base, env });
   assert.equal(problems.length, 2, problems.join("\n"));
-  assert.match(problems[0], /^scripts\/bench-size\.allow:2: bench\/r9\/raw\.tar\.xz \([0-9a-f]+\) is not listed in the base /);
+  assert.match(problems[0], /^scripts\/checks\/bench-size\.allow:2: bench\/r9\/raw\.tar\.xz \([0-9a-f]+\) is not listed in the base /);
   assert.match(problems[1], new RegExp(`^bench/r9/raw\\.tar\\.xz: an archive or compressed file \\(\\.xz\\), at blob ${blobId} from commit ${head}`));
 });
 

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { classes, problems, unlisted } from "./escapes.mjs";
-import { parseFiles } from "./typescript.mjs";
+import { parseFiles } from "../lib/typescript.mjs";
 
 test("a batched parse isolates files with the same basename and preserves declaration/JSDoc types", () => {
   const files = [

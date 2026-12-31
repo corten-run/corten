@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { chromium, firefox, webkit } from "playwright";
 
-const cases = JSON.parse(readFileSync(new URL("../crates/corten-macros/src/css-scan-cases.json", import.meta.url), "utf8"));
+const cases = JSON.parse(readFileSync(new URL("../../crates/corten-macros/src/css-scan-cases.json", import.meta.url), "utf8"));
 
 export async function checkCssScanner(browser) {
   const page = await browser.newPage();

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { eventPaths } from "./benchmark-scope.mjs";
+import { eventPaths } from "../benchmark-scope.mjs";
 
 // These are framework or example test drivers, not workload or browser apparatus inputs.
 const watchlistNoJs = "scripts/smoke/without-js.mjs";

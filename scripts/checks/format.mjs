@@ -3,10 +3,10 @@
 // with the format the server sends a script for it (src/i18n/specs.tsv, written by i18n.rs).
 // Run by npm run check.
 import { readFileSync } from "node:fs";
-import { formatter } from "../crates/corten/js/format.js";
+import { formatter } from "../../crates/corten/js/format.js";
 
 const rows = (file) =>
-  readFileSync(new URL(`../crates/corten/src/i18n/${file}`, import.meta.url), "utf8")
+  readFileSync(new URL(`../../crates/corten/src/i18n/${file}`, import.meta.url), "utf8")
     .split("\n")
     .filter((line) => line && !line.startsWith("#"))
     .map((line) => line.split("\t"));

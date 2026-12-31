@@ -7,8 +7,8 @@
 // Usage: node examples/corten-site/smoke.mjs http://localhost:18488 [chromium|firefox|webkit ...]
 import { readFileSync } from "node:fs";
 import { chromium, devices, firefox, webkit } from "@playwright/test";
-import { steady } from "../../scripts/steady.mjs";
-import { stall } from "../../scripts/stall.mjs";
+import { steady } from "../../scripts/lib/steady.mjs";
+import { stall } from "../../scripts/lib/stall.mjs";
 
 const base = process.argv[2];
 if (!base) throw new Error("usage: node examples/corten-site/smoke.mjs <base url> [chromium|firefox|webkit ...]");

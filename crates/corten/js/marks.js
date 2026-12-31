@@ -5,7 +5,7 @@
 // HTML, an app's own `Attrs`, a component's own attribute) is found by the handlers runtime as it
 // starts, which then loads the whole runtime and hands the page to it (corten.js, `HANDOVER`), and
 // by the checks `corten dev` serves (dev.js) when a script draws one later.
-// scripts/marks.test.mjs holds every `data-corten-` name in the runtime's sources and the crates to
+// scripts/checks/marks.test.mjs holds every `data-corten-` name in the runtime's sources and the crates to
 // these lists, and every attribute, custom element, `<meta>` name and `corten:` event the whole
 // build acts on and the handlers build does not to one of the three, so none is missed here.
 export const WHOLE_ONLY = "corten-live,[data-corten-read-again],template[data-corten-read-now],[data-corten-part],[data-corten-read-failed]";

@@ -9,7 +9,7 @@ import { executionMountArgs } from "./execution-inputs.mjs";
 import { sourceSnapshot } from "./source-audit.mjs";
 import { commands } from "../json-api/process.mjs";
 import { sha256 } from "./capture.mjs";
-import { fixtureGitCommands, fixtureGitEnv } from "../../scripts/fixture-git.mjs";
+import { fixtureGitCommands, fixtureGitEnv } from "../../scripts/lib/fixture-git.mjs";
 
 // The same 30 s deadline io.command gave these fixture Git calls. The archives below run Git through
 // `io`, which fixtureGitCommands gives the same environment.

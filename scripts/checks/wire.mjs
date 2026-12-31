@@ -2,9 +2,9 @@
 // crates/corten/src/script/wire.json (script/tests.rs checks the Rust side). Run by npm run check.
 import { readFileSync } from "node:fs";
 import { isDeepStrictEqual } from "node:util";
-import { parseOn } from "../crates/corten/js/on.js";
+import { parseOn } from "../../crates/corten/js/on.js";
 
-const { cases } = JSON.parse(readFileSync(new URL("../crates/corten/src/script/wire.json", import.meta.url), "utf8"));
+const { cases } = JSON.parse(readFileSync(new URL("../../crates/corten/src/script/wire.json", import.meta.url), "utf8"));
 let failed = 0;
 for (const { name, attr, parsed } of cases) {
   let got;

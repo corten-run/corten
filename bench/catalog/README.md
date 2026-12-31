@@ -574,7 +574,7 @@ run in `npm run check`. The Catalog harness and Benchmark Evidence checks still 
 Live Phoenix `mix.exs` and `mix.lock` select Benchmark Evidence and its kernel check, not Catalog
 parity or JSON. Catalog Phoenix still uses its own Mix manifest and lock. A change to the benchmark's
 other shared inputs, to an app directory the matrix does not list yet, or to the workflow
-selects them all. Editing the Catalog policy (`scripts/catalog-scope.mjs`) or shared scope
+selects them all. Editing the Catalog policy (`scripts/ci/catalog-scope.mjs`) or shared scope
 script selects every app. Request Cost does not load the Catalog policy; an edit confined
 to it does not count requests. Editing only the tests runs them in `npm run check` without
 selecting an app.

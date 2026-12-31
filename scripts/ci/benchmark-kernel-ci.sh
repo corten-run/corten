@@ -15,4 +15,4 @@ nonce=$("$node" --input-type=module -e 'import {randomBytes} from "node:crypto";
 task="corten-evidence-kernel-$nonce"
 work=$(mktemp -d)
 trap 'case "$work" in /tmp/tmp.*) rm -r -- "$work" ;; *) exit 2 ;; esac' EXIT
-"$node" scripts/benchmark-mixed-mount-smoke.mjs "$image" "$task-mixed-mount" "$work"
+"$node" scripts/ci/benchmark-mixed-mount-smoke.mjs "$image" "$task-mixed-mount" "$work"

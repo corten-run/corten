@@ -4,7 +4,7 @@
 // pinned builds: WebKit bug 327212 (a plain `<select>` logging a CSP style error) reproduced in
 // WebKit 27.2 revision 2370 (Playwright 1.64) but not in revisions 2388, 2405 or 2413, which report the
 // same version. The error a resource a network change aborted logs is the network's, not a
-// browser bug: `steady`'s `quiet` (scripts/steady.mjs) keeps it from every page's listeners.
+// browser bug: `steady`'s `quiet` (scripts/lib/steady.mjs) keeps it from every page's listeners.
 
 /**
  * Returns whether a console error is a known bug of this browser rather than the page's.

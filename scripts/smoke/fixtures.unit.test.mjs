@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { gateInitialLoad, retrying } from "../steady.mjs";
+import { gateInitialLoad, retrying } from "../lib/steady.mjs";
 import { openWatchlist } from "./fixtures.mjs";
 import { watchRoute, withSmokeBrowser } from "./helpers.mjs";
 

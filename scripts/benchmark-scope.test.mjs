@@ -11,10 +11,10 @@ import { parse } from "yaml";
 import { teardownReserve } from "../bench/marketplace/alert-probe-run.mjs";
 import { sourceRoots } from "../bench/client-heavy/contract.mjs";
 import { catalogScopeInputs, eventPaths, mainPushBase, selectEvidence, selectKernel, selectRequestCost } from "./benchmark-scope.mjs";
-import { selectCatalog } from "./catalog-scope.mjs";
-import { LIMIT, LIST, run as checkBenchSize } from "./bench-size.mjs";
-import { fixtureGitEnv } from "./fixture-git.mjs";
-import { selectApparatusTools, selectLeptosTools } from "./ci-apparatus-tools.mjs";
+import { selectCatalog } from "./ci/catalog-scope.mjs";
+import { LIMIT, LIST, run as checkBenchSize } from "./checks/bench-size.mjs";
+import { fixtureGitEnv } from "./lib/fixture-git.mjs";
+import { selectApparatusTools, selectLeptosTools } from "./ci/apparatus-tools.mjs";
 
 const root = new URL("../", import.meta.url);
 const notDraft = "!(github.event_name == 'pull_request' && github.event.pull_request.draft)";
@@ -38,8 +38,8 @@ for (const [name, paths, apps, json] of [
   ["compiled alert helper", ["bench/fullstack/apps/gin/check-alerts.mjs"], ["leptos", "topcoat", "gin", "drogon"], false],
   ["JavaScript alert boundary test", ["bench/fullstack/apps/nextjs/alerts-boundary.test.mjs"],
     ["nextjs", "tanstack-start", "sveltekit", "react-router", "astro", "nuxt"], false],
-  ["compiled alert host observer", ["scripts/ci-compiled-alert-network-events.py"], ["leptos", "topcoat", "gin", "drogon"], false],
-  ["compiled alert host observer test", ["scripts/ci-compiled-alert-network-events.test.py"], ["gin"], false],
+  ["compiled alert host observer", ["scripts/ci/compiled-alert-network-events.py"], ["leptos", "topcoat", "gin", "drogon"], false],
+  ["compiled alert host observer test", ["scripts/ci/compiled-alert-network-events.test.py"], ["gin"], false],
   ...["src/main.rs", "src/hosts.rs", "tests/check-parity.mjs", "tests/marketplace.json"]
     .map((path) => [`Topcoat parity input: ${path}`, [`bench/fullstack/apps/topcoat/${path}`], ["topcoat"], false]),
   ["workflow edit", [".github/workflows/catalog.yml"], allApps, true],
@@ -374,12 +374,12 @@ test("patch preflight only reads and checks the candidate around the ordinary CI
     assert.equal(job.permissions, undefined);
     const checkout = job.steps.find(step => step.uses?.startsWith("actions/checkout@"));
     assert.deepEqual(checkout.with, { ref: "${{ github.sha }}", "persist-credentials": false });
-    const verify = job.steps.find(step => step.run === "bash scripts/ci-patch-tip.sh");
+    const verify = job.steps.find(step => step.run === "bash scripts/ci/patch-tip.sh");
     assert.deepEqual(verify.env, { PATCH_SHA: "${{ inputs.candidate }}" });
   }
   assert.match(verdict.if, /startsWith\(github\.ref, 'refs\/heads\/patch\/'\)/);
   for (const step of admission.steps.filter(step => step.uses?.startsWith("actions/checkout@") ||
-    step.run === "bash scripts/ci-patch-tip.sh")) {
+    step.run === "bash scripts/ci/patch-tip.sh")) {
     assert.equal(step.if, "github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/patch/')");
   }
 });
@@ -630,7 +630,7 @@ test("no Rust job and no example browser test reads the bench/ files that skip t
   const commands = ["rust-checks", "rust-release"].flatMap(name => jobs[name].steps.flatMap(step => step.run ?? []));
   assert.deepEqual(commands.filter(run => /\bbench\b/.test(run)), ["cargo run -q -p corten-cli -- fmt --check crates examples bench"]);
   // A path in quotes, however it is reached. A path put together from pieces would need review.
-  const files = execFileSync("git", ["ls-files", "-z", "--", "*.rs", "*Cargo.toml", "jsconfig.json", "scripts/package-versions.mjs",
+  const files = execFileSync("git", ["ls-files", "-z", "--", "*.rs", "*Cargo.toml", "jsconfig.json", "scripts/ci/package-versions.mjs",
     "scripts/smoke*", "examples/*.mjs", ":!bench", ":!examples/listings-feed/bench"],
   { cwd: fileURLToPath(root), encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }).split("\0").filter(Boolean);
   assert.ok(files.length > 100 && files.includes("examples/corten-site/src/cert.rs") && files.includes("scripts/smoke.mjs"));
@@ -921,7 +921,7 @@ test("patch preflight refuses a wrong checkout, stale event or patch ref that mo
   mkdirSync(join(server, "example"), { recursive: true });
   const remote = join(server, "example", "repo.git");
   git("clone", "--quiet", "--bare", cwd, remote);
-  const script = fileURLToPath(new URL("scripts/ci-patch-tip.sh", root));
+  const script = fileURLToPath(new URL("scripts/ci/patch-tip.sh", root));
   const run = (/** @type {NodeJS.ProcessEnv} */ overrides = {}) => spawnSync("bash", [script], {
     cwd,
     env: { ...env, PATCH_SHA: candidate, GITHUB_SHA: candidate, GITHUB_REF: ref,
@@ -992,7 +992,7 @@ test("every local module used by the Catalog harness starts the harness", async 
     // Playwright's image takes its tag from package.json, which is shared tooling.
     if (!run || name === "Playwright's image" || run.startsWith("npm ci ")) return [];
     // The mirror shell entry and its sudo environment are checked below; trace its Node module.
-    if (run.includes("scripts/ci-docker-hub-mirror.sh")) return ["scripts/ci-docker-hub-mirror.mjs"];
+    if (run.includes("scripts/ci/docker-hub-mirror.sh")) return ["scripts/ci/docker-hub-mirror.mjs"];
     // A browser check runs the same command in that image.
     const local = run.replace(/^\$\{PLAYWRIGHT(?:_WITH_DOCKER)?:\?\} /, "");
     const command = local === "npm run check:marketplace" ? packageScripts["check:marketplace"] : local;
@@ -1022,7 +1022,7 @@ test("host-network Chromium gets IPv4-only Docker links before compiled parity a
 
 test("Catalog configures its hosted Docker Hub mirror before the browser container uses the runner daemon", () => {
   const { harness } = workflow.jobs;
-  const shell = "scripts/ci-docker-hub-mirror.sh";
+  const shell = "scripts/ci/docker-hub-mirror.sh";
   const setups = harness.steps.filter(({ run }) => run?.includes(shell));
   assert.equal(setups.length, 1, "the harness needs one mirror setup");
   const [setup] = setups;
@@ -1034,7 +1034,7 @@ test("Catalog configures its hosted Docker Hub mirror before the browser contain
   const image = steps.findIndex(({ name }) => name === "Playwright's image");
   assert.ok(node >= 0 && node < steps.indexOf(setup) && steps.indexOf(setup) < image);
   assert.match(steps[image].run, /(?:^|\s)-v \/var\/run\/docker\.sock:\/var\/run\/docker\.sock(?:\s|$)/);
-  for (const path of [shell, "scripts/ci-docker-hub-mirror.mjs"]) {
+  for (const path of [shell, "scripts/ci/docker-hub-mirror.mjs"]) {
     assert.deepEqual(selectScope(allApps, [path]), { apps: ["corten"], json: false }, path);
     assert.equal(selectKernel([path]), true, path);
   }
@@ -1200,7 +1200,7 @@ test("native kernel controls run for fixture and tooling inputs, not portable so
   const watchlist = "scripts/smoke/page-writes.mjs";
   assert.equal(selectEvidence([watchlist]), true);
   assert.equal(selectKernel([watchlist]), false);
-  for (const path of ["scripts/benchmark-kernel-ci.sh", "scripts/ci-docker-hub-mirror.sh", "scripts/ci-docker-hub-mirror.mjs",
+  for (const path of ["scripts/ci/benchmark-kernel-ci.sh", "scripts/ci/docker-hub-mirror.sh", "scripts/ci/docker-hub-mirror.mjs",
     "scripts/benchmark-scope.mjs", "scripts/smoke-other/new-helper.mjs",
     ".github/workflows/benchmark-evidence.yml", "package-lock.json"]) {
     assert.equal(selectKernel([path]), true, path);
@@ -1213,13 +1213,13 @@ test("native kernel controls run for fixture and tooling inputs, not portable so
 });
 
 test("the Request Cost reader and its test need portable evidence, not a kernel fixture", () => {
-  const reader = "scripts/request-cost-record.mjs", unit = "scripts/contributor/request-cost-record.test.mjs";
+  const reader = "scripts/request-cost-record.mjs", unit = "scripts/request-cost-record.test.mjs";
   for (const paths of [[reader], [unit], [reader, unit, "CONTRIBUTING.md"]]) {
     assert.equal(selectEvidence(paths), true);
     assert.equal(selectKernel(paths), false);
-    assert.equal(selectKernel([...paths, "scripts/benchmark-kernel-ci.sh"]), true);
+    assert.equal(selectKernel([...paths, "scripts/ci/benchmark-kernel-ci.sh"]), true);
   }
-  assert.equal(selectKernel(["scripts/contributor/another-tool.test.mjs"]), true);
+  assert.equal(selectKernel(["scripts/ci/another-tool.test.mjs"]), true);
 });
 
 function kernelEntries(read = path => readFileSync(new URL(path, root), "utf8")) {
@@ -1240,7 +1240,7 @@ function kernelEntries(read = path => readFileSync(new URL(path, root), "utf8"))
 test("the native input guard sees a module before a shell command terminator", () => {
   const helper = "scripts/smoke/parts.unit.test.mjs";
   const { modules } = kernelEntries(path => readFileSync(new URL(path, root), "utf8") +
-    (path === "scripts/benchmark-kernel-ci.sh" ? `\nif true; then "$node" ${helper}; fi\n` : ""));
+    (path === "scripts/ci/benchmark-kernel-ci.sh" ? `\nif true; then "$node" ${helper}; fi\n` : ""));
   assert.ok(modules.includes(helper));
   assert.equal(selectKernel([helper]), false);
 });
@@ -1340,7 +1340,7 @@ test("Browser workload fixtures and apparatus skip only exact test drivers in a 
   write(fixtureInput);
   commit();
 
-  const script = fileURLToPath(new URL("./ci-workload-scope.mjs", import.meta.url));
+  const script = fileURLToPath(new URL("./ci/workload-scope.mjs", import.meta.url));
   const scope = (event, worktree = cwd) => execFileSync(process.execPath, [script], {
     cwd: worktree, env: fixtureGitEnv(event), encoding: "utf8",
   }).trim();
@@ -1418,7 +1418,7 @@ test("Browser CI scopes the workload suite, retaining its Python requirement and
   const [ordinary, workload, remaining] = steps.slice(index - 1, index + 2);
   for (const step of [ordinary, workload, remaining]) assert.equal(step.if, "contains(env.PARTS, ' npm-check ')");
   assert.equal(ordinary.run, "npm run check");
-  assert.match(workload.run, /decision=\$\(node scripts\/ci-workload-scope\.mjs\) \|\| decision=run\nif \[ "\$decision" = skip \]; then/);
+  assert.match(workload.run, /decision=\$\(node scripts\/ci\/workload-scope\.mjs\) \|\| decision=run\nif \[ "\$decision" = skip \]; then/);
   assert.match(workload.run, /else\n[^\n]*\n  CORTEN_REQUIRE_PYTHON=1 npm run check:workloads\nfi/);
   for (const check of ["check:groups:host", "bench/load-tool.test.mjs", "bench/fullstack/load-tool.test.mjs",
     "bench/marketplace", 'echo npm-check >> "$RUNNER_TEMP/ran"']) {
@@ -1521,7 +1521,7 @@ test("Browser CI accounts for a scoped apparatus omission without marking skippe
   const gate = steps.find(step => step.id === "apparatus-scope");
   assert.equal(gate.if, "contains(env.PARTS, ' group-apparatus ')");
   assert.equal(gate.env.CORTEN_BENCH_SIZE_BASE, "${{ github.event.pull_request.base.sha }}");
-  assert.match(gate.run, /decision=\$\(node scripts\/ci-workload-scope\.mjs\) \|\| decision=run/);
+  assert.match(gate.run, /decision=\$\(node scripts\/ci\/workload-scope\.mjs\) \|\| decision=run/);
   assert.match(gate.run, /if \[ "\$decision" = skip \]; then\n  echo "decision=skip" >> "\$GITHUB_OUTPUT"/);
   const install = steps.find(step => step.name === "Install the browser check dependencies");
   assert.ok(steps.indexOf(install) > steps.indexOf(gate));
@@ -1595,7 +1595,7 @@ test("Catalog can only seed the Leptos tools stage from an exact successful Cata
 });
 
 test("Leptos tools helper changes keep native Leptos parity without fanning out", () => {
-  for (const path of ["scripts/catalog-leptos-tools.sh", "scripts/ci-apparatus-tools.mjs"]) {
+  for (const path of ["scripts/ci/catalog-leptos-tools.sh", "scripts/ci/apparatus-tools.mjs"]) {
     assert.deepEqual(selectScope(["corten", "leptos", "gin"], [path]), { apps: ["leptos"], json: false });
     assert.equal(selectEvidence([path]), true);
     assert.equal(selectKernel([path]), true);
@@ -1663,7 +1663,7 @@ test("the Leptos cache keeps verification failures strict and reports completed 
   const download = join(temp, "download");
   const cache = join(temp, "import");
   const calls = join(temp, "calls");
-  const script = fileURLToPath(new URL("./catalog-leptos-tools.sh", import.meta.url));
+  const script = fileURLToPath(new URL("./ci/catalog-leptos-tools.sh", import.meta.url));
   const sha = (text) => createHash("sha256").update(text).digest("hex");
   const blob = "blob\n";
   const layer = { digest: "sha256:" + sha(blob), size: Buffer.byteLength(blob) };
@@ -1730,7 +1730,7 @@ test("Leptos cleanup requires a successful lookup and removes only its exact bui
   const temp = mkdtempSync(join(tmpdir(), "catalog-tools-cleanup-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
   const calls = join(temp, "calls");
-  const script = fileURLToPath(new URL("./catalog-leptos-tools.sh", import.meta.url));
+  const script = fileURLToPath(new URL("./ci/catalog-leptos-tools.sh", import.meta.url));
   writeFileSync(join(temp, "docker"), '#!/bin/bash\nprintf "%s\\n" "$*" >> "$CALLS"\n' +
     'case "$2" in ls) printf "%s\\n" "$BUILDERS"; exit "$LS_STATUS";; rm) exit "$RM_STATUS";; esac\n', { mode: 0o755 });
   const remove = (listing, lookup = "0", deletion = "0") => {
@@ -1837,7 +1837,7 @@ test("Browser CI skips the artifact lookup when forced cold and never supplies a
   assert.match(base.run, /sha256:\[0-9a-f\]\{64\}/);
   const selection = steps.find(step => step.id === "apparatus-install");
   assert.match(selection.if, /!\(github\.event_name == 'workflow_dispatch' && inputs\.cold_apparatus_tools\)/);
-  assert.match(selection.run, /if ! key=\$\(bash scripts\/benchmark-evidence-tools\.sh input-key "\$PLAYWRIGHT_BASE"\); then\n[^\n]*\n  exit 0/);
+  assert.match(selection.run, /if ! key=\$\(bash scripts\/ci\/benchmark-evidence-tools\.sh input-key "\$PLAYWRIGHT_BASE"\); then\n[^\n]*\n  exit 0/);
   const download = steps.find(step => step.id === "apparatus-download");
   assert.equal(download.with["run-id"], "${{ steps.apparatus-install.outputs.run }}");
   assert.equal(download.with["artifact-ids"], "${{ steps.apparatus-install.outputs.artifact }}");
@@ -2016,7 +2016,7 @@ test("Catalog policy alone selects full parity but does not run Request Cost", t
     }
     return readFileSync(output, "utf8");
   };
-  const catalogPolicy = "scripts/catalog-scope.mjs";
+  const catalogPolicy = "scripts/ci/catalog-scope.mjs";
   const parity = `apps=${JSON.stringify(allApps)}\njson=true\n`;
   assert.equal(scope([catalogPolicy]), `${parity}run=false\n`);
   for (const path of ["scripts/benchmark-scope.mjs", ".github/workflows/request-cost.yml", "crates/corten/src/lib.rs", "bench/catalog/.gitattributes"]) {
@@ -2030,7 +2030,7 @@ test("Request Cost does not load the Catalog policy module", t => {
   const { cwd, write, commit, merge } = fixture(t);
   write("initial");
   commit();
-  write("scripts/catalog-scope.mjs", 'throw new Error("Catalog module must not load here");\n');
+  write("scripts/ci/catalog-scope.mjs", 'throw new Error("Catalog module must not load here");\n');
   const event = prEvent(merge(commit()));
   const source = new URL("./benchmark-scope.mjs", import.meta.url);
   const script = join(cwd, "scripts", "benchmark-scope.mjs");
@@ -2552,7 +2552,7 @@ test("Benchmark Evidence names its Git artifact by build inputs and attempt, and
 test("The Git tools key changes only with the declared build inputs", { skip: process.platform !== "linux" }, (t) => {
   const folder = mkdtempSync(join(tmpdir(), "corten-evidence-tool-key-"));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
-  const script = "scripts/benchmark-evidence-tools.sh";
+  const script = "scripts/ci/benchmark-evidence-tools.sh";
   const apt = "bench/fullstack/apps/aspnet-aot/apt-update.sh";
   const recipe = "bench/workloads/test-tools.Dockerfile";
   const inputs = [script, apt, "scripts/benchmark-evidence-git.sh", recipe,

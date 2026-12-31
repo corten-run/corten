@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const START = 'const WORKER_TEMPLATE: &str = r#"';
-const source = readFileSync(new URL("../crates/corten/src/pwa.rs", import.meta.url), "utf8");
+const source = readFileSync(new URL("../../crates/corten/src/pwa.rs", import.meta.url), "utf8");
 const from = source.indexOf(START);
 const to = source.indexOf('\n"#;', from);
 const template = from >= 0 && to > from ? source.slice(from + START.length, to) : "";

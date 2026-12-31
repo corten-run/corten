@@ -1,9 +1,9 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { chromium, firefox, webkit } from "@playwright/test";
-import { browserBug } from "../browser-bugs.mjs";
-import { steady } from "../steady.mjs";
+import { browserBug } from "../lib/browser-bugs.mjs";
+import { steady } from "../lib/steady.mjs";
 import { DriverTimeout, driverStep, guardedStep, within, withCleanup } from "./deadline.mjs";
-import { stall } from "../stall.mjs";
+import { stall } from "../lib/stall.mjs";
 import { validateServer, httpChecks } from "./http.mjs";
 
 const base = process.argv[2] ?? "http://localhost:18480";

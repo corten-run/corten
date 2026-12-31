@@ -9,9 +9,9 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import * as ts from "typescript/ast";
-import { parse } from "./typescript.mjs";
+import { parse } from "../lib/typescript.mjs";
 
-const read = (/** @type {string} */ path) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+const read = (/** @type {string} */ path) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
 const dom = read("crates/corten-macros/src/dom.rs");
 const types = read("crates/corten-macros/src/handler_types.rs");
 if (read("crates/corten-cli/src/handler_types.rs").replaceAll("\r\n", "\n") !== types.replaceAll("\r\n", "\n")) {

@@ -6,7 +6,7 @@
 // it does not know, no member under `crates/`, or no cargo. The workspace `deny` and the members'
 // `[lints] workspace = true` are a convention it does not check. Its tests read recorded metadata
 // (`no-unsafe.metadata.json`), and fail when it no longer matches the live workspace; the failure
-// says how to write it again (`node scripts/no-unsafe.mjs --record`). Run by npm run check (in CI,
+// says how to write it again (`node scripts/checks/no-unsafe.mjs --record`). Run by npm run check (in CI,
 // the smoke job's benchmark-checks group).
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -19,7 +19,7 @@ const ROOT_KINDS = new Set(["lib", "rlib", "dylib", "cdylib", "staticlib", "proc
 const OTHER_KINDS = new Set(["test", "example", "bench"]);
 
 /** The command that writes the recorded metadata the tests read again from the live workspace. */
-export const RECORD = "node scripts/no-unsafe.mjs --record";
+export const RECORD = "node scripts/checks/no-unsafe.mjs --record";
 
 /** Whether `text` has `#![forbid(unsafe_code)]` on a line of its own. @param {string} text */
 const forbids = (text) => /^#!\[forbid\(([^)]*,\s*)?unsafe_code\s*(,[^)]*)?\)\]\s*$/m.test(text);
@@ -105,15 +105,15 @@ export function recorded(metadata) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const root = fileURLToPath(new URL("..", import.meta.url));
+  const root = fileURLToPath(new URL("../..", import.meta.url));
   const { metadata, failure } = metadataOf(root);
   if (metadata === null) {
     console.error(`no-unsafe: ${failure}`);
     process.exit(1);
   }
   if (process.argv[2] === "--record") {
-    writeFileSync(join(root, "scripts/no-unsafe.metadata.json"), `${JSON.stringify(recorded(metadata), null, 2)}\n`);
-    console.log("no-unsafe: wrote scripts/no-unsafe.metadata.json");
+    writeFileSync(join(root, "scripts/checks/no-unsafe.metadata.json"), `${JSON.stringify(recorded(metadata), null, 2)}\n`);
+    console.log("no-unsafe: wrote scripts/checks/no-unsafe.metadata.json");
     process.exit(0);
   }
   const { problems, members, roots } = check(metadata, (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : null));

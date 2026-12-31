@@ -64,7 +64,7 @@ test("the phrase is the runtime's gzip size in KB of 1,024 bytes", () => {
 });
 
 test("build-js writes the site size and checks it without writing", (t) => {
-  const root = fileURLToPath(new URL("../", import.meta.url));
+  const root = fileURLToPath(new URL("../../", import.meta.url));
   // Under target so the copied script resolves the checkout's pinned tools without a second install.
   const target = join(root, "target");
   mkdirSync(target, { recursive: true });

@@ -18,7 +18,7 @@ const scripts = [
   },
 ];
 
-const root = fileURLToPath(new URL("..", import.meta.url)).replaceAll("\\", "/");
+const root = fileURLToPath(new URL("../..", import.meta.url)).replaceAll("\\", "/");
 const config = `${root}jsconfig.json`;
 const repo = JSON.parse(readFileSync(config, "utf8"));
 

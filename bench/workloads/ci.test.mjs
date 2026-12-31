@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { addMirror, mirror, publish, withMirror } from "../../scripts/ci-docker-hub-mirror.mjs";
+import { addMirror, mirror, publish, withMirror } from "../../scripts/ci/docker-hub-mirror.mjs";
 
 const root = new URL("../../", import.meta.url);
 const packageJSON = JSON.parse(readFileSync(new URL("package.json", root), "utf8"));
@@ -75,16 +75,16 @@ test("the native Linux kernel controls run in a required host job", () => {
   assert.equal(job.needs, "scope");
   assert.equal(job.if, "needs.scope.outputs.kernel == 'true'");
   assert.equal(job["continue-on-error"], undefined);
-  const driver = job.steps.find((step) => step.run?.includes("scripts/benchmark-kernel-ci.sh"));
+  const driver = job.steps.find((step) => step.run?.includes("scripts/ci/benchmark-kernel-ci.sh"));
   const json = job.steps.find((step) => step.run?.includes("bench/json-api/load-resource-probe.mjs"));
   for (const step of [driver, json]) {
     assert.ok(step);
     assert.equal(step.if, undefined);
     assert.equal(step["continue-on-error"], undefined);
   }
-  assert.equal(driver.run, 'sudo /bin/bash scripts/benchmark-kernel-ci.sh "$(command -v node)" "$PWD"');
-  const script = readFileSync(new URL("scripts/benchmark-kernel-ci.sh", root), "utf8");
-  assert.ok(script.includes('scripts/benchmark-mixed-mount-smoke.mjs'));
+  assert.equal(driver.run, 'sudo /bin/bash scripts/ci/benchmark-kernel-ci.sh "$(command -v node)" "$PWD"');
+  const script = readFileSync(new URL("scripts/ci/benchmark-kernel-ci.sh", root), "utf8");
+  assert.ok(script.includes('scripts/ci/benchmark-mixed-mount-smoke.mjs'));
   assert.ok(!script.includes("--privileged"));
 });
 
@@ -265,7 +265,7 @@ test("the Docker Hub cache helper refuses to write a config outside a GitHub-hos
   const dir = mkdtempSync(join(tmpdir(), "corten-mirror-guard-"));
   try {
     const config = join(dir, "daemon.json");
-    const cli = fileURLToPath(new URL("scripts/ci-docker-hub-mirror.mjs", root));
+    const cli = fileURLToPath(new URL("scripts/ci/docker-hub-mirror.mjs", root));
     for (const env of [{}, { RUNNER_ENVIRONMENT: "self-hosted", CI: "true" }, { RUNNER_ENVIRONMENT: "github-hosted" }]) {
       const result = spawnSync(process.execPath, [cli, config], { encoding: "utf8", env: { PATH: process.env.PATH, ...env } });
       assert.notEqual(result.status, 0, JSON.stringify(env));
@@ -284,18 +284,18 @@ test("the Docker Hub cache helper refuses to write a config outside a GitHub-hos
 
 test("kernel job points the runner's Docker at Docker Hub's cache before the driver pulls, and the driver pulls Hub's reference (#1499)", () => {
   const steps = workflow.jobs.kernel.steps;
-  const at = steps.findIndex((s) => s.run?.includes("scripts/ci-docker-hub-mirror.sh"));
-  const driver = steps.findIndex((s) => s.run?.includes("scripts/benchmark-kernel-ci.sh"));
+  const at = steps.findIndex((s) => s.run?.includes("scripts/ci/docker-hub-mirror.sh"));
+  const driver = steps.findIndex((s) => s.run?.includes("scripts/ci/benchmark-kernel-ci.sh"));
   assert.ok(at >= 0 && driver > at, "the mirror step must run before the kernel driver");
   // sudo's env_reset drops RUNNER_ENVIRONMENT and CI, which the script's guard requires, so the
   // step passes exactly those two and nothing else (not sudo -E).
   assert.equal(
     steps[at].run,
-    'sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CI="$CI" /bin/bash scripts/ci-docker-hub-mirror.sh "$(command -v node)"',
+    'sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CI="$CI" /bin/bash scripts/ci/docker-hub-mirror.sh "$(command -v node)"',
   );
   assert.equal(steps[at].if, undefined);
   assert.equal(steps[at]["continue-on-error"], undefined);
-  const script = readFileSync(new URL("scripts/benchmark-kernel-ci.sh", root), "utf8");
+  const script = readFileSync(new URL("scripts/ci/benchmark-kernel-ci.sh", root), "utf8");
   assert.ok(script.includes('\ndocker pull "$image"\n'));
   for (const text of ["mirror.gcr.io", "daemon.json", "registry-mirrors"]) assert.ok(!script.includes(text), text);
 });
@@ -357,7 +357,7 @@ test("Docker Hub cache merge removes its staged file when publishing fails", () 
 });
 
 /**
- * Runs scripts/ci-docker-hub-mirror.sh against stand-in systemctl and docker on PATH, which
+ * Runs scripts/ci/docker-hub-mirror.sh against stand-in systemctl and docker on PATH, which
  * record their calls; docker info lists what the test says the daemon loaded.
  */
 function mirrorStep() {
@@ -378,7 +378,7 @@ exit 0`);
 if [[ -e $state/straggler ]]; then (trap '' TERM; exec sleep 30) & echo $! >> "$state/pids"; fi
 [[ "$*" == *RegistryConfig.Mirrors* ]] && cat "$state/listed"; exit 0`);
   const stalledNode = stub("stalled-node", "trap '' TERM; sleep 30");
-  const script = fileURLToPath(new URL("scripts/ci-docker-hub-mirror.sh", root));
+  const script = fileURLToPath(new URL("scripts/ci/docker-hub-mirror.sh", root));
   const flag = (name, on) => on ? writeFileSync(join(state, name), "") : rmSync(join(state, name), { force: true });
   /**
    * @param {string} config

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { patchOf, snapshotOf } from "../crates/corten/js/feed.js";
+import { patchOf, snapshotOf } from "../../crates/corten/js/feed.js";
 
 test("a snapshot is its envelope as corten-protocol writes it", () => {
   const snap = { epoch: "e", seq: 3, rows: [{ id: "a" }] };

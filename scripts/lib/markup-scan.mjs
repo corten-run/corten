@@ -3,7 +3,7 @@
 import { deepStrictEqual } from "node:assert";
 import { readFileSync } from "node:fs";
 
-const cases = JSON.parse(readFileSync(new URL("../crates/corten/src/html/scan-cases.json", import.meta.url), "utf8"));
+const cases = JSON.parse(readFileSync(new URL("../../crates/corten/src/html/scan-cases.json", import.meta.url), "utf8"));
 
 export async function checkMarkupScanner(browser) {
   const page = await browser.newPage();

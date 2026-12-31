@@ -10,7 +10,7 @@
 // across two lines, and "design rule" and the like in lower case). A lower-case "choice" or
 // "limit" with a number is not read as one (a size limit is not a Limit). Rules and Limits are
 // also checked to be numbered in order, and every item to have an anchor of its kind used once;
-// the Choices' order is scripts/choices.mjs's to check. Code in Markdown is code: a path to an
+// the Choices' order is scripts/checks/choices.mjs's to check. Code in Markdown is code: a path to an
 // anchor there is checked, and in a fenced block a citation by number is still one, but inline
 // code (an example in prose) is checked only for its anchors. A web link to design.md on main is
 // checked as a relative one is; one pinned to a commit is left alone, since it names that
@@ -19,7 +19,7 @@
 // each release said), choices.test.mjs's fixtures and this file.
 //
 // And each commit the repository's Markdown cites: a code span of 7 to 40 hex digits alone
-// (`f56bef59`), the form scripts/choices.mjs reads a Last checked commit in, names a commit on
+// (`f56bef59`), the form scripts/checks/choices.mjs reads a Last checked commit in, names a commit on
 // HEAD's history (main's, or a branch's that merges into it) or under refs/tags/evidence/, which
 // keeps a cited commit no branch has (`evidence/<name>`, usually the commit's short name). So a
 // number can be taken again on the commit it was taken on, from a clone of corten-run/corten: a
@@ -109,7 +109,7 @@ export function unresolved(root, found, env = process.env) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const root = fileURLToPath(new URL("..", import.meta.url));
+  const root = fileURLToPath(new URL("../..", import.meta.url));
   const DESIGN = "docs/design.md";
   const problems = [];
 
@@ -159,7 +159,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     // Listed once each (a file with a merge conflict is listed per stage). This script's own comment
     // shows the forms, and a test's fixtures are documents of their own.
     .filter((file, i, all) => file && all.indexOf(file) === i && !isChangelog(file) &&
-      !["scripts/design-refs.mjs", "scripts/choices.test.mjs"].includes(file));
+      !["scripts/checks/design-refs.mjs", "scripts/checks/choices.test.mjs"].includes(file));
   const capital = /\b(?:Choices?|Limits?|Rules?),? \d+\b/;
   const lowerDesign = /\bdesign (?:choices?|rules?|limits?),? \d+\b/i;
   let links = 0;

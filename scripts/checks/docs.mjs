@@ -315,7 +315,7 @@ export function presentIn(paths) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const root = fileURLToPath(new URL("..", import.meta.url));
+  const root = fileURLToPath(new URL("../..", import.meta.url));
   const git = (/** @type {string[]} */ args) => execFileSync("git", args, { cwd: root, encoding: "utf8" }).split("\0").filter(Boolean);
   // Once each: a file with a conflict is listed once per side.
   const files = [...new Set(git(["ls-files", "-z", "--", "*.md"]))];

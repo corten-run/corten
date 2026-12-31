@@ -9,7 +9,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 
-const root = new URL("../", import.meta.url);
+const root = new URL("../../", import.meta.url);
 const TEMPLATE = "crates/corten-cli/template/Dockerfile";
 const STAND_IN = "examples/card-market/Dockerfile";
 const examples = readdirSync(new URL("examples/", root), { withFileTypes: true })

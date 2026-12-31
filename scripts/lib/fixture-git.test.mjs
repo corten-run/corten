@@ -9,7 +9,7 @@ import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import test from "node:test";
-import { commands } from "../bench/json-api/process.mjs";
+import { commands } from "../../bench/json-api/process.mjs";
 import { fixtureGitCommands, fixtureGitEnv } from "./fixture-git.mjs";
 
 /**
@@ -100,7 +100,7 @@ test("a shallow clone ignores an inherited GIT_SHALLOW_FILE and leaves that file
  * @param {string[]} commands @param {string[]} [patterns]
  */
 function nested(t, file, count, commands, patterns = []) {
-  const s = scratch(t), here = fileURLToPath(new URL(".", import.meta.url)), trace = join(s.dir, "trace2.txt");
+  const s = scratch(t), here = fileURLToPath(new URL("..", import.meta.url)), trace = join(s.dir, "trace2.txt");
   writeFileSync(join(s.caller, "caller.txt"), "caller\n");
   const own = runner(s.caller, clean());
   own("add", "caller.txt");
@@ -121,7 +121,7 @@ function nested(t, file, count, commands, patterns = []) {
 
 test("every design-refs test, run under a caller's GIT_DIR, reads its own fixture and leaves the caller alone", (t) => {
   // Its before hook makes, commits to and tags its repository; four of its six tests read that repository.
-  nested(t, "design-refs.test.mjs", 6, ["init", "commit", "tag", "rev-list"]);
+  nested(t, "checks/design-refs.test.mjs", 6, ["init", "commit", "tag", "rev-list"]);
 });
 
 test("benchmark-scope's fixture tests, run under a caller's GIT_DIR, read their own fixtures and leave the caller alone", (t) => {

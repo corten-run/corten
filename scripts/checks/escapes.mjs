@@ -12,7 +12,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as ts from "typescript/ast";
-import { parse, parseFiles } from "./typescript.mjs";
+import { parse, parseFiles } from "../lib/typescript.mjs";
 
 // The hand-written classes in these scripts, by file and name: a class expression with none is
 // named by the tag `customElements.define` gives it (`<corten-live>`), else "anonymous". A class is
@@ -247,7 +247,7 @@ function commentsOf(source) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const root = fileURLToPath(new URL("..", import.meta.url));
+  const root = fileURLToPath(new URL("../..", import.meta.url));
   const files = execFileSync("git", ["ls-files", "-z", "--", "crates/corten/js", "crates/corten/src", "crates/corten-ui/src", "crates/corten-cli/template", "examples"], { cwd: root, encoding: "utf8" })
     .split("\0")
     // The scripts the type check covers: not the minified builds, nor the smokes' Node scripts.
@@ -263,7 +263,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (added.length || gone.length) {
     found.push(
       [
-        "The scripts' hand-written classes are not the ones scripts/escapes.mjs lists and the Choice 'Handlers are checked where they are called' (docs/design.md#choice-handlers-checked-where-called) stands on.",
+        "The scripts' hand-written classes are not the ones scripts/checks/escapes.mjs lists and the Choice 'Handlers are checked where they are called' (docs/design.md#choice-handlers-checked-where-called) stands on.",
         ...added.map((one) => `  not listed: ${one}`),
         ...gone.map((one) => `  listed, not found: ${one}`),
         "Keep behavior in exported functions; a class that stays writes its fields through a typedef of them (as ReadError does), and goes in CLASSES and in that Choice's premise in the same change.",

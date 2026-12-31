@@ -5,7 +5,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { Validator } from "@seriousme/openapi-schema-validator";
 
-const root = new URL("../", import.meta.url);
+const root = new URL("../../", import.meta.url);
 const documents = readdirSync(new URL("examples/", root))
   .map((name) => `examples/${name}/openapi.json`)
   .filter((path) => existsSync(new URL(path, root)));

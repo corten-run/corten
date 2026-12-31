@@ -10,8 +10,8 @@ console.log(`Navigation type probes: TypeScript ${version}`);
 
 // Compile in-memory mistakes inside the runtime: SOURCE is private, so a public
 // typing fixture cannot exercise the helper's own annotation without exporting it.
-const runtime = fileURLToPath(new URL("../crates/corten/js/corten.js", import.meta.url)).replaceAll("\\", "/");
-const config = fileURLToPath(new URL("../jsconfig.json", import.meta.url));
+const runtime = fileURLToPath(new URL("../../crates/corten/js/corten.js", import.meta.url)).replaceAll("\\", "/");
+const config = fileURLToPath(new URL("../../jsconfig.json", import.meta.url));
 const source = readFileSync(runtime, "utf8");
 
 for (const [where, before, after, code, marker] of [

@@ -2,7 +2,7 @@
 // "Stands on:" paragraph naming every premise by a kind the section lists (a value last), a
 // "Revisit when:" paragraph, and a "Last checked:" paragraph dating its evidence, and the Choices
 // are numbered in order, each title after its anchor (`N. <a id="choice-name"></a>**Title.**`,
-// which scripts/design-refs.mjs checks citations against). The kinds are read from the section's
+// which scripts/checks/design-refs.mjs checks citations against). The kinds are read from the section's
 // own list, so the document is their one source.
 // Run by npm run check.
 import { readFileSync } from "node:fs";
@@ -15,7 +15,7 @@ const FEWEST = 20;
 // Length is all a script can see; whether the condition can be checked is the review's.
 const SHORTEST_CONDITION = 30;
 // What dates a "Last checked:" entry: the commit a number ran on or was recorded in (another
-// repository's written as GitHub writes it, `owner/repo@sha`; scripts/design-refs.mjs checks that
+// repository's written as GitHub writes it, `owner/repo@sha`; scripts/checks/design-refs.mjs checks that
 // each of Corten's is on main's history or under an evidence tag), or the versions probed: an
 // engine and its version (`WebKit 27.2`), or a name and a three-part version (`hyper 1.12.0`), so
 // a measured number (`57.5 to 53.8`) is not taken for one.
@@ -173,7 +173,7 @@ export function premises(/** @type {string} */ list) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const text = readFileSync(new URL("../docs/design.md", import.meta.url), "utf8");
+  const text = readFileSync(new URL("../../docs/design.md", import.meta.url), "utf8");
   const { count, problems: found } = problems(text);
   if (count < FEWEST) found.push(`design.md: found only ${count} Choices; did the section's format change?`);
   if (found.length) {

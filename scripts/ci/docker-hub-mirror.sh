@@ -22,13 +22,13 @@
 # under timeout for the time left, capped at 10 s, with KILL 2 s after TERM, and none starts once
 # the deadline has passed. When the command ends, everything left in its process group is killed,
 # so nothing it started holds the step's output open, and the step ends within the deadline plus 2 s.
-# Usage: ci-docker-hub-mirror.sh <node> [daemon.json]
+# Usage: docker-hub-mirror.sh <node> [daemon.json]
 set -euo pipefail
 
 fail() { echo "$*" >&2; exit 1; }
 [[ ${RUNNER_ENVIRONMENT-} == github-hosted && ${CI-} == true ]] ||
   fail "refusing to change Docker's configuration outside a GitHub-hosted runner (RUNNER_ENVIRONMENT=github-hosted and CI=true)"
-(($# == 1 || $# == 2)) || fail "usage: ci-docker-hub-mirror.sh <node> [daemon.json]"
+(($# == 1 || $# == 2)) || fail "usage: docker-hub-mirror.sh <node> [daemon.json]"
 node=$1 config=${2:-/etc/docker/daemon.json}
 deadline=${CI_DOCKER_MIRROR_DEADLINE:-60}
 [[ $deadline =~ ^[1-9][0-9]{0,3}$ ]] || fail "CI_DOCKER_MIRROR_DEADLINE must be a whole number of seconds"
@@ -70,7 +70,7 @@ listed() {
   [[ $mirrors == *$'\nhttps://mirror.gcr.io\n'* || $mirrors == *$'\nhttps://mirror.gcr.io/\n'* ]]
 }
 
-change=$(bounded "$node" "$here/ci-docker-hub-mirror.mjs" "$config") || fail "did not add the mirror to $config"
+change=$(bounded "$node" "$here/docker-hub-mirror.mjs" "$config") || fail "did not add the mirror to $config"
 if [[ $change == changed ]]; then
   bounded systemctl reload docker || fail "systemctl reload docker failed after adding the mirror to $config"
 fi

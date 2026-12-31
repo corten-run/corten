@@ -1,4 +1,4 @@
-// scripts/ci-docker-hub-mirror.sh runs this as root on a disposable GitHub-hosted runner before
+// scripts/ci/docker-hub-mirror.sh runs this as root on a disposable GitHub-hosted runner before
 // Docker Hub pulls; see that script before running it anywhere else.
 // Adds Google's Docker Hub cache to a Docker daemon config's registry mirrors, after any mirrors
 // already listed and keeping every other key. The daemon tries its mirrors before falling back
@@ -97,7 +97,7 @@ export function addMirror(path) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const [path, ...rest] = process.argv.slice(2);
-  if (!path || rest.length > 0) throw new Error("usage: node scripts/ci-docker-hub-mirror.mjs <daemon.json>");
+  if (!path || rest.length > 0) throw new Error("usage: node scripts/ci/docker-hub-mirror.mjs <daemon.json>");
   // The same check as the shell script's: a safeguard against running it by accident, not proof of
   // where it runs, since the caller sets the environment.
   if (process.env.RUNNER_ENVIRONMENT !== "github-hosted" || process.env.CI !== "true")

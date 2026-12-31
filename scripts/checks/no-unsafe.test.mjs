@@ -103,7 +103,7 @@ test("a target of a kind the check does not know fails, in any member", () => {
 });
 
 test("the recorded metadata is still what cargo metadata gives for this workspace", (t) => {
-  const root = fileURLToPath(new URL("..", import.meta.url));
+  const root = fileURLToPath(new URL("../..", import.meta.url));
   const live = metadataOf(root);
   if (live.failure?.startsWith("cargo is not installed")) {
     t.skip("cargo is not installed, so the fixture is not compared with the live workspace");
@@ -113,5 +113,5 @@ test("the recorded metadata is still what cargo metadata gives for this workspac
   const now = recorded(/** @type {Metadata} */ (live.metadata));
   /** Its members and their targets, in order of name. @param {Metadata} m */
   const shape = (m) => [...m.packages].sort((a, b) => a.name.localeCompare(b.name)).map(({ name, manifest_path, targets }) => ({ name, manifest_path, targets }));
-  assert.deepEqual(shape(RECORDED), shape(now), `scripts/no-unsafe.metadata.json no longer matches the workspace; write it again with \`${RECORD}\``);
+  assert.deepEqual(shape(RECORDED), shape(now), `scripts/checks/no-unsafe.metadata.json no longer matches the workspace; write it again with \`${RECORD}\``);
 });

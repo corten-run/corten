@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-script=$repo_root/scripts/site-drift.sh
+repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+script=$repo_root/scripts/ci/site-drift.sh
 fixture_dir=$(mktemp -d)
 
 cleanup() {

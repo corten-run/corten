@@ -1,7 +1,7 @@
 // Keeps benchmark raw data out of the tree (https://github.com/corten-run/corten/issues/1719).
 // A full clone fetches every version of a committed file still reachable in history, even after a
 // later commit deletes it, so a file under bench/ whose name ends in one of ARCHIVE's suffixes, or that is larger than 256 KiB
-// (LIMIT), fails unless scripts/bench-size.allow lists its path with its exact blob ID. The name
+// (LIMIT), fails unless scripts/checks/bench-size.allow lists its path with its exact blob ID. The name
 // is matched, not the contents: a small archive under another name is not found. The list holds
 // the files that were in the tree when this check came, which stay because their paths are cited
 // and removing them at the tip shrinks no full clone (their blobs stay reachable in history).
@@ -44,7 +44,7 @@
 // the check fails and says how to give one. A shallow clone fails, since the commits between the
 // base and the tip may be missing and would go unread. It reads the commits as committed, not the
 // working tree; untracked and ignored files are not read, and nothing is published or fetched.
-// Usage: node scripts/bench-size.mjs [--base <revision>] [revision, HEAD by default]. Run by npm run check.
+// Usage: node scripts/checks/bench-size.mjs [--base <revision>] [revision, HEAD by default]. Run by npm run check.
 import { isUtf8 } from "node:buffer";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -68,7 +68,7 @@ export const LOCKS = new Map([
 /** A dependency lock file's name, only to say how one not in LOCKS may pass: the name grants nothing. */
 const LOCK_NAME = /^(?:Cargo\.lock|package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|composer\.lock|Gemfile\.lock|mix\.lock|poetry\.lock|uv\.lock|Pipfile\.lock|go\.sum|gradle\.lockfile|packages\.lock\.json)$/;
 /** The grandfather list, as a path from the repository's root. */
-export const LIST = "scripts/bench-size.allow";
+export const LIST = "scripts/checks/bench-size.allow";
 /** The environment variable that names the base when --base does not. */
 export const BASE_ENV = "CORTEN_BENCH_SIZE_BASE";
 /** What to do instead of committing raw data. */
@@ -281,7 +281,7 @@ export function reason(entry, siblings) {
   const over = `${(entry.size / 1024).toFixed(1)} KiB (${entry.size} bytes), over the ${LIMIT / 1024} KiB limit`;
   const manifest = LOCKS.get(entry.path);
   if (manifest !== undefined) return `${over} (a lock file in LOCKS is exempt only as a regular file beside its manifest, ${manifest})`;
-  if (LOCK_NAME.test(split(entry.path)[1])) return `${over} (a lock file over the limit passes only at a path in LOCKS in scripts/bench-size.mjs, beside its manifest: add its path there, for review)`;
+  if (LOCK_NAME.test(split(entry.path)[1])) return `${over} (a lock file over the limit passes only at a path in LOCKS in scripts/checks/bench-size.mjs, beside its manifest: add its path there, for review)`;
   return over;
 }
 
@@ -542,7 +542,7 @@ export function listFor(entries) {
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const root = fileURLToPath(new URL("..", import.meta.url));
+  const root = fileURLToPath(new URL("../..", import.meta.url));
   const args = process.argv.slice(2);
   /** @type {string | undefined} */
   let head;
@@ -554,7 +554,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     else if (arg.startsWith("--base=")) base = arg.slice("--base=".length);
     else if (!arg.startsWith("-") && head === undefined) head = arg;
     else {
-      console.error("usage: node scripts/bench-size.mjs [--base <revision>] [revision]");
+      console.error("usage: node scripts/checks/bench-size.mjs [--base <revision>] [revision]");
       process.exit(2);
     }
   }

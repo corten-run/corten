@@ -1,5 +1,5 @@
 //! Handler types and script filenames. Keep the two packaged copies identical
-//! (checked by scripts/events.mjs); neither the CLI nor the macros need a dependency.
+//! (checked by scripts/checks/events.mjs); neither the CLI nor the macros need a dependency.
 
 /// `OfferList` to `offer_list`.
 pub fn snake(name: &str) -> String {
@@ -102,7 +102,7 @@ pub fn element(tag: &str) -> &'static str {
 
 /// `HTMLElementEventMap`: the interface of an event (`click` is `PointerEvent`). `connect`, which
 /// Corten fires when an element joins the page, and events lib.dom does not list are `Event`.
-/// `scripts/events.mjs` (`npm run check`) holds this to lib.dom both ways: a name it types more
+/// `scripts/checks/events.mjs` (`npm run check`) holds this to lib.dom both ways: a name it types more
 /// narrowly than `Event` has an arm here with its interface, or is in that script's list of events
 /// an element fires as a plain `Event` (the `Event` arm below), and no arm is narrower than lib.dom.
 pub fn event(name: &str) -> &'static str {

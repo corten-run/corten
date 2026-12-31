@@ -28,15 +28,15 @@
 // about 3.6% smaller after compression and a little smaller before it (docs/design.md#choice-runtime-terser).
 // `node scripts/build-js.mjs --check` fails when a built file is not what its source builds to, or
 // when the runtime's size in README.md ("A(n) <size> KB (gzip) runtime") is not the built file's,
-// which a build writes there and on the example site (scripts/readme-size.mjs), or when a size a guide gives for one of the
-// script modules is not the built file's, which a build writes too (scripts/module-sizes.mjs).
+// which a build writes there and on the example site (scripts/lib/readme-size.mjs), or when a size a guide gives for one of the
+// script modules is not the built file's, which a build writes too (scripts/lib/module-sizes.mjs).
 import { build } from "esbuild";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { minify } from "terser";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gzipped, keep, keepSiteSize } from "./readme-size.mjs";
-import { keepSizes } from "./module-sizes.mjs";
+import { gzipped, keep, keepSiteSize } from "./lib/readme-size.mjs";
+import { keepSizes } from "./lib/module-sizes.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const js = join(root, "crates", "corten", "js");

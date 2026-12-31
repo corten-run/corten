@@ -145,6 +145,6 @@ def run(argv):
 
 if __name__ == '__main__':
     if len(sys.argv) < 2:
-        sys.exit('usage: ci-compiled-alert-network-events.py COMMAND [ARG ...]')
+        sys.exit('usage: compiled-alert-network-events.py COMMAND [ARG ...]')
     status = run(sys.argv[1:])
     sys.exit(status if status >= 0 else 128 - status)

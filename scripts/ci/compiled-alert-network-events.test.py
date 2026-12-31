@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 
-module = runpy.run_path(str(Path(__file__).with_name('ci-compiled-alert-network-events.py')))
+module = runpy.run_path(str(Path(__file__).with_name('compiled-alert-network-events.py')))
 parse = module['event_kinds']
 record = module['Recorder']
 
@@ -114,7 +114,7 @@ class SanitizedNetworkEvents(unittest.TestCase):
         self.check_real_wrapper(expect_events=True)
 
     def check_real_wrapper(self, expect_events):
-        script = Path(__file__).resolve().with_name('ci-compiled-alert-network-events.py')
+        script = Path(__file__).resolve().with_name('compiled-alert-network-events.py')
         child = """
             import assert from 'node:assert/strict';
             import { execFileSync } from 'node:child_process';

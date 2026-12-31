@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mismatches } from "../package-versions.mjs";
+import { mismatches } from "./package-versions.mjs";
 
 const pkg = (name, dependencies, publish = null, version = "0.4.1") => ({ name, dependencies, publish, version });
 const dep = (req) => ({ name: "corten-run", req, rename: "corten" });

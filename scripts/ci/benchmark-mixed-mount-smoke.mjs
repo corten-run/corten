@@ -3,11 +3,11 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { commands } from "../bench/json-api/process.mjs";
-import { extractNativeSource } from "../bench/mixed-production/build-context.mjs";
-import { createAttachedParticipant, createExecutionEvidence } from "../bench/mixed-production/execution-evidence.mjs";
-import { executionMountArgs } from "../bench/mixed-production/execution-inputs.mjs";
-import { fixtureGitCommands, fixtureGitEnv } from "./fixture-git.mjs";
+import { commands } from "../../bench/json-api/process.mjs";
+import { extractNativeSource } from "../../bench/mixed-production/build-context.mjs";
+import { createAttachedParticipant, createExecutionEvidence } from "../../bench/mixed-production/execution-evidence.mjs";
+import { executionMountArgs } from "../../bench/mixed-production/execution-inputs.mjs";
+import { fixtureGitCommands, fixtureGitEnv } from "../lib/fixture-git.mjs";
 
 const [image, runId, work] = process.argv.slice(2);
 assert.match(image, /@sha256:[a-f0-9]{64}$/);

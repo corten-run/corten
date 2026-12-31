@@ -12,7 +12,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
+import { fixtureGitEnv } from "../../scripts/lib/fixture-git.mjs";
 import { RUNS, STOPPED, allocatorReport, compare, declared, figure, over, readings } from "./compare.mjs";
 import { WARM, median } from "./figures.mjs";
 import { REFUSAL } from "./own-http1.mjs";

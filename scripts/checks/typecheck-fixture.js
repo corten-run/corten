@@ -7,7 +7,7 @@
 import { keep, patch, subscribe } from "corten";
 import { shortcut } from "corten/keys";
 import { read, ReadError } from "corten/read";
-import { field } from "../crates/corten/js/field.js";
+import { field } from "../../crates/corten/js/field.js";
 import { InventoryRow, ListingLine, PickedRow, rows, view } from "corten/views";
 import { call as callTool, shown } from "corten/host";
 // @ts-expect-error noUncheckedSideEffectImports: an import run only for its effects names a module that exists.
@@ -17,11 +17,11 @@ import { show } from "corten/views";
 // @ts-expect-error The runtime takes a module's exports from the line Corten appends; it exports no hook for it.
 import { register } from "corten";
 
-/** @typedef {import("../examples/watchlist/types/app").Stock} Stock Generated from the Rust struct. */
-/** @typedef {import("../examples/seller-desk/types/app").Level} Level Generated from the Rust struct. */
+/** @typedef {import("../../examples/watchlist/types/app").Stock} Stock Generated from the Rust struct. */
+/** @typedef {import("../../examples/seller-desk/types/app").Level} Level Generated from the Rust struct. */
 /** @import { FeedUrl } from "corten" */
 
-/** @import { as, AsReference } from "../crates/corten/src/type_tests/types/contextual-name" */
+/** @import { as, AsReference } from "../../crates/corten/src/type_tests/types/contextual-name" */
 
 /** @param {as} named @param {AsReference} union */
 export function contextualSchemaName(named, union) {
@@ -128,7 +128,7 @@ export function follow(stocks, levels, url) {
 
 // The handler's parameter names the screen's data (the route's data = Reading, checked with its
 // get handler when the crate compiles), and read() takes it from it.
-/** @typedef {import("../examples/watchlist/types/app").Reading} Reading Generated from the Rust struct. */
+/** @typedef {import("../../examples/watchlist/types/app").Reading} Reading Generated from the Rust struct. */
 /** @import { ScreenUrl } from "corten/read" */
 /** @param {ScreenUrl<Reading>} reading @param {FeedUrl<Stock>} stocks @param {string} url @param {AbortSignal} signal */
 export async function readScreen(reading, stocks, url, signal) {

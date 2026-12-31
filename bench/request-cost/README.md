@@ -1323,7 +1323,7 @@ or `Cargo.lock`, this kit, the workflow, the script that scopes it, `.node-versi
 and otherwise says in its summary that it counted nothing, and passes
 (`scripts/benchmark-scope.mjs`, by the diff of the pull request's merge against the base). A
 scope step that says neither fails the job. The Catalog-only policy is in
-`scripts/catalog-scope.mjs`; this job neither loads it nor counts for a change confined to it.
+`scripts/ci/catalog-scope.mjs`; this job neither loads it nor counts for a change confined to it.
 The probe enables `feed` on both builds for `idle-feed-own`, so it uses all four crates.
 Read older counts with their original probe and feature set. The probe is a workspace of its own
 with its own release profile, so a profile or a `[patch]` changed in the root's `Cargo.toml`

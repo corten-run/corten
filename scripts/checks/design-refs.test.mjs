@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { cited, unresolved } from "./design-refs.mjs";
-import { fixtureGitEnv } from "./fixture-git.mjs";
+import { fixtureGitEnv } from "../lib/fixture-git.mjs";
 
 /** Git's environment for the fixture: the caller's GIT_DIR and the like would choose another repository. */
 const env = fixtureGitEnv();

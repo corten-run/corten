@@ -1,5 +1,5 @@
 // The size the guides state for each of Corten's own script modules, which scripts/build-js.mjs
-// writes from the module it builds and `--check` holds to it, as scripts/readme-size.mjs does for
+// writes from the module it builds and `--check` holds to it, as scripts/lib/readme-size.mjs does for
 // the runtime. A size is written right after the module's name, as "`corten/read` is a module of
 // its own (749 bytes, 486 gzipped)": the bytes as built, then gzip at zlib's default level (6), as
 // the runtime's size is measured. The bytes are exact; the gzip number passes within 32 bytes,

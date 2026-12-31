@@ -9,7 +9,7 @@
 // console error the page did not cause; a smoke's console listeners are not told of that line
 // (#904), and a check that needed the resource still fails on its own. What the runtime logs of
 // its own for a loss it recovers from (a script module, a feed's snapshot) is still seen. A
-// console error a browser logs for a bug of its own is `scripts/browser-bugs.mjs`'s, which each
+// console error a browser logs for a bug of its own is `scripts/lib/browser-bugs.mjs`'s, which each
 // smoke asks; this one is the network's, as a navigation's is, so every page `steady` opens has it.
 
 const CHANGED = "net::ERR_NETWORK_CHANGED";
