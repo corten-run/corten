@@ -546,7 +546,7 @@ directory the command makes: an absolute path without white space, outside the c
 where it really is (a link is followed), not there yet, in a directory that is. Leave the host
 alone until the command ends. The row is then in `trend/README.md`, to be committed as it is,
 and `<run dir>` is what its figures are read from, to be kept as any run's results are.
-For [release evidence](../../RELEASING.md#readiness-checkpoints), verify the row's head and tag
+For [release evidence](../../docs/releasing.md#readiness-checkpoints), verify the row's head and tag
 against the last release and candidate (or its preparation-only parent as the release policy
 allows). Keep `row.md` and its receipts with the release record before committing the page
 update, which would otherwise advance `main`.
@@ -764,7 +764,7 @@ empty.
 | 2 | Refused, with nothing run, nothing made and no row. |
 | 4 | `trend.mjs` itself failed, or the page cannot accept the row. Before writing, the command refuses a changed previous row or one with this run's date or later. It keeps the row in `<run dir>/row.md` even when it cannot publish it. Run and publish one at a time; two writes can still race. |
 
-A run's exit status is not a release decision. At [release readiness](../../RELEASING.md#readiness-checkpoints),
+A run's exit status is not a release decision. At [release readiness](../../docs/releasing.md#readiness-checkpoints),
 read every [trend row's](trend/README.md) previous-head reading from the last `main` release
 through the candidate's row, with the interval and the check of each reading's previous row
 that page gives. Each required comparison must pass for all workloads or have a recorded

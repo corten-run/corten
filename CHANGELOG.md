@@ -18,7 +18,7 @@ with the bytes held from the second time.
 ### Upgrading from 0.8
 
 On an earlier release, first read
-[Upgrading from 0.7](https://github.com/corten-run/corten/blob/main/CHANGELOG.0.8.0.md#upgrading-from-07).
+[Upgrading from 0.7](https://github.com/corten-run/corten/blob/v0.9.0/CHANGELOG.0.8.0.md#upgrading-from-07).
 
 Set `version = "0.9"` for `corten-run` and every other Corten crate in `Cargo.toml`, and run
 `cargo update -p corten-run`, naming the others in the same command (`-p corten-ui`). Install the
@@ -72,16 +72,16 @@ None of the notes below is breaking. Two things change with no line of yours:
 
 ## Release archive
 
-- [0.8.0](CHANGELOG.0.8.0.md)
-- [0.7.2](CHANGELOG.0.7.2.md)
-- [0.7.1](CHANGELOG.0.7.1.md)
-- [0.7.0](CHANGELOG.0.7.0.md)
-- [0.6.1](CHANGELOG.0.6.1.md)
-- [0.6.0](CHANGELOG.0.6.0.md)
-- [0.5.0](CHANGELOG.0.5.0.md)
-- [0.4.0](CHANGELOG.0.4.0.md)
-- [0.3.2](CHANGELOG.0.3.2.md)
-- [0.3.1](CHANGELOG.0.3.1.md)
-- [0.3.0](CHANGELOG.0.3.0.md)
-- [0.2.0](CHANGELOG.0.2.0.md)
-- [0.1.0](CHANGELOG.0.1.0.md)
+- [0.8.0](docs/changelog/0.8.0.md)
+- [0.7.2](docs/changelog/0.7.2.md)
+- [0.7.1](docs/changelog/0.7.1.md)
+- [0.7.0](docs/changelog/0.7.0.md)
+- [0.6.1](docs/changelog/0.6.1.md)
+- [0.6.0](docs/changelog/0.6.0.md)
+- [0.5.0](docs/changelog/0.5.0.md)
+- [0.4.0](docs/changelog/0.4.0.md)
+- [0.3.2](docs/changelog/0.3.2.md)
+- [0.3.1](docs/changelog/0.3.1.md)
+- [0.3.0](docs/changelog/0.3.0.md)
+- [0.2.0](docs/changelog/0.2.0.md)
+- [0.1.0](docs/changelog/0.1.0.md)

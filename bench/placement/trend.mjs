@@ -82,7 +82,7 @@
 // With no previous row or the same head there is no second pair. Nor is there one when the
 // previous row's head is the release's commit (the full ids compared): the release pair is then
 // read under both rules, and a workload it leaves unread is unread in both. Exit describes this row
-// alone; RELEASING.md requires checking earlier previous-head readings separately.
+// alone; docs/releasing.md requires checking earlier previous-head readings separately.
 // 2: refused, with nothing run, nothing made and no row; anything else (4): trend.mjs itself failed, by a defect in it
 // or because the page changed while the run was made so that its row cannot be added (once the
 // parts have run, the row is in <run dir>/row.md before the page is touched).

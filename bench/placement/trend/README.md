@@ -10,7 +10,7 @@ command, `node bench/placement/trend.mjs <run dir>`, which adds the row. A table
 means no run's row has been published here, not that nobody has made a run.
 
 A row gates no pull request. A release from `main` uses the row for its candidate;
-[Release readiness](../../../RELEASING.md#readiness-checkpoints) says which candidate it reads
+[Release readiness](../../../docs/releasing.md#readiness-checkpoints) says which candidate it reads
 and when an unread or flagged row goes to the maintainer for a decision.
 For a workload it reads, the row compares the two trees it names, every difference between them
 together, and attributes a cost to none of them. Neither `v0.3.1` nor `v0.3.2` is an ancestor
@@ -120,7 +120,7 @@ different ports. After identical binaries answer alike, the body digest for comp
 against other placements still accounts for the pad changing the key. The previous-head pair
 records any remaining difference before its first turn, just as the release pair does.
 
-At [release readiness](../../../RELEASING.md#readiness-checkpoints), read each row's
+At [release readiness](../../../docs/releasing.md#readiness-checkpoints), read each row's
 previous-head reading from the row after the last `main` release's candidate row, or from the
 first row whose run completed after that release's tag, through the candidate's row. A row's
 date is when its run started: the run's recorded end decides which side of a tag it falls on,

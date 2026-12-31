@@ -5443,7 +5443,7 @@ rules something out.
     1.27.0's `SUPPORT.md` and `SIGNING.md`, read 2026-11-13).
     That evidence does not make an npm initializer's extra channel or lifecycle any smaller.
 
-    The name is held all the same, as the [release runbook](../RELEASING.md#publishing-and-ownership)
+    The name is held all the same, as the [release runbook](releasing.md#publishing-and-ownership)
     says to hold `corten` on crates.io should it come free ("take it only so no one else can"):
     `npm create corten` runs whatever `create-corten` holds, so with the name open anyone could
     make it run their code.
@@ -8507,7 +8507,7 @@ rules something out.
     the trend, [`bench/placement/trend`](../bench/placement/trend/README.md), which reads
     `main`'s cycles, not its instructions, against the last release and informs release readiness,
     and on the kit's counts for a patch prepared from a release tag
-    ([RELEASING.md](../RELEASING.md#readiness-checkpoints)); the kit counts with jemalloc
+    ([releasing.md](releasing.md#readiness-checkpoints)); the kit counts with jemalloc
     preloaded, which is what a rise read with glibc's allocator was to be counted again with
     before it was believed, since in `tests::server::what_a_request_over_tcp_costs` a count on
     one connection with glibc's allocator changed level by about 370 with no change to
@@ -8834,8 +8834,11 @@ rules something out.
     path; before there is a PR number, a unique branch slug takes its place. Release preparation
     collects the notes into the dated version section, with bullets starting with the Breaking
     marker first and filename order within each group. It moves the previous release text, not
-    the blank section separator, to a file beside the main changelog, so existing relative links
-    in that section still work. See the archive rule in [release preparation](../RELEASING.md#prepare-the-candidate).
+    the blank section separator, to its own file in `docs/changelog/`, and rewrites that
+    section's relative links for the folder so they still work. See the archive rule in
+    [release preparation](releasing.md#prepare-the-candidate). Through 0.9.0 the archive sat
+    beside the main changelog, so the links worked as written; that put one more file in the
+    repository's root with each release, among the few a reader looks for there.
     Fragments use prose with single-line inline HTTPS links so a link works before and after its
     note moves, without rewriting it or depending on a reference definition.
 
@@ -8848,20 +8851,23 @@ rules something out.
     would bring a Python tool and put a category in each filename.
     [Changesets](https://changesets.dev/guide/getting-started#what-is-a-changeset) would add npm
     package and bump metadata to each note, duplicating the explicit Rust workspace version
-    bump in [release preparation](../RELEASING.md#prepare-the-candidate). Neither is a shared
+    bump in [release preparation](releasing.md#prepare-the-candidate). Neither is a shared
     fragment standard or needed to collect Markdown bullets with the Node tooling already here.
 
     Stands on: platform (the two tools' input conventions and Keep a Changelog's published
-    guidance); reasoned (distinct paths avoid edits to the same Unreleased list, and one
-    workspace version is chosen for the whole release, not inferred from notes); value
+    guidance); reasoned (distinct paths avoid edits to the same Unreleased list, one
+    workspace version is chosen for the whole release, not inferred from notes, and a moved
+    section's relative links can be rewritten when it moves); value
     (README Values 2 and 6: keep the published format familiar without adding a release dependency).
 
     Revisit when: the workspace needs separate package bumps or categorized notes, or a
     common Markdown fragment format can keep the existing release procedure without adding a
-    toolchain or duplicating version decisions.
+    toolchain or duplicating version decisions, or a released section needs a link form the
+    release command does not rewrite.
 
     Last checked: 2026-11-17, Towncrier 26.9.0, Changesets 3.0.3, Keep a Changelog 1.1.0,
-    and Corten's release procedure at `231225b9a`.
+    and Corten's release procedure at `231225b9a`; 2026-12-31, the 13 archives in the root and
+    the relative links in them at `2c33ee2ddc` (the tools were not looked at again).
 
 63. <a id="choice-cluster-feed-subjects"></a>**Cluster feed keys use literal NATS subjects, not encoded names; the
     relay drops invalid legacy keys and publishes reload markers for size refusals.**
@@ -11680,7 +11686,7 @@ rules something out.
     is not measured by this gate: the unpadded comparisons were diagnostics only. This Choice
     adds no release-against-release rule of its own. That comparison includes every change
     since the previous release and cannot attribute cost to one pull request. The
-    [release policy](../RELEASING.md#readiness-checkpoints) requires its own candidate trend row,
+    [release policy](releasing.md#readiness-checkpoints) requires its own candidate trend row,
     with a preparation-only allowance and maintainer decisions for exceptional patches. That row
     is not a pull-request placement verdict.
 
@@ -12499,7 +12505,7 @@ rules something out.
 
     The [standing trend](../bench/placement/README.md#the-trend), owned by maintainers, compares
     `main` with the last release on its standing workloads across placements. No pull request
-    waits for it. [Releases from main](../RELEASING.md#readiness-checkpoints) take a row against
+    waits for it. [Releases from main](releasing.md#readiness-checkpoints) take a row against
     the last release, flagging any workload whose lower bound is at or above +2%. Normally the
     row must resolve and remain unflagged; the release rule covers preparation-only changes,
     urgent patches and accepted correctness costs. A row shows only the trees and workloads it names; earlier
@@ -12514,7 +12520,7 @@ rules something out.
     The runner skips the comparison when the head is unchanged, and when the previous head is
     the release's own commit it reads the release pair under both thresholds instead of
     measuring the same two commits again; the
-    [release checkpoint](../RELEASING.md#readiness-checkpoints) reads every row in the release
+    [release checkpoint](releasing.md#readiness-checkpoints) reads every row in the release
     interval, so a later row cannot clear an earlier flag or unread result.
     Extra workloads come back only on the condition under Revisit when. For the original coverage gap, see
     [#2113 Nothing reads main's cycles a request across placements over time, so small costs that each pass can add up unseen](https://github.com/corten-run/corten/issues/2113).
@@ -13295,7 +13301,7 @@ rules something out.
     cost is later shown to regress paths not identified in its review or to cost materially more
     than the decision allowed for;
     the kit's counts for a patch from a release tag, taken under
-    [RELEASING.md](../RELEASING.md#readiness-checkpoints), are more than 2% over the last release
+    [releasing.md](releasing.md#readiness-checkpoints), are more than 2% over the last release
     in a case (four instruction budgets, a proposal as the budget is), or the probe does not
     build against that tag and the counts cannot be taken;
     further hosted same-binary readings across runner and allocator versions establish a
