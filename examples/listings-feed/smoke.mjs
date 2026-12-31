@@ -2,9 +2,9 @@
 // Usage: node examples/listings-feed/smoke.mjs http://localhost:18485 (seller s1, the default seed)
 import http from "node:http";
 import { chromium } from "@playwright/test";
-import { steady } from "../../scripts/steady.mjs";
-import { stall } from "../../scripts/stall.mjs";
-import { ready } from "../../scripts/ready.mjs";
+import { steady } from "../../scripts/lib/steady.mjs";
+import { stall } from "../../scripts/lib/stall.mjs";
+import { ready } from "../../scripts/lib/ready.mjs";
 
 const base = process.argv[2];
 if (!base) throw new Error("usage: node examples/listings-feed/smoke.mjs <base url>");

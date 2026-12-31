@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
+import { fixtureGitEnv } from "../../scripts/lib/fixture-git.mjs";
 
 const nativeAot = "bench/fullstack/apps/aspnet-aot";
 const signedApt = `${nativeAot}/apt-update.sh`;
@@ -86,7 +86,7 @@ test("both APT recipes use the same helper from their own build contexts", () =>
     "**", `!${signedApt}`, "!scripts/benchmark-evidence-git.sh", "!git-install.tar.gz",
   ]);
   const job = parse(read(".github/workflows/benchmark-evidence.yml")).jobs["evidence-tools"];
-  assert.ok(job.steps.some(step => step.run === `python3 scripts/benchmark-evidence-apt.test.py --helper ${signedApt}`));
+  assert.ok(job.steps.some(step => step.run === `python3 scripts/ci/benchmark-evidence-apt.test.py --helper ${signedApt}`));
 });
 
 test("Native AOT only installs after verifying all four signed sources and updating", { skip: process.platform !== "linux" }, t => {
@@ -193,7 +193,7 @@ test("Benchmark Evidence uses a verified main Git install only on direct PRs, or
   assert.deepEqual(workflow.jobs.evidence.permissions, shared.permissions);
   assert.equal(shared.if, "needs.scope.outputs.run == 'true' && !(github.event_name == 'workflow_dispatch' && (inputs.native_only || inputs.cold_tools))");
   assert.equal(main.if, "github.event_name == 'pull_request' && startsWith(github.workflow_ref, format('{0}/.github/workflows/benchmark-evidence.yml@', github.repository))");
-  assert.match(main.run, /ci-apparatus-tools\.mjs/);
+  assert.match(main.run, /scripts\/ci\/apparatus-tools\.mjs/);
   assert.equal(exporter.if, "steps.main-tools.outputs.artifact == ''");
   assert.equal(exporter.env?.RESOLVED_PLAYWRIGHT_BASE, "${{ steps.main-tools.outputs.base }}");
   assert.match(exporter.run, / export "\$RUNNER_TEMP\/evidence-git" "\$RESOLVED_PLAYWRIGHT_BASE"/);
@@ -249,7 +249,7 @@ test("Evidence image preparation never uses an unavailable main download or retr
 test("Benchmark Evidence binds the exact build inputs before letting Docker read the Git archive", { skip: process.platform !== "linux" }, t => {
   const root = new URL("../../", import.meta.url), cwd = mkdtempSync(join(tmpdir(), "ci-evidence-git-"));
   t.after(() => rmSync(cwd, { recursive: true, force: true }));
-  const script = "scripts/benchmark-evidence-tools.sh";
+  const script = "scripts/ci/benchmark-evidence-tools.sh";
   const inputs = ["bench/workloads/test-tools.Dockerfile", "bench/workloads/test-tools.Dockerfile.dockerignore",
     signedApt, "scripts/benchmark-evidence-git.sh", script, "package-lock.json"];
   for (const path of inputs) {

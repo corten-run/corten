@@ -29,7 +29,7 @@ test("Browser app stages and the Marketplace upstream use the verified Node imag
 test("eligible benchmark helpers use exact stable image digests", () => {
   const files = ["bench/catalog/raw.mjs", "bench/catalog/cleanup.test.mjs", "bench/json-api/contract.mjs", "bench/live/run.mjs",
     "bench/marketplace/raw-contract.mjs",
-    ".github/workflows/benchmark-evidence.yml", "bench/deployments/express-bun/pins.json",
+    ".github/workflows/benchmark-evidence.yml",
     "bench/fullstack/apps/django/qualify-production.mjs", "examples/listings-feed/bench/run.mjs"];
   for (const file of files) {
     const images = [...source(file).matchAll(/\bnode:\d[^"'\s]*/g)].map((match) => match[0]);

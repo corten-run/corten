@@ -3,7 +3,7 @@ import { EventEmitter, once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
 import { chromium } from "@playwright/test";
-import { steady } from "../../scripts/steady.mjs";
+import { steady } from "../../scripts/lib/steady.mjs";
 import { records } from "./fixtures.mjs";
 import { expectedArticle, expectedPageChecks, verifyDocumentHeaderChecks, verifyDocumentHeaders } from "./contract.mjs";
 import { catalogServer } from "./upstream.mjs";

@@ -1,8 +1,8 @@
-import { browserBug } from "../../../scripts/browser-bugs.mjs";
+import { browserBug } from "../../../scripts/lib/browser-bugs.mjs";
 import { base, check } from "./helpers.mjs";
 
 export async function openGallery(browser) {
-  // A console error the browser logs for its own bug (scripts/browser-bugs.mjs) is not the page's.
+  // A console error the browser logs for its own bug (scripts/lib/browser-bugs.mjs) is not the page's.
   const bug = browserBug(browser);
   const page = await (await browser.newContext()).newPage();
   const errors = [];

@@ -2853,7 +2853,7 @@ mod tests {
         }
     }
 
-    /// What the check makes of a patch, for \`scripts/patch-generated.json\`: the engines it reports a
+    /// What the check makes of a patch, for \`scripts/lib/patch-generated.json\`: the engines it reports a
     /// loss in (\`all\`, \`chromium webkit\` for a reading only theirs has, \`firefox\` for a
     /// \`<form>\` only Firefox drops, or empty), and whether it stopped reading before the end.
     #[cfg(feature = "json")]
@@ -2871,7 +2871,7 @@ mod tests {
         ("", first.unread.is_some())
     }
 
-    /// \`scripts/patch-generated.json\` is the generator's cases from its seed, each with what it
+    /// \`scripts/lib/patch-generated.json\` is the generator's cases from its seed, each with what it
     /// shows as written and the check's verdict: \`scripts/smoke.mjs\` parses each in Chromium,
     /// Firefox and WebKit, text included (the patch's own top level's too), and holds the check to
     /// report a loss only in an engine that loses something, and, where an engine loses something,
@@ -2890,7 +2890,7 @@ mod tests {
         let cases: usize = var("PATCH_GENERATED_CASES").and_then(|n| n.parse().ok()).unwrap_or(3000);
         let path = match &explore {
             Some(to) => std::path::PathBuf::from(to),
-            None => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/patch-generated.json"),
+            None => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/lib/patch-generated.json"),
         };
         if !path.parent().is_some_and(std::path::Path::is_dir) {
             return;
@@ -2923,8 +2923,8 @@ mod tests {
         if explore.is_some() {
             std::fs::write(&path, &written).expect("the cases are written");
         } else if current != written {
-            std::fs::write(&path, &written).expect("scripts/patch-generated.json is written");
-            panic!("scripts/patch-generated.json was rewritten from the generator and the check: commit it");
+            std::fs::write(&path, &written).expect("scripts/lib/patch-generated.json is written");
+            panic!("scripts/lib/patch-generated.json was rewritten from the generator and the check: commit it");
         }
     }
 

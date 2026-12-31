@@ -509,7 +509,7 @@ function sizeRun(run, K, balancedPhase) {
 }
 
 const pilotEligibility = (r) => eligibility({ complete: r.complete, medians: [...r.observations].sort((a, b) => a.seq - b.seq).map((p) => p.stats[GATE].median) });
-const eligibilityLines = (el, complete, unit) => [
+export const eligibilityLines = (el, complete, unit) => [
   `eligible: ${el.eligible ? "yes" : "no"} (every ${unit} read with all its pairs: ${complete ? "yes" : "no"}; lag-1 autocorrelation r1 ${p3(el.lag1.r1)}, p ${p3(el.lag1.p)}; Spearman's correlation with run order rho ${p3(el.spearman.rho)}, p ${p3(el.spearman.p)}; zero inside ${fmt(el.zero.low)} to ${fmt(el.zero.high)}, the ${ord(el.zero.ranks?.[0])} to the ${ord(el.zero.ranks?.[1])} sorted median: ${el.zero.inside ? "yes" : "no"})`,
   `${unit} medians: standard deviation ${width(el.sd)}; Shapiro-Wilk p ${p3(el.shapiroWilk.p)}, Anderson-Darling p ${p3(el.andersonDarling.p)}; models kept: ${el.models.join(" and ")}`,
 ];

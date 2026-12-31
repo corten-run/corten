@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { articleHtml, catalogPagePath, documentHeaderNames, expectedArticle, expectedPageChecks, filterPrefixes,
   leanApps, representativeIds, validateCatalog, validateRecord, verifyDocumentHeaders, verifyDocumentHeaderChecks } from "./contract.mjs";
-import { steady } from "../../scripts/steady.mjs";
+import { steady } from "../../scripts/lib/steady.mjs";
 import { recordAttempt } from "./record-attempt.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));

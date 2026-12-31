@@ -72,7 +72,7 @@ jobs:
       - run: npm ci --no-audit --no-fund
       # The Docker-backed checks in Playwright use this runner's daemon and keep their image pins.
       - name: Add Google's Docker Hub cache to Docker's registry mirrors
-        run: sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CI="$CI" /bin/bash scripts/ci-docker-hub-mirror.sh "$(command -v node)"
+        run: sudo env RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" CI="$CI" /bin/bash scripts/ci/docker-hub-mirror.sh "$(command -v node)"
       # The browser checks run in Playwright's image, which has Chromium and the system libraries it
       # needs, for the @playwright/test version in package.json. Installing them on the runner
       # (`npx playwright install --with-deps chromium`) fetched their apt packages from the Ubuntu
@@ -157,9 +157,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          key=$(bash scripts/catalog-leptos-tools.sh key)
+          key=$(bash scripts/ci/catalog-leptos-tools.sh key)
           printf 'key=%s\n' "$key" >> "$GITHUB_OUTPUT"
-          node scripts/ci-apparatus-tools.mjs "$key" leptos
+          node scripts/ci/apparatus-tools.mjs "$key" leptos
       - name: Download the exact Leptos tools cache
         id: leptos-download
         if: matrix.app == 'leptos' && steps.leptos-tools.outputs.artifact != ''
@@ -180,7 +180,7 @@ jobs:
         env:
           EXPECTED: ${{ steps.leptos-tools.outputs.sha256 }}
         run: >-
-          bash scripts/catalog-leptos-tools.sh verify "$RUNNER_TEMP/catalog-leptos-download"
+          bash scripts/ci/catalog-leptos-tools.sh verify "$RUNNER_TEMP/catalog-leptos-download"
           "$EXPECTED" "$RUNNER_TEMP/catalog-leptos-import"
       - name: Prepare a private Leptos builder
         id: leptos-builder
@@ -189,7 +189,7 @@ jobs:
           (steps.leptos-tools.outputs.key != '' && github.event_name == 'push' && github.ref == 'refs/heads/main'))
         continue-on-error: true
         timeout-minutes: 2
-        run: bash scripts/catalog-leptos-tools.sh create "catalog-leptos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+        run: bash scripts/ci/catalog-leptos-tools.sh create "catalog-leptos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - name: Seed the verified Leptos tools stage
         id: leptos-seed
         if: matrix.app == 'leptos' && steps.leptos-verify.outcome == 'success' && steps.leptos-builder.outcome == 'success'
@@ -197,7 +197,7 @@ jobs:
         timeout-minutes: 2
         run: |
           builder="catalog-leptos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-          result=$(bash scripts/catalog-leptos-tools.sh seed "$builder" "$RUNNER_TEMP/catalog-leptos-import" \
+          result=$(bash scripts/ci/catalog-leptos-tools.sh seed "$builder" "$RUNNER_TEMP/catalog-leptos-import" \
             "$RUNNER_TEMP/catalog-leptos-seed.jsonl")
           printf 'cache=%s\n' "$result" >> "$GITHUB_OUTPUT"
       - name: Select the private Leptos builder
@@ -457,7 +457,7 @@ jobs:
       - name: Test native compiled alert forms and independent readback
         if: contains(fromJSON('["gin","drogon","topcoat","leptos"]'), matrix.app)
         run: |
-          python3 scripts/ci-compiled-alert-network-events.py ${PLAYWRIGHT_WITH_DOCKER:?} \
+          python3 scripts/ci/compiled-alert-network-events.py ${PLAYWRIGHT_WITH_DOCKER:?} \
             node bench/fullstack/apps/gin/check-alerts.mjs ${{ matrix.app }} cb-catalog-${{ matrix.app }}
       - name: Qualify the matched Drogon marketplace image with both sources
         if: matrix.app == 'drogon'
@@ -469,14 +469,14 @@ jobs:
           parent_net=$(readlink /proc/self/ns/net)
           sudo -n -- unshare --net -- env \
             "CORTEN_ALERT_TEST_PARENT_NET=${parent_net:?}" "CORTEN_ALERT_TEST_NODE=$(command -v node)" \
-            "$(command -v python3)" -B scripts/ci-compiled-alert-network-events.test.py \
+            "$(command -v python3)" -B scripts/ci/compiled-alert-network-events.test.py \
             SanitizedNetworkEvents.test_real_network_notifications_survive_to_the_node_receipt
       - name: Test native Gin production boundaries and matched forms
         if: matrix.app == 'gin'
         run: |
-          python3 -B scripts/ci-compiled-alert-network-events.test.py
+          python3 -B scripts/ci/compiled-alert-network-events.test.py
           node bench/fullstack/apps/gin/check-production.mjs cb-catalog-gin bench/fullstack/apps/gin/production-results
-          python3 scripts/ci-compiled-alert-network-events.py ${PLAYWRIGHT_WITH_DOCKER:?} \
+          python3 scripts/ci/compiled-alert-network-events.py ${PLAYWRIGHT_WITH_DOCKER:?} \
             node bench/fullstack/apps/gin/check-alerts.mjs gin cb-catalog-gin matched
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
@@ -499,7 +499,7 @@ jobs:
           steps.leptos-use.outcome == 'success' && steps.leptos-seed.outputs.cache != 'hit'
         continue-on-error: true
         timeout-minutes: 4
-        run: bash scripts/catalog-leptos-tools.sh export "$BUILDX_BUILDER" "$RUNNER_TEMP/catalog-leptos-export"
+        run: bash scripts/ci/catalog-leptos-tools.sh export "$BUILDX_BUILDER" "$RUNNER_TEMP/catalog-leptos-export"
       - name: Upload the Leptos tools cache
         id: leptos-upload
         if: matrix.app == 'leptos' && steps.leptos-export.outcome == 'success'
@@ -515,7 +515,7 @@ jobs:
       - name: Remove the private Leptos builder
         if: always() && matrix.app == 'leptos' && steps.leptos-builder.outcome != 'skipped' && steps.leptos-builder.outcome != ''
         timeout-minutes: 2
-        run: bash scripts/catalog-leptos-tools.sh remove "catalog-leptos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+        run: bash scripts/ci/catalog-leptos-tools.sh remove "catalog-leptos-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - name: Upload scoped Spring socket test reports
         if: always() && matrix.app == 'spring' && steps.spring_proof.outputs.evidence != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

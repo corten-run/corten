@@ -9,7 +9,7 @@ import { createAttachedParticipant, createExecutionEvidence, participantSetupCau
 import { immutableGit } from "./immutable-git.mjs";
 import { mountSourceHash } from "./execution-inputs.mjs";
 import { djangoAsgi, springWebflux } from "./source-audit.mjs";
-import { fixtureGitEnv } from "../../scripts/fixture-git.mjs";
+import { fixtureGitEnv } from "../../scripts/lib/fixture-git.mjs";
 
 const image = `sha256:${"a".repeat(64)}`, id = "b".repeat(64), netId = "c".repeat(64);
 const summary = () => ({ round: "w999", runId: "mixed-w999-abcdef01", inventory: ["corten"],

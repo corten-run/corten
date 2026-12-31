@@ -1,6 +1,6 @@
 import { chromium, firefox, webkit } from "@playwright/test";
-import { steady } from "../../../scripts/steady.mjs";
-import { stall } from "../../../scripts/stall.mjs";
+import { steady } from "../../../scripts/lib/steady.mjs";
+import { stall } from "../../../scripts/lib/stall.mjs";
 import { networkInterfaces } from "node:os";
 
 const base = process.argv[2] ?? "http://localhost:18482";

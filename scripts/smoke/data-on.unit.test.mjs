@@ -1,5 +1,5 @@
 // What the runtime refuses in a `data-on` attribute (crates/corten/js/on.js). What it reads is in
-// crates/corten/src/script/wire.json, which scripts/wire.mjs checks.
+// crates/corten/src/script/wire.json, which scripts/checks/wire.mjs checks.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseOn } from "../../crates/corten/js/on.js";
