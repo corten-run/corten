@@ -24,7 +24,8 @@ examples/seller-desk/ A seller's inventory desk: a client-heavy screen built wit
 examples/listings-feed/ A seller's listings kept live by a feed on corten-cluster, served by several instances, and the failover benchmark; smoke.mjs tests the page
 examples/ui-gallery/ corten-ui and every UI kit component; smoke.mjs tests them in a browser
 examples/corten-site/ Corten's own site, a page that demonstrates itself, with the files that deploy it; smoke.mjs tests it
-docs/              Guides (docs/guide), design decisions and limits, surfaces (architecture.md)
+docs/              Guides (docs/guide), Choice index, rules and limits (design.md), surfaces (architecture.md)
+  design/          One file per Choice (NNN-short-name.md). Add it to the index in docs/design.md.
 skills/corten/     The agent skill for building apps on Corten
 scripts/           Commands people type, and two files whose paths main's CI reads (benchmark-scope.mjs, benchmark-evidence-git.sh)
   checks/            What npm run check runs over the repository
@@ -1791,7 +1792,7 @@ conflict, the order in the README decides. What to look for:
    line, a string at a seam (a URL, a ref, a class, a message key), or a second way to do
    something that already has one ([design rules](docs/design.md#rules)).
 - Standards: a header, wire format or file format of Corten's own where a standard exists,
-   with no Choice in `docs/design.md` saying why ([design rule 10](docs/design.md#rule-standard-formats)),
+   with no Choice in `docs/design/` saying why ([design rule 10](docs/design.md#rule-standard-formats)),
    or something the browser or HTTP already provides built again.
 - Premises: a change that makes a Choice's "Revisit when" condition true, or takes away a
    premise it stands on, and leaves the Choice as it was; a change that measures or probes a

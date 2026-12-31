@@ -1,7 +1,8 @@
 # Working on Corten
 
 Read `README.md`, the guide in `docs/guide/` for the area you are changing, `docs/design.md`
-(choices, rules, limits) and `docs/architecture.md` (surfaces) before changing anything. Keep the framework small: a change that adds a dependency or a new concept needs a
+(Choice index, rules, limits), the relevant Choices in `docs/design/` and `docs/architecture.md`
+(surfaces) before changing anything. Keep the framework small: a change that adds a dependency or a new concept needs a
 reason that a smaller change cannot meet.
 
 ## Values
@@ -9,7 +10,8 @@ reason that a smaller change cannot meet.
 Every change follows the values in `README.md` (Values), and when two conflict, the order given
 there decides. A change is reviewed against them before it is done (below). A header, wire
 format or file format of Corten's own where a standard exists needs a Choice in
-`docs/design.md` saying why ([Rule 10](docs/design.md#rule-standard-formats)). A Choice ends with
+`docs/design/` saying why ([Rule 10](docs/design.md#rule-standard-formats)). Add a Choice as
+`docs/design/NNN-short-name.md` and [index it](docs/design.md#choices). A Choice ends with
 what it stands on, when to revisit it and when its evidence was last checked (`docs/design.md`,
 Choices); a change that makes a Revisit-when condition true, or takes away a premise, reopens that
 Choice in the same pull request.
@@ -75,7 +77,8 @@ Choice in the same pull request.
    `changelog.d/` following the [pull request rules](CONTRIBUTING.md#pull-requests), not a line
    under Unreleased in `CHANGELOG.md`.
 4. Have the change reviewed as [CONTRIBUTING.md](CONTRIBUTING.md#review) describes: start a new
-   agent that did not write it, and give it the diff, `README.md` (Values), `docs/design.md` and
+   agent that did not write it, and give it the diff, `README.md` (Values), `docs/design.md`,
+   the relevant Choices in `docs/design/` and
    CONTRIBUTING.md (Review), not your reasoning or summary. Fix each finding or say why it
    stands, and review again after a fix that changes behavior.
 5. Report the checks, the measurements, and each finding with what you did about it, in the

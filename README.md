@@ -360,7 +360,7 @@ build. Each is one small app with its test. The guides below cover each subject 
 | [The UI kit](docs/guide/kit.md) | `corten ui`: theme tokens and styled components copied into the app as source |
 | [Deploying](docs/guide/deploy.md) | behind a proxy or CDN: what it must do, an nginx configuration, cache settings for Cloudflare and CloudFront; the release profile and what it costs; a profile-guided build and what it gained |
 | [Surfaces](docs/architecture.md) | one server for web, native apps and agents |
-| [Design decisions and limits](docs/design.md) | why it is built this way, and what it does not do |
+| [Design decisions and limits](docs/design.md) | index of the [Choices](docs/design/), rules and limits |
 | [Performance](docs/performance.md) | every benchmark table, its method and its limits |
 
 API reference: [docs.rs/corten-run](https://docs.rs/corten-run) for the latest release, or

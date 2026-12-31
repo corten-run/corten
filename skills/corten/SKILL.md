@@ -38,7 +38,8 @@ These are what the framework is built around. Code that breaks them fights the f
    `<plaintext>` (write `<pre>`), and a `<div>`, `<p>`, `<span>` and the like straight in an
    `<svg>` (wrap them in `<foreignObject>`) or a `<math>` (wrap them in `<mtext>`). HTML a browser
    rearranges inside HTML still compiles (a `<div>` in a `<p>`, an `<a>` in an `<a>`, a `<div>`
-   straight in a `<table>`), so keep that nesting valid yourself; docs/design/054-html-parse-refusals.md.
+   straight in a `<table>`), so keep that nesting valid yourself. See
+   [HTML parse refusals](https://github.com/corten-run/corten/blob/main/docs/design/054-html-parse-refusals.md).
 3. **A patched fragment is a component** with an `id`, rendered by the page and by the patch, so
    the two cannot drift.
 4. **Work goes where it is fastest.** Sorting, filtering, selecting, totals, showing and hiding

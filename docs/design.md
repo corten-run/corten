@@ -5,15 +5,22 @@
 The [values](../README.md#values) decide what goes in. This file records how they turned into the
 framework's shape, and what it does not do.
 
-Each Choice, Rule and Limit has an anchor after its number, and a citation links to it: in
-Markdown `[design Choice 20](design/020-layout-reads.md)`, in code the path alone,
-`docs/design/020-layout-reads.md`. A new item goes at the end of its list with an anchor of its
-own, so no citation moves. Removing one, or inserting one, keeps every link pointing where it did,
-but the links' text still names the old numbers: `npm run check` (`scripts/checks/design-refs.mjs`)
-lists each one to correct, and fails on a citation by number with no link and a link to an anchor
-that is gone.
+Each Choice, Rule and Limit has an anchor after its number. Cite a Choice in Markdown as
+`[design Choice 20](design/020-layout-reads.md)`, in code with the path alone,
+`docs/design/020-layout-reads.md`. A new item goes at the end of its list with an
+anchor of its own, so no citation moves. Link directly to a Choice's file, without its
+`#choice-` fragment. Keep a fragment only for a section inside it. Rules and Limits stay here.
+`npm run check` checks the index, the links and the numbers they name.
 
 ## Choices
+
+For a new Choice, add `design/NNN-short-name.md` beside this index. Use the next number with
+three digits and the part of the anchor after `choice-`. Never reuse a number. If two pull
+requests take the same number, the one that lands second takes the next number and updates
+its filename, index entry and citations. Start with the anchor and bold
+statement in a level-one heading, then link back to this section. Append one line here with
+the number, the same anchor and statement, any sub-anchors and a link to the file. Keep old
+anchors here so earlier links still work.
 
 Each Choice ends with what it stands on, what would reopen it and when its evidence was last
 checked. It holds the latest evidence for each premise: new evidence REPLACES the entry it

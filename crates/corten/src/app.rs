@@ -631,7 +631,7 @@ const DEADLINE: Duration = Duration::from_secs(30);
 /// [`App::shutdown_grace`] unless set.
 const GRACE: Duration = Duration::from_secs(5);
 
-/// [`App::max_request_head`] unless set: 32 KiB (`docs/design.md`, Choices).
+/// [`App::max_request_head`] unless set: 32 KiB (`docs/design/019-head-size.md`).
 pub(crate) const REQUEST_HEAD: usize = 32 * 1024;
 
 impl Default for Connections {
