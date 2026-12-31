@@ -1260,7 +1260,7 @@ fn a_router_conflict_names_both_routes() {
 /// matchit 0.9.2's order-dependent false conflict, as an app reaches it: a hand-written `Route`
 /// with text before a parameter, given to the hidden `Routes::__route` (derived routes cannot put
 /// text there). `/{z}/b` after `/a{x}/{y}` stops the app; the two in the other order start and
-/// each answers its own paths (docs/design.md#choice-matchit).
+/// each answers its own paths (docs/design/048-matchit.md).
 #[tokio::test]
 async fn a_prefixed_hand_written_route_conflicts_in_one_order_only() {
     struct Prefixed;

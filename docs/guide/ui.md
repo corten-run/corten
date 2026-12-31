@@ -71,7 +71,7 @@ can use the minimum's extra decimal places or another spelling of the same
 `f32` to fit the native grid. For example, from 0.5 by 1 the form can show and
 submit 1.5 unchanged. Otherwise a stepped field shows the stored number to the
 step's decimal places, rounding once and keeping trailing zeroes. Text from
-a rejected submission stays as sent. See [Choice 64](../design.md#choice-exclusive-ends)
+a rejected submission stays as sent. See [Choice 64](../design/064-exclusive-ends.md)
 for the grid limits and measured render cost.
 
 Controls can be named `addEventListener`, `elements`, `getAttribute` or other DOM members without
@@ -136,7 +136,7 @@ browser fetches: `show-modal`, `close` and `request-close` on a `<dialog>`, and 
 takes a button without a `type` for its submit. The target gets the `command` event there too, an
 app's own (`command="--name"`) included. With JavaScript off, and in
 [an agent's view](scripts.md#in-an-agents-host), which can fetch no module, the browser's own
-commands are all there is ([design Choice 97](../design.md#choice-command-fallback)).
+commands are all there is ([design Choice 97](../design/097-command-fallback.md)).
 
 A form in a dialog that the server refuses comes back with the dialog drawn `open`, and when the
 answer is a whole page (a post without the runtime) `open` is all the platform has: the dialog

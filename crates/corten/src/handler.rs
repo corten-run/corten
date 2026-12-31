@@ -1,7 +1,7 @@
 //! Corten's handler and extractor traits: how a request becomes a handler's arguments and its
 //! answer a response. They keep the names, the `Rejection` and the
 //! `from_request_parts(parts, state)` signature an extractor was written against when they were
-//! axum's (`docs/design.md#choice-own-extractors`), so an app's own extractors compile as they
+//! axum's (`docs/design/021-own-extractors.md`), so an app's own extractors compile as they
 //! were; the app names them through [`crate::extract`].
 //!
 //! A handler is an async function whose arguments implement [`FromRequestParts`], the last one

@@ -330,7 +330,7 @@ other that accepts gzip (Playwright's WebKit, which does not send zstd) gets gzi
 back only 32 KB, so most of the one before is out of its reach). A stream is never brotli: WebKit
 (Playwright's build on Windows, measured; Safari was not tried) dispatches a flushed brotli event
 that decodes to more than 16 KiB only when more of the stream arrives, so the last change before a
-quiet spell would show late ([design Choice 32](../design.md#choice-stream-coding)). Each open
+quiet spell would show late ([design Choice 32](../design/032-stream-coding.md)). Each open
 stream holds about 0.5 MB (zstd) or 0.35 MB (gzip) while it is open; past 256 MiB for all of them
 (about 546 zstd streams, or 728 gzip ones), new streams go out uncompressed. An app in less memory
 sets that budget lower with `App::compressed_streams(bytes)` ([sizing it](app.md#stream-coders)).
@@ -455,7 +455,7 @@ builder (its `Action`); the page closure gets none and runs only for a request w
 mode is not an action, where `req.action()` is `None` too. `patch_or_with` picks the part
 closure only in the request's effective `Mode::Action`; return a page or a redirect from the
 other one. Debug builds refuse a marked patch that reaches a browser's plain request, with the
-limits [Choice 58](../design.md#choice-plain-request-patch) lists
+limits [Choice 58](../design/058-plain-request-patch.md) lists
 ([#1532 A patch can be made without checking the request's mode: req.action() could hand out the only way to make one, as invalid_with's FormPatch does](https://github.com/corten-run/corten/issues/1532)).
 
 Without JavaScript nothing reads the part, so the waiting part holds a link to the page's own
@@ -486,8 +486,8 @@ JavaScript too, so the link is `rel="nofollow"` and nothing else links there. A 
 slow parts reads them all in under one field, and a data client, which gets the page side (the
 document only if its `Accept` admits HTML, [Requests and forms](requests-and-forms.md)), asks
 the same address for them. What the pattern costs is one field and the page side's branch on it
-per page ([design Choice 44](../design.md#choice-slow-part-link)). The page is not streamed in
-parts instead ([design Choice 7](../design.md#choice-whole-pages)): its status and headers wait
+per page ([design Choice 44](../design/044-slow-part-link.md)). The page is not streamed in
+parts instead ([design Choice 7](../design/007-whole-pages.md)): its status and headers wait
 for its own reads, and the part waits for none of them. A part that keeps changing once drawn is
 a `<corten-live>` stream (above).
 
@@ -680,7 +680,7 @@ that retry or reset the count after it. Browser scheduling, requests and any nec
 snapshot take additional time. Aborting the subscription's `signal` cancels a scheduled retry
 as well as live work. If the `status` callback aborts the signal when it receives `"syncing"`,
 the subscription stops before requesting the snapshot. See the
-[reconnect choice](../design.md#choice-feed-reconnect).
+[reconnect choice](../design/080-feed-reconnect.md).
 
 With the earlier native retry, 20 Chromium pages and a local server that answered every request
 502 for 5, 8.5 and 20 s and
@@ -700,7 +700,7 @@ measurement of the current prompt retry.
 
 `corten-cluster` runs one feed across instances (Postgres outbox, a leased relay to NATS
 JetStream). The integration tests use PostgreSQL 19 and NATS JetStream. The crate uses
-async-nats 0.53 and SQLx 0.8 ([Choice 51](../design.md#choice-msrv) says why). Give it a pool
+async-nats 0.53 and SQLx 0.8 ([Choice 51](../design/051-msrv.md) says why). Give it a pool
 without idle and lifetime limits: [SQLx 0.8's sweep for them can spin](app.md#sqlx-pool-sweep).
 That pool connects to Postgres directly or through a pooler in session
 mode: the relay keeps session state (`LISTEN`, which 0.7.0 used too, and a lock), so behind one in
@@ -760,7 +760,7 @@ both apps' servers, and the stream's limits and its outages are shared. Nothing 
 the lease, it takes a Postgres lock on a new random term and marks its messages with it. A follower
 applies the patches of a term that is locked in its own database, which a copy's never is, and
 answers any other message for a feed it serves by comparing the feed with Postgres
-([Choice 99](../design.md#choice-cluster-relay-terms)). An instance of `corten-cluster` 0.7.0 or
+([Choice 99](../design/099-cluster-relay-terms.md)). An instance of `corten-cluster` 0.7.0 or
 older marks nothing and takes every message. While one of them holds a deployment's relay lease, as
 in a rolling deploy, that deployment's newer instances take unmarked messages too. A deployment
 is separate once all its own instances are upgraded: one still on 0.7.0 goes on showing the
@@ -830,7 +830,7 @@ SQL, then keeps publishing the remaining rows. Look on `corten::feed`
 for the outbox row ID and key. The relay uses the existing `published_at` marker to take
 the skipped row out of the queue; it did not deliver that patch. Ordinary pruning can remove
 it. An older instance holding the relay lease can still stall on a bad row
-until a new relay takes over ([Choice 63](../design.md#choice-cluster-feed-subjects)).
+until a new relay takes over ([Choice 63](../design/063-cluster-feed-subjects.md)).
 
 To replace an invalid key, write a new feed with a valid key using the app's current
 committed data, and point clients and future writes at it. Do not rename queued rows or
@@ -941,7 +941,7 @@ or the feed reloads from Postgres.
 Older followers ignore a same-generation marker as an invalid empty patch; they can stay
 stale until a later patch reveals the gap. Upgrade or restart instances still serving stale
 copies so they load from Postgres. Reconnecting the relay or reloading the browser alone does
-not refresh those copies ([Choice 63](../design.md#choice-cluster-feed-subjects)).
+not refresh those copies ([Choice 63](../design/063-cluster-feed-subjects.md)).
 
 In the failover
 benchmark (200 clients, 50 writes a second, each instance killed and restarted under load),
@@ -993,7 +993,7 @@ JSON) is a failed snapshot: logged and fetched
 again after a backoff. A patch that is not one has lost its write, so the stream is closed and the
 snapshot loaded again, after a backoff that doubles from 1 s while the patches after it are bad
 too; neither reaches the script. The rows themselves are not checked: each is the feed's `Row`,
-the server's own type, whose JSDoc the browser never sees ([design Choice 40](../design.md#choice-script-boundaries)).
+the server's own type, whose JSDoc the browser never sees ([design Choice 40](../design/040-script-boundaries.md)).
 A page left open across a deploy that changes `Row` keeps the script it loaded, and the new
 server's snapshot gives that script rows of the new shape: if its `patch` throws on one, that
 write is lost until the next snapshot (the stream's `seq` has moved on), and if its `snapshot`

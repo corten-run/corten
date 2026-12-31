@@ -32,7 +32,7 @@ impl Listener for tokio::net::TcpListener {
     /// streamed answer's small writes (a feed's patches, a live element's fragments) then go out as
     /// they are made, where with Nagle's algorithm one written while the last is unacknowledged
     /// waited for the other end's delayed acknowledgement, about 40 ms behind nginx on Linux
-    /// (`docs/design.md#choice-tcp-nodelay`). A connection the option cannot be set on is served
+    /// (`docs/design/041-tcp-nodelay.md`). A connection the option cannot be set on is served
     /// as it is.
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         accept_tcp(self, || false).await

@@ -4429,7 +4429,7 @@ pub mod __private {
         }
     }
     /// ` data-ref-value='1250'`: the value as JSON, single-quoted as `data-on` is, so a string
-    /// keeps its quotes (`docs/design.md#choice-ref-values`).
+    /// keeps its quotes (`docs/design/046-ref-values.md`).
     impl<E, H: HoldsWhat<V>, V, K: KeyKind, X: RefValue, const EXPORTED: bool> RefAttr<E, H, K> for Valued<E, V, X, K, EXPORTED> {
         #[inline]
         fn write_ref(&self, out: &mut String) {
@@ -4545,7 +4545,7 @@ pub mod __private {
         }
     }
     /// ` data-on='click:m.f(..) input:m.g(..)'`, or nothing when no handler is there. Single-quoted,
-    /// so the JSON in its arguments keeps its quotes as they are (`docs/design.md#choice-data-on-single-quoted`).
+    /// so the JSON in its arguments keeps its quotes as they are (`docs/design/045-data-on-single-quoted.md`).
     // At the call site the slice length and usually the handler are known.
     // In particular a single binding needs neither a loop nor a virtual present() call.
     #[inline(always)]
@@ -4727,7 +4727,7 @@ pub mod __private {
     /// A parameter type a form field fits (`js::fill(f.weight)`): the controls of the field's
     /// name in the form of the element with the handler, which the runtime finds when the handler
     /// runs and checks are of this kind. The markup that draws them may be another component's,
-    /// so the compiler cannot see which kind they are (`docs/design.md#choice-field-arguments`).
+    /// so the compiler cannot see which kind they are (`docs/design/057-field-arguments.md`).
     #[diagnostic::on_unimplemented(
         message = "a form field gives its handler an HTMLInputElement, an HTMLSelectElement, an HTMLTextAreaElement or HTMLInputElement[], and this parameter is {Self}",
         label = "a form field, found by its name in the handler's form when the handler runs",

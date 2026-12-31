@@ -42,7 +42,7 @@ SQLx's `sqlite` feature builds its own SQLite into the server, a release affecte
 its `-wal` file crafted by someone else can make queries return stale memory. This example opens
 only the database file its operator names in `DATABASE_URL`, never one a user supplies, so it is
 not exposed. Do not copy it to open a database a user
-uploads or another party could write; [Choice 51](../../docs/design.md#choice-msrv) records the
+uploads or another party could write; [Choice 51](../../docs/design/051-msrv.md) records the
 exception and when it is revisited.
 
 Open it in two browsers (or a private window), sign in under two names, and bid against yourself.

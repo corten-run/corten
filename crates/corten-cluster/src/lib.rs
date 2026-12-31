@@ -28,7 +28,7 @@
 //! with an optional idempotency key so a retried request commits once.
 //!
 //! The integration tests run against PostgreSQL 19 and NATS JetStream.
-//! The crate uses async-nats 0.53 and SQLx 0.8 on Rust 1.89; [design Choice 51](https://github.com/corten-run/corten/blob/main/docs/design.md#choice-msrv)
+//! The crate uses async-nats 0.53 and SQLx 0.8 on Rust 1.89; [design Choice 51](https://github.com/corten-run/corten/blob/main/docs/design/051-msrv.md)
 //! says why and when they move.
 
 #![forbid(unsafe_code)]

@@ -166,7 +166,7 @@ markup does not show HTML, what a `<textarea>`, `<title>`, `<script>`, `<style>`
 `<xmp>`, `<noembed>`, `<noframes>` or `<plaintext>` holds is not read for a refusal either (as
 HTML's it is text, as SVG's elements), so `<iframe><p><div>"Detail"</div></p></iframe>` at the
 top of a component compiles, and nothing after such a `<plaintext>` is refused; nor is what a
-`<noscript>` holds, anywhere, since it is text with scripting on ([design Choice 54](../design.md#choice-html-parse-refusals),
+`<noscript>` holds, anywhere, since it is text with scripting on ([design Choice 54](../design/054-html-parse-refusals.md),
 [Limit 30](../design.md#limit-markup-context)).
 
 The same rule applies to literal HTML nesting whose start tags close an open element: a block
@@ -753,7 +753,7 @@ async fn add_to_cart(req: Req, carts: State<Carts>, viewer: Caller<Viewer>) -> H
 ```
 
 Either way there is one answer that brings a layout read up to date after a write, a page: the page
-the write redirects to, or its own ([design Choice 66](../design.md#choice-write-own-page-whole)).
+the write redirects to, or its own ([design Choice 66](../design/066-write-own-page-whole.md)).
 
 A nav link is written from one mention of its route, `<a {..req.nav(&url::News)}>"News"</a>`:
 `href`, `data-nav` and `aria-current="page"` when it is the page (`req.nav_section` for a link
@@ -1188,7 +1188,7 @@ languages are taken highest `q` first, and each loses its last subtag until it i
 `messages!` lists (`zh-Hant-TW` is `zh-Hant`, `fr-CA-u-ca-gregory` is `fr-CA`, `fr-BE` is `fr`);
 one that shortens to nothing listed takes the first listed locale of its language (`fr` takes
 `fr-CA`), which Lookup alone would not, before the next is tried
-([design Choice 42](../design.md#choice-locale-same-language)), and a header that matches nothing
+([design Choice 42](../design/042-locale-same-language.md)), and a header that matches nothing
 gets the first locale. So `zh-Hant-TW,zh;q=0.9` gets `zh-Hant` when both `zh` and `zh-Hant` are
 listed: a shorter form of the reader's first choice comes before their second. Lookup only
 shortens a tag, so a browser that sends `zh-TW` or `zh-HK` gets `zh` (Simplified) when it is

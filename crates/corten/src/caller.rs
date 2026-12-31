@@ -190,7 +190,7 @@ impl Refused {
     /// [`crate::Local`] return address, or a `corten::http::Uri` on another site), the way [`crate::Req::redirect`] sends it. A data
     /// client and a JSON route get a 401 with no `WWW-Authenticate`, short of what RFC 9110 asks
     /// of a 401, since a session cookie has no HTTP authentication scheme to name
-    /// (`docs/design.md#choice-caller-types`). An app whose data clients send a token refuses one
+    /// (`docs/design/027-caller-types.md`). An app whose data clients send a token refuses one
     /// that sent it with [`Refused::unauthorized`] instead.
     pub fn sign_in(to: &(impl Href + ?Sized)) -> Self {
         match crate::route::header_value(to) {

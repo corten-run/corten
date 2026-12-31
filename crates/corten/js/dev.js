@@ -422,7 +422,7 @@ function wholeOnly(root) {
   for (const el of within(root, WHOLE_ONLY)) {
     if (drawnWhole.has(el) || el.closest("noscript")) continue;
     drawnWhole.add(el);
-    console.warn(`corten: this page says <Corten handlers />, so it loads the handlers runtime, and it has ${labelOf(el)}, which only the whole runtime acts on and the server did not see as it rendered the page (a script drew it, or raw HTML or an app's own Attrs wrote it): render it with html!, which then gives the page the whole runtime, or write <Corten /> (docs/design.md#choice-runtime-per-page)`, el);
+    console.warn(`corten: this page says <Corten handlers />, so it loads the handlers runtime, and it has ${labelOf(el)}, which only the whole runtime acts on and the server did not see as it rendered the page (a script drew it, or raw HTML or an app's own Attrs wrote it): render it with html!, which then gives the page the whole runtime, or write <Corten /> (docs/design/087-runtime-per-page.md)`, el);
   }
 }
 
@@ -430,12 +430,12 @@ if (HANDLERS) {
   new PerformanceObserver((list) => {
     for (const entry of list.getEntries()) {
       if (!/^\/corten\/[^/]+\/corten\.js$/.test(new URL(entry.name).pathname)) continue;
-      console.warn(`corten: this page says <Corten handlers />, so it loads the handlers runtime, and a script on it imports the whole runtime as well (${entry.name}), which runs nothing beside it (its keep() and ready are the handlers runtime's): link the script with req.asset, which gives the page the whole runtime, or write <Corten /> (docs/design.md#choice-runtime-per-page)`);
+      console.warn(`corten: this page says <Corten handlers />, so it loads the handlers runtime, and a script on it imports the whole runtime as well (${entry.name}), which runs nothing beside it (its keep() and ready are the handlers runtime's): link the script with req.asset, which gives the page the whole runtime, or write <Corten /> (docs/design/087-runtime-per-page.md)`);
     }
   }).observe({ type: "resource", buffered: true });
 } else {
   const mark = SAYS_HANDLERS && document.querySelector(WHOLE_ONLY);
-  if (mark) console.warn(`corten: this page says <Corten handlers />, and the handlers runtime loaded the whole runtime as well and handed the page to it, a second request, as the page has ${labelOf(mark)}, which only the whole runtime acts on and the server did not see as it rendered the page (raw HTML, an app's own Attrs or a component's own attribute wrote it): render it with html!, which gives the page the whole runtime alone, or write <Corten /> (docs/design.md#choice-runtime-per-page)`, mark);
+  if (mark) console.warn(`corten: this page says <Corten handlers />, and the handlers runtime loaded the whole runtime as well and handed the page to it, a second request, as the page has ${labelOf(mark)}, which only the whole runtime acts on and the server did not see as it rendered the page (raw HTML, an app's own Attrs or a component's own attribute wrote it): render it with html!, which gives the page the whole runtime alone, or write <Corten /> (docs/design/087-runtime-per-page.md)`, mark);
 }
 /** Each element of an id drawn twice is reported once. @type {WeakSet<Element>} */
 const doubled = new WeakSet();

@@ -1,6 +1,6 @@
 //! Corten's HTTP/1.1 server connection ([`crate::serve`]).
 //! Why Corten uses it:
-//! `docs/design.md#choice-own-http1`.
+//! `docs/design/078-own-http1.md`.
 //!
 //! [`serve_with_readiness`] is one connection: a loop that reads a request's head ([`head`]), calls the
 //! connection's service with it, reads the request's body as the app asks for it ([`body`]),
@@ -169,7 +169,7 @@ use crate::{body::Body, upgrade::Offered, watch::Answered};
 /// buffer is made before the connection's first byte has come, and one of the task's size shares
 /// a page with a task, so it counts as memory in use while it is still empty. The task of a
 /// connection with no step is now boxed in a block of 1,024 bytes
-/// (`docs/design.md#choice-connection-info`).
+/// (`docs/design/060-connection-info.md`).
 pub(crate) const FIRST: usize = 2560;
 /// The room a read is offered once reads have filled less (a pipeline, a long head), as hyper's at
 /// first (`INIT_BUFFER_SIZE`): from here up, how much is offered follows the pieces the connection
@@ -229,7 +229,7 @@ const TURN: u32 = 16;
 /// has arrived costs a poll for each [`body::GATHER`] bytes of it, not for each two chunks. A
 /// piece can still be one byte (a chunk that arrived alone, or one that is not gathered), and
 /// each is a turn of the app's code: so this counts pieces. hyper gives its app one piece a poll,
-/// of one chunk at the most. `docs/design.md#choice-own-http1`.
+/// of one chunk at the most. `docs/design/078-own-http1.md`.
 const PIECES: u8 = 2;
 
 #[cfg(test)]
@@ -1552,7 +1552,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
                 // follows a flush: there the watch is idle, and a header timeout shorter than
                 // the time since that flush could have expired it; that error is latched as any
                 // other and ends the connection. A final admission 503 stops the clock too.
-                // A release check here raised the `close-own` count (`docs/design.md#own-http1-half-close`).
+                // A release check here raised the `close-own` count (`docs/design/078-own-http1.md#own-http1-half-close`).
                 Err(error) => {
                     #[cfg(debug_assertions)]
                     debug_assert!(AFTER_FLUSH.get() || !crate::watch::header_timed_out(&error));
@@ -1601,7 +1601,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     /// Elsewhere than Linux, the look is the one that leaves a waker. That limit is this
     /// connection's choice, not tokio's: tokio clears a socket's readiness after a short read on
     /// kqueue as on epoll (not with `mio_unsupported_force_poll_poll`, nor on Windows), but only
-    /// Linux was read and measured for the plain look (`docs/design.md#choice-own-http1`).
+    /// Linux was read and measured for the plain look (`docs/design/078-own-http1.md`).
     #[cfg(not(target_os = "linux"))]
     fn try_left(&mut self, cx: &mut Context<'_>) -> io::Result<bool> {
         self.poll_look_left(cx)?;

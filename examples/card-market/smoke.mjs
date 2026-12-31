@@ -742,7 +742,7 @@ try {
   // Back to a page that is the same for everyone (`Public`, kept a minute: src/smoke.rs) shows it
   // from the browser's own HTTP cache while its lifetime lasts, with no request to the server: the
   // runtime's navigation is a plain `fetch`, and its answer goes out `private` with the page's
-  // `max-age` (docs/design.md#choice-no-page-snapshot). Back to a private page (`no-cache`) reaches
+  // `max-age` (docs/design/091-no-page-snapshot.md). Back to a private page (`no-cache`) reaches
   // the server, so the count sees a traversal's request. After a write the runtime sent (a
   // `data-patch` form posted to /smoke/once, which redirects to Landed), Back to a `Public` page
   // kept before it asks the server once (`no-cache`), and a later Back takes the copy that read

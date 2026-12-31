@@ -2918,7 +2918,7 @@ async fn a_head_over_a_limit_is_refused_as_hyper_refuses_it() {
     assert_eq!(answers[1], answers[0]);
 }
 
-/// Two places the connections differ before a request line (docs/design.md#choice-own-http1).
+/// Two places the connections differ before a request line (docs/design/078-own-http1.md).
 /// A method that alone reaches the limit on a head, or what empty lines before it leave of the
 /// limit, and is longer than any HTTP knows is one no server implements: Corten's own answers
 /// `501` (RFC 9112 3), where hyper's answers `431`, as for any head too large; where what is left
@@ -5106,7 +5106,7 @@ async fn a_partial_next_head_with_a_read_error_does_not_hold_a_blocked_writer() 
 }
 
 /// A read error behind part of the next head, where the send before it waited: the answers
-/// made are offered to the writer once (`docs/design.md#own-http1-half-close`). A writer that
+/// made are offered to the writer once (`docs/design/078-own-http1.md#own-http1-half-close`). A writer that
 /// answers that offer `Pending`, and would take the bytes if it were asked again in the same
 /// poll, is not asked again. Before, the read for the head asked the writer once, and the
 /// delivery behind it asked again and took the answer.
@@ -5172,7 +5172,7 @@ async fn a_read_error_behind_part_of_a_head_delivers_a_taken_offer_and_tries_the
 /// connection delivers what is written and closes, and the close waits for its shutdown. The
 /// delivery asks the writer again, so it is a transport that fails once and then takes the bytes
 /// that shows the difference: taken for a failed read, the failure would end the connection with
-/// one offer and one try at the shutdown, and no wait (`docs/design.md#own-http1-half-close`). A
+/// one offer and one try at the shutdown, and no wait (`docs/design/078-own-http1.md#own-http1-half-close`). A
 /// writer that keeps failing ends the connection the same way on both paths.
 #[tokio::test]
 async fn a_send_that_fails_while_a_head_is_read_ends_the_connection_by_its_delivery_and_close() {
@@ -6152,7 +6152,7 @@ async fn a_request_is_held_to_its_deadline() {
 }
 
 /// A connection keeps one timer for its requests' deadlines on Corten's connection as on hyper's
-/// (`docs/design.md#choice-deadline-timer`): none at its first request to wait, made at its
+/// (`docs/design/077-deadline-timer.md`): none at its first request to wait, made at its
 /// second, and taken by each that waits after it, a request with a body as one without. The
 /// task owns the timer, including across a change of request version. It is dropped with
 /// the connection.
@@ -7524,7 +7524,7 @@ async fn a_connection_task_fits_a_block_of_1024_bytes() {
          1,024 or under, cell and box take 1,152 bytes for a held connection where the cell with the task in it took 1,280. \
          Over it they would take 1,408, 128 bytes more for every held connection, so the task is handed over whole again \
          and every connection pays for the copies of its task as it ends. Find what the task now keeps across a wait \
-         (`docs/design.md#choice-connection-info`), or what a dependency refresh changed: the task holds Tokio's handles \
+         (`docs/design/060-connection-info.md`), or what a dependency refresh changed: the task holds Tokio's handles \
          (a socket's and a timer's), so a Tokio release that makes one larger trips this too."
     );
     if !cfg!(debug_assertions) {
@@ -7532,7 +7532,7 @@ async fn a_connection_task_fits_a_block_of_1024_bytes() {
             crate::app::less_room_boxed(task) && spawned == std::mem::size_of::<usize>(),
             "the task of a connection with no step, {task} bytes, was handed over as {spawned}: not boxed. Under 921 bytes \
              its cell alone fits the allocator's 1,024 class, and the box takes no less room. That holds no more memory, \
-             but each connection pays for the copies of its task again: decide that on purpose (`docs/design.md#choice-connection-info`) and \
+             but each connection pays for the copies of its task again: decide that on purpose (`docs/design/060-connection-info.md`) and \
              change this test."
         );
     }
@@ -7585,7 +7585,7 @@ impl Burst {
 
 /// A request on a connection that is past its step is answered between two step polls of a burst
 /// of new connections, not after every step that was ready before it: the connections of a
-/// listener with a step take turns at it (`docs/design.md#choice-handshake-turns`). Forty
+/// listener with a step take turns at it (`docs/design/092-handshake-turns.md`). Forty
 /// connections arrive at once, each with a step of four polls, and five requests are sent on an
 /// established connection while they step. Without turns each request waits for the forty tasks
 /// ahead of it in the runtime's queue.
@@ -8294,7 +8294,7 @@ fn half_closing_app(handled: Arc<AtomicUsize>) -> App {
 /// A client that closes its side (a TCP half-close) behind a request it sent whole is answered
 /// on Corten's connection, and the connection closes behind the answer: RFC 9112 section 9.6
 /// says a half-close does not mean the client wants no answer
-/// (`docs/design.md#choice-own-http1`, A client that closes its side). Each answer here waits
+/// (`docs/design/078-own-http1.md`, A client that closes its side). Each answer here waits
 /// until the client's end has come: a request without a body, with a body of a length, with a
 /// chunked one, with one sent behind `Expect: 100-continue` without waiting to be told, three
 /// pipelined behind one that waits, an answer that streams with a wait between its pieces, and
@@ -9052,7 +9052,7 @@ fn served_without_a_clock(app: App) -> (std::net::SocketAddr, tokio::sync::onesh
 }
 
 /// On a runtime with no clock, a server on Corten's own connection finds that out once, as it
-/// starts, and no client can make it look again (`docs/design.md#own-http1-half-close`): two
+/// starts, and no client can make it look again (`docs/design/078-own-http1.md#own-http1-half-close`): two
 /// connections whose handlers wait behind their clients' half-close, where the quiet bound would
 /// begin, are each answered when the handler answers, and the runtime was found clockless once.
 /// Each client sends its FIN only once its handler is waiting, and the FIN is known to have been
@@ -9467,7 +9467,7 @@ async fn a_connection_idle_past_the_header_timeout_waits_for_its_shutdown() {
 /// server's own limit, not a read the transport failed, so the connection closes as on `main`,
 /// waiting for its shutdown, and under a send timeout (`send`) for no longer than that. Before,
 /// the timeout's error was taken for a failed read there, and the shutdown was tried once, as
-/// after a reset (`docs/design.md#own-http1-half-close`).
+/// after a reset (`docs/design/078-own-http1.md#own-http1-half-close`).
 async fn an_upload_read_past_the_header_timeout_closes_as_main_does(dropped: bool, send: Option<Duration>) {
     let name = format!("dropped: {dropped}, send timeout: {send:?}");
     let clock = crate::watch::Clock::start(Some(Duration::from_millis(50)), send).unwrap();
@@ -9854,7 +9854,7 @@ async fn a_handler_without_a_deadline_releases_its_connection_after_its_client_c
 /// call running after the client's FIN, where ASP.NET and Express cancel it). On Linux the
 /// handler such a client left waiting is dropped a round trip after the close, not at the quiet
 /// bound or the deadline: the `100 Continue` the connection writes ahead of its answer draws
-/// the closed socket's reset (`docs/design.md#own-http1-fin-probe`). Both orders: the close
+/// the closed socket's reset (`docs/design/078-own-http1.md#own-http1-half-close`). Both orders: the close
 /// sent once the handler waits, and sent right behind the request, before the connection has
 /// polled the handler. The connection's place is given back with it. Before the change the
 /// handler, with no deadline and a 30-second send timeout, held the only connection past the

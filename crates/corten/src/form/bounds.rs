@@ -1666,7 +1666,7 @@ mod tests {
 
     #[test]
     fn a_precise_exclusive_end_keeps_its_exact_hint() {
-        // docs/design.md#choice-exclusive-ends: Chromium and WebKit can block
+        // docs/design/064-exclusive-ends.md: Chromium and WebKit can block
         // the fixed spelling of the next float, but we keep the unshifted native hint.
         let min = 0.0010000000000000002_f64;
         let bounds = Bounds::<f64>::any_step(min, 1.0).exclusive_min();

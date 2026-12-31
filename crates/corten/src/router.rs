@@ -2082,7 +2082,7 @@ impl Dispatch {
 /// status may have one and nothing else frames the answer, as hyper 1.12's did). Setting the
 /// header here as well made the value in two allocations and put it in the map for the encoder
 /// to find again, 803 instructions a request on the lean catalog page
-/// (docs/design.md#choice-axum-router). So an answer taken from the router without Corten's
+/// (docs/design/025-axum-router.md). So an answer taken from the router without Corten's
 /// server, by a test or an app's own loop, says its length in its body's `size_hint`,
 /// not in a header, unless its handler set the header itself.
 struct Fix {
@@ -2164,7 +2164,7 @@ impl Future for RouterFuture {
     // Always, not left to the compiler: when it had two callers, the future of hyper's connection
     // and the one of Corten's own (`crate::h1`), the compiler kept it a function of its own, which
     // cost a request on hyper's connection 34 instructions it did not cost inlined
-    // (docs/design.md#choice-own-http1).
+    // (docs/design/078-own-http1.md).
     // Test builds still have both callers, through hyper's reference connection.
     #[inline(always)]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -2897,7 +2897,7 @@ mod tests {
     #[test]
     fn a_scope_s_layout() {
         // A scope keeps what its lines say of an answer's tag (`beside_a_tag`, the Choice at
-        // docs/design.md#choice-fixed-stages) in a byte of room it had, in the word that holds
+        // docs/design/028-fixed-stages.md) in a byte of room it had, in the word that holds
         // `own`, which the last stage reads for every request before it reaches the tag. So a
         // scope is as large as it was before it kept that, and a request that reads the byte
         // reads no cache line it did not read. What they say of buffered coding (`beside_coding`,

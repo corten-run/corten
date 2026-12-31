@@ -1,6 +1,6 @@
 //! The differential gate for Corten's own HTTP/1.1 connection ([`crate::serve`]): the same
 //! bytes are sent to one app served by hyper's connection and by Corten's own, and what each
-//! sends back is compared (`docs/design.md#choice-own-http1`).
+//! sends back is compared (`docs/design/078-own-http1.md`).
 //!
 //! A stream is one to four requests made from a grammar of what clients and attackers send
 //! (methods, targets, versions, `Host` lines, every way to frame a body and to get one wrong,
@@ -181,7 +181,7 @@
 //! a guess at how long a loaded machine needs, so the same stream has the same outcome on every
 //! run.
 //!
-//! **What the gate does not send** is in `docs/design.md#choice-own-http1`, under what would make
+//! **What the gate does not send** is in `docs/design/078-own-http1.md`, under what would make
 //! the connection the default.
 
 use super::h1::{find, undated, undated_at, Dice};
@@ -714,7 +714,7 @@ pub(super) enum Verdict {
     /// Corten's own connection is laxer than hyper's.
     Laxer(&'static str),
     /// A difference on the list the gate keeps (this file's comment, and
-    /// `docs/design.md#choice-own-http1`).
+    /// `docs/design/078-own-http1.md`).
     Listed(&'static str),
     /// Any other difference.
     Unlisted(&'static str),
@@ -1941,7 +1941,7 @@ async fn half_close_held_behind_a_stricter_refusal(
 /// The half-close class where the last request own answers is one whose body the client's end
 /// cut: its head is whole in the stream and what follows is the start of the body that head
 /// frames, cut short and not malformed where it stops ([`cut_short`]), so it fails the app's read
-/// and own closes behind what the app had answered (`docs/design.md#own-http1-half-close`). That
+/// and own closes behind what the app had answered (`docs/design/078-own-http1.md#own-http1-half-close`). That
 /// answer is not whole, so the replay without the half-close cannot end with one as
 /// [`half_close_held`] requires, and the request sent behind the stream goes into the body the
 /// replay still reads, unanswered. So: hyper stops where own goes on, the replay sent exactly
@@ -3332,7 +3332,7 @@ fn own_first_read(index: usize) -> usize {
 /// write that request's answer until something else wakes the connection (it waits on nothing of
 /// its own), and a next request it refuses has its `400` written ahead of the queued rest of the
 /// answer before (a debug build stops at hyper's own assertion there instead).
-/// `docs/design.md#choice-own-http1` has it.
+/// `docs/design/078-own-http1.md` has it.
 fn stream(seed: u64, index: usize, bases: &[Vec<u8>]) -> Stream {
     let mut fixed = index;
     for base in bases {
@@ -3386,7 +3386,7 @@ fn stream(seed: u64, index: usize, bases: &[Vec<u8>]) -> Stream {
     // meanwhile, in pieces that end where its reads did, and Corten's connection has read none
     // of it: where the rest comes in several writes, or is longer than a read, the two cut the
     // body in different places and learn of its end, and of the client's behind it, at
-    // different times. Those are differences `docs/design.md#choice-own-http1` lists, each held
+    // different times. Those are differences `docs/design/078-own-http1.md` lists, each held
     // by a fixed test, and not ones a stream made at random can be judged by; such a stream goes
     // to a route the app does not have, which reads no body either.
     //
@@ -4249,7 +4249,7 @@ fn own_and_hyper_answer_every_stream_of_a_long_run_alike() {
         // list; then the refusals and limit refusals held by a replay, and the half-closes whose
         // replay differs by a refused CONNECT. Stream 120458 is alike in both builds: both
         // connections refuse a path-form CONNECT before dispatch.
-        // See docs/design.md#choice-own-http1 for the accounting.
+        // See docs/design/078-own-http1.md for the accounting.
         let features = if cfg!(feature = "compress-rust") {
             "with `compress` or `compress-rust` (as `--all-features` builds it, and CI)"
         } else {
@@ -4413,7 +4413,7 @@ fn the_streams_three_seeds_failed_on_are_answered_alike() {
 
 /// The same three streams as they were made before ([`the_streams_three_seeds_failed_on_are_answered_alike`]),
 /// to the routes that hold a body and give one back, in one write: the difference the generator
-/// keeps from the gate, held from both sides (`docs/design.md#choice-own-http1`, what the gate
+/// keeps from the gate, held from both sides (`docs/design/078-own-http1.md`, what the gate
 /// does not send). Corten's connection sends one answer of the app's, or its head, behind
 /// everything hyper's sent, which hyper's never does; both close, and nothing else differs.
 ///
@@ -5838,7 +5838,7 @@ async fn an_answer_more_behind_a_body_past_the_connections_limits_is_not_listed(
 
 /// The tenth class checks the last body's limits even when the app did not read it. The
 /// connection gave the same app answer as hyper in isolation and then closed, but the gate
-/// still fails closed when it cannot walk the body. See `docs/design.md#choice-own-http1`.
+/// still fails closed when it cannot walk the body. See `docs/design/078-own-http1.md`.
 #[tokio::test(start_paused = true)]
 async fn a_last_unread_body_past_a_limit_fails_the_tenth_class_closed() {
     let base = stream(4_242, 24_673, &bases());

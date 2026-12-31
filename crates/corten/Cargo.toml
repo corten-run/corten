@@ -32,14 +32,14 @@ http = "1"
 http-body = "1"
 # Projection for `Body`'s wrappers and event-stream pacing without `unsafe` in Corten.
 pin-project-lite = "0.2.19"
-# HTTP/1.x request heads and answer dates (docs/design.md#choice-own-http1).
+# HTTP/1.x request heads and answer dates (docs/design/078-own-http1.md).
 httparse = "1.9"
 httpdate = "1"
 # The layer and service traits `App::layer` takes and `corten::Router` implements, so a tower
 # layer (a rate limit, a trace span) goes around the app.
 tower-layer = "0.3"
 tower-service = "0.3"
-# The path to its route. Matching changes require a deliberate upgrade (docs/design.md#choice-matchit).
+# The path to its route. Matching changes require a deliberate upgrade (docs/design/048-matchit.md).
 matchit = "=0.9.2"
 # A path parameter's percent-decoding, after the path is matched.
 percent-encoding = "2"
@@ -59,7 +59,7 @@ zmij = "1"
 # blocking, when `on_thread_park` left work to run (tokio-rs/tokio#8222, also in 1.51.4 and
 # 1.52.4): the per-core workers' park hook wakes the tasks of the waits it ends (`corten::time`),
 # and an earlier runtime skips its driver at such a park, so a worker whose parks keep ending waits
-# would not read its sockets or its timer (docs/design.md#choice-worker-timer). `io-util` for
+# would not read its sockets or its timer (docs/design/088-worker-timer.md). `io-util` for
 # `AsyncReadExt::read_buf`, which reads into a buffer's spare room without `unsafe` in Corten (the
 # HTTP/1.1 read buffer).
 tokio = { version = "1.53", default-features = false, features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
@@ -68,7 +68,7 @@ tokio = { version = "1.53", default-features = false, features = ["io-util", "ma
 # non-blocking `recv`, where Tokio's `try_read` answers from cached readiness and can miss bytes
 # queued behind the last request, so the socket would close unread and reset the answer. Without
 # it, that read needs `unsafe` or a duplicated descriptor on every close
-# (docs/design.md#own-http1-half-close). `all` (Tokio's own `net` turns it on too) for
+# (docs/design/078-own-http1.md#own-http1-half-close). `all` (Tokio's own `net` turns it on too) for
 # `SO_REUSEPORT`, which gives each `per_core` worker a listening socket of its own.
 socket2 = { version = "0.6", features = ["all"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
@@ -107,7 +107,7 @@ types = ["json", "serde_json/raw_value", "dep:typeid"]
 compress = ["compress-rust", "dep:zstd"]
 # The same without zstd, in Rust alone, for a build with no C compiler (a cross build, a C-less
 # image or CI): a client that offers zstd gets gzip or brotli, and a stream gzip. Naming both is
-# the same as `compress` (docs/design.md#choice-compress-rust).
+# the same as `compress` (docs/design/083-compress-rust.md).
 compress-rust = ["dep:brotli", "dep:flate2"]
 # corten::feed: live data for scripts (snapshot + ordered patches over server-sent events).
 feed = ["json", "dep:corten-feed"]
@@ -124,9 +124,9 @@ all-features = true
 
 # A per-core worker's own timer for an app's `corten::time` waits (timerfd_create,
 # timerfd_settime): neither Tokio nor mio exposes a timerfd, and Corten's own code has no `unsafe`
-# to call libc for one (docs/design.md#rule-no-unsafe, docs/design.md#choice-worker-timer), so it
+# to call libc for one (docs/design.md#rule-no-unsafe, docs/design/088-worker-timer.md), so it
 # takes rustix's safe API. `process` for the open-file limit serving raises (getrlimit, setrlimit;
-# docs/design.md#choice-open-files). On x86_64 and aarch64 Linux both call the kernel directly
+# docs/design/100-open-files.md). On x86_64 and aarch64 Linux both call the kernel directly
 # (linux-raw-sys), with no libc.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", default-features = false, features = ["process", "std", "time"] }

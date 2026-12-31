@@ -992,7 +992,7 @@ async fn a_head_says_no_length_where_its_get_has_none() {
 }
 
 /// The server writes an answer's length from the body it is handed
-/// (docs/design.md#choice-axum-router): the body an app layer left, `content-length: 0` for an
+/// (docs/design/025-axum-router.md): the body an app layer left, `content-length: 0` for an
 /// empty one, and none for a `204`, even one given a body. A `HEAD` carries the length its `GET`
 /// does, from the router, so none for a `204` or a `304` either. An answer that says
 /// `Transfer-Encoding` itself is sent chunked, with no length beside it or in its `HEAD`.

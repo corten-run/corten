@@ -559,7 +559,7 @@ mod tests {
     /// answered with its patch (the prices and the form), `WRITE_REQUESTS` (200) times, one at a
     /// time. Counting it under callgrind at two numbers of requests gives the instructions per
     /// request, the write the cost a write pays in an app with layout reads is set against (#1370,
-    /// docs/design.md#choice-write-own-page-whole). Run in release:
+    /// docs/design/066-write-own-page-whole.md). Run in release:
     /// `WRITE_REQUESTS=200 cargo test --release -p watchlist -- --ignored what_a_watch_costs`
     #[test]
     #[ignore]
@@ -839,7 +839,7 @@ mod tests {
             .sum()
     }
 
-    /// What the debug key check (`docs/design.md#choice-ref-values`) costs a release render, which
+    /// What the debug key check (`docs/design/046-ref-values.md`) costs a release render, which
     /// should be nothing: `LivePrices` with 50 rows, each with two keyed cells, `KeyedMarkup`, and
     /// `KeyedDocument` around it, whole and in the parts a navigation asks for, 1,000 times each.
     /// Instructions, from the release test binary under callgrind:

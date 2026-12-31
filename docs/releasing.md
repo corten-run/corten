@@ -90,7 +90,7 @@ keeping or changing the cadence. No schedule is in effect until approved.
    the row was not compared. An unexplained missing or different answer, missing figure, or
    failed tool is incomplete evidence, not a release comparison. Report a `sameProbeInconsistent`
    row as a disagreement between counts of identical probes, not a release regression. A case
-   that counts over 2% more reopens [Choice 76](design.md#choice-counted-or-measured); it
+   that counts over 2% more reopens [Choice 76](design/076-counted-or-measured.md); it
    does not by itself establish a regression in cycles.
 3. Make the changelog explain what users get and what they need to do. Ship related breaking
    changes as one coherent upgrade, with updated guides and migration steps, not successive
@@ -158,7 +158,7 @@ publication.
    independently reviewed and merge after its required checks pass.
 4. Record the resulting commit SHA on `main`. Confirm the release gates against that exact
    commit, including green CI, a passing
-   [long HTTP/1.1 differential gate](design.md#choice-own-http1) on that `main` tip,
+   [long HTTP/1.1 differential gate](design/078-own-http1.md) on that `main` tip,
    the workspace publish dry run in the checks, the trend evidence from
    [Readiness checkpoints](#readiness-checkpoints), and `node scripts/changelog.mjs --check-release`
    from a clean checkout of that SHA. For the trend only, a row on the preparation merge's
@@ -308,7 +308,7 @@ substitute for checking the public outputs.
    verified archives and run `corten --version` on matching platforms to confirm the binaries
    run and report the release version. Record which targets were run; a checksum is not a run
    on that platform. `cargo binstall` checks HTTPS only, not this provenance
-   ([Choice 49](design.md#choice-release-verification)).
+   ([Choice 49](design/049-release-verification.md)).
 3. In a clean directory outside the checkout, install the published CLI with
    `cargo install corten-cli --version X.Y.Z --locked --root ./release-check`. Use the installed
    binary from `release-check/bin`, not a copy already on `PATH`, and check `corten --version`.

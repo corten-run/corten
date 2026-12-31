@@ -68,7 +68,7 @@ fn a_gzip_streams_context_fits_what_it_reserves() {
         most = most.max(LIVE.load(Ordering::Relaxed) - before);
     }
     COUNTED.with(|on| on.set(false));
-    // The figure `docs/design.md#choice-stream-coding` cites:
+    // The figure `docs/design/032-stream-coding.md` cites:
     // `cargo test -p corten-run --features compress --test stream_memory -- --nocapture`.
     println!("a gzip stream holds {most} bytes of the {RESERVED} it reserves");
     assert!(most <= RESERVED, "a gzip stream holds {most} bytes, more than the {RESERVED} it reserves");

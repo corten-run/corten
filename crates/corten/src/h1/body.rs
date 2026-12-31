@@ -94,7 +94,7 @@ const TRAILER_LINES: u8 = 100;
 /// by bytes, whatever its chunks' sizes: 11 chunks of one byte at the most (each behind the
 /// first is six bytes with its framing). It is small because a piece is a poll's work: under a
 /// flood of one-byte chunks, 256 bytes made the slowest new client wait longer than on hyper's
-/// connection, and 64 did not. `docs/design.md#choice-own-http1`.
+/// connection, and 64 did not. `docs/design/078-own-http1.md`.
 pub(crate) const GATHER: usize = 64;
 
 #[cfg(test)]

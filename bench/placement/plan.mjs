@@ -9,7 +9,7 @@
 // beyond 16 bytes (PLAN_VERSIONS). A legacy or standing workload's K can instead be "pilot",
 // the smallest K at which the sizing check passes from that workload's pilot under this same plan
 // file and the same files it names by path, whose results --sized-from names
-// (docs/design.md#choice-placement-runs, "How many placements"); or a number, with the plan's
+// (docs/design/072-placement-runs.md, "How many placements"); or a number, with the plan's
 // sizedFrom saying which A/A it was sized from. With a number, --sized-from names results of this
 // kit that hold that A/A: the check is made at that K itself and its setup compared with this
 // plan's (the request, the start command, the load, the mask, the build command and the build's
@@ -40,7 +40,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 export const EVENTS = "cycles:u,cycles:k,instructions:u,L1-icache-load-misses:u";
 /** The K's pads.mjs builds lists for; fewer than 5 placements have no rank for the bound. */
 export const K_MIN = 5, K_MAX = 254;
-// docs/design.md#choice-placement-runs. These class names pin K for replay; add a new name to change a size.
+// docs/design/072-placement-runs.md. These class names pin K for replay; add a new name to change a size.
 // A name ending in "-shuffled" also links each placement in a shuffled order (links.mjs).
 export const PR_PLACEMENTS = Object.freeze({ ordinary: 23, delay: 51, pipeline: 33, brotli: 80, "ordinary-shuffled": 53, "pipeline-shuffled": 62, "delay-shuffled": 82 });
 const fixedClass = (k) => typeof k === "string" && Object.hasOwn(PR_PLACEMENTS, k);

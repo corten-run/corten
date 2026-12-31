@@ -56,11 +56,11 @@
 //! The app is the first shared cache of its own `Public` pages, JSON, text and files: the whole document
 //! or body one made for a request without credentials is kept for its shared lifetime, and past it as
 //! its stale directives say, and given again in the handler's place
-//! ([`crate::App::kept_answers`], `docs/design.md#choice-kept-pages`), and goes out through
+//! ([`crate::App::kept_answers`], `docs/design/070-kept-pages.md`), and goes out through
 //! the same checks as the handler's own answer.
 //!
 //! A cache adds the headers of a `304` to the copy its tag names, so the tag Corten makes says whether
-//! a shared cache may hold the answer (`docs/design.md#choice-tag-says-who-holds-it`): one
+//! a shared cache may hold the answer (`docs/design/098-tag-says-who-holds-it.md`): one
 //! visitor's answer and everyone's never have the same one. An answer a cache joins to its copy
 //! without such a tag (a `304`, a `206`, a `HEAD`'s) sets no cookie where a shared cache may hold it.
 //!
@@ -185,7 +185,7 @@ impl Cache {
         };
         // Written here and copied into a value of its own length: one allocation, where a vector
         // with room is two (its bytes, and what shares them), and a kept answer holds the room
-        // for as long as it is kept (docs/design.md#choice-kept-pages).
+        // for as long as it is kept (docs/design/070-kept-pages.md).
         let mut text = [0; LONGEST];
         let mut at = 0;
         let mut push = |name: &str, n: u64| {
@@ -1087,7 +1087,7 @@ const FOLD_FROM: usize = if cfg!(target_pointer_width = "64") { 1024 } else { us
 impl TagKey {
     /// The keyed hash of a body and its length, for [`tagged`] to add the headers to. It reads a
     /// long body's folds in the body's place, in half the instructions
-    /// (docs/design.md#choice-page-tag).
+    /// (docs/design/101-page-tag.md).
     pub(crate) fn read(&self, body: &[u8]) -> std::hash::DefaultHasher {
         use std::hash::{BuildHasher, Hasher};
         let mut hasher = self.hash.build_hasher();

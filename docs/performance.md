@@ -47,7 +47,7 @@ acknowledgement rides on its reply, and each request then gets a pure ACK of its
 from counters, not traced). On HttpArena's `async` load against `main` at `1609f40bcf`, with the
 server on 4 CPUs, outgoing TCP segments per response were 2.1 at a mean latency of 13 to 17 ms,
 2.3 at 37 ms and 3.3 at 90 ms (measured, 2026-12-18; the counts per load are recorded in
-[design Choice 34](design.md#choice-listen-backlog), Revisited 2026-12-18). Read a rise in segments or kernel time
+[design Choice 34](design/034-listen-backlog.md), Revisited 2026-12-18). Read a rise in segments or kernel time
 per response at those latencies with that in mind.
 
 Features are a different question from speed. The [highlights](../README.md#highlights) link
@@ -771,7 +771,7 @@ request makes them again, three allocations and about 500 to 1,000 instructions 
 request. The allocator's live bytes fall by about 3.6 KB for each such connection, and connections
 that come later reuse that memory, but the server's resident memory did not fall in readings taken
 10 and 25 seconds after the last answer; why is not established
-([design Choice 78](design.md#choice-own-http1)).
+([design Choice 78](design/078-own-http1.md)).
 
 ### Memory after a flood of heads
 
@@ -802,14 +802,14 @@ compares allocator behavior on the old path; it is not a sizing figure for Corte
 These floods did not measure the read and write buffers a WebSocket library keeps.
 
 With the starter image's settings (jemalloc with that background thread and a 512 KiB thread cache,
-[design Choice 23](design.md#choice-jemalloc-image)), on a quiet Linux host, the floods above left
+[design Choice 23](design/023-jemalloc-image.md)), on a quiet Linux host, the floods above left
 9.3 to 10.3 MiB where glibc's allocator left 329 to 354 (card-market's image of `bcf4aa073`, three
 runs each, as are the figures that follow). The cache holds what its threads used and an idle app
 does not give it back: on eight CPUs card-market held 38 to 40 MiB at rest after brotli pages of 9.8
 KB to 496 KB, and 40 to 54 after bursts of 2,000 slow readers of those pages uncompressed, where it
 held 14 and 16 with a 64 KiB cache (and 34 to 35 and 399 to 426 on glibc's allocator). The 3 to 5
 MiB a CPU the guide says to count is what the 512 KiB cache kept above the 64 KiB one after the
-bursts: 24 to 39 MiB on the eight CPUs ([Choice 23](design.md#choice-jemalloc-image)). jemalloc's
+bursts: 24 to 39 MiB on the eight CPUs ([Choice 23](design/023-jemalloc-image.md)). jemalloc's
 own rule, up to 20 buffers of each size a thread, allows 57 MiB a thread at the most; no run here
 came near that and none was built to reach it.
 
@@ -843,7 +843,7 @@ An early build that read bodies (`a5496b2f8`) counted 20,821 instructions and 17
 for a two-byte `POST`, against hyper's 22,839 and 19. The same body sent as one chunk went from
 26,427 to 22,973 instructions, and a body of 2,000 one-byte chunks from 5,361,141 to 2,897,164.
 A waiting connection held 7,423 bytes against hyper's 8,471, after a request with a body as
-well as one without. [Choice 78](design.md#choice-own-http1) gives the readings for the
+well as one without. [Choice 78](design/078-own-http1.md) gives the readings for the
 default decision. The first placement runs predate the revised handoff and the reading of bodies
 here. Later plans measured cycles for a small fixed-length body, a body in small chunks and
 bodyless requests, and separately for the 16-answer flush limit. None measures latency.
@@ -870,7 +870,7 @@ with 48 or 56, where workers on one socket spent 89-117 µs of CPU a request. Be
 did better: with 8 or 16 workers, sockets of their own served 4-7% fewer requests. One socket's
 lower p99 there at 4,096 connections left out the clients its full queue turned away, so it does
 not count until it is measured again
-([design Choice 79](design.md#choice-per-core)).
+([design Choice 79](design/079-per-core.md)).
 
 ### The request path
 
@@ -952,7 +952,7 @@ failed response from a JSON route pays it. The other differences, a few hundred 
 were not profiled; the cross-site post among them never reaches a route.
 
 When Corten's own router on matchit replaced axum's `Router` and `MethodRouter`
-([design Choice 25](design.md#choice-axum-router), step 2), the same kinds of request were
+([design Choice 25](design/025-axum-router.md), step 2), the same kinds of request were
 measured against axum's router (callgrind, release build, jemalloc, in-process `oneshot`, the
 difference between 1,200 and 200 requests over 1,000, median of five runs; card-market over one
 keep-alive connection, 1,300 less 300 requests, median of three):
@@ -1066,7 +1066,7 @@ it last of eight
 (counted over a socket at `5c7b006dc`, each build in turn, each figure the
 difference of the two builds' medians of three runs, with main built a
 second time counting within 2 of main but for one request, 6 away, so the 49 is not told from
-55; [design Choice 28](design.md#choice-fixed-stages)). Since its name is read sixteen bytes at a
+55; [design Choice 28](design/028-fixed-stages.md)). Since its name is read sixteen bytes at a
 look, an unstaged request to it costs 84.5 more than before the refusals with `Host` first
 (0.75%), 226.9 with it second and 285.6 with it last of eight, most of that for a later line the
 two searches for it, and a `GET` through the stages 84.1 (0.51%) with it first and 283.4 with
@@ -1077,7 +1077,7 @@ it last of eight; an app that names its hosts pays 2 to 9 fewer than with the fi
 host and 1 to 9 fewer in one that names its hosts; its hosted job's table counts the change's
 last head against its merge base, with names of 6, 40 and 4,096 bytes as well, and a name under
 `localhost` in one that names its hosts. Corten's own router
-([design Choice 25](design.md#choice-axum-router), step 2) took 1,547 of these from an unstaged
+([design Choice 25](design/025-axum-router.md), step 2) took 1,547 of these from an unstaged
 request (1,476 since its checks moved to the router) and about 2,900 from one through the stages,
 against axum's router in the same app.
 

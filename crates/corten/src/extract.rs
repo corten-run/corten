@@ -76,7 +76,7 @@
 //!
 //! These are Corten's own traits, with the names, the `Rejection` and the
 //! `from_request_parts(parts, state)` signature they had when they were axum's
-//! (`docs/design.md#choice-own-extractors`), so an extractor written against axum's compiles
+//! (`docs/design/021-own-extractors.md`), so an extractor written against axum's compiles
 //! against them with its `use` changed. A handler argument that implements neither does not
 //! compile, under `no_store` too, which reads its arguments the same way: a route's path and
 //! query are its [`crate::Params`], and the routes' state is [`State`].

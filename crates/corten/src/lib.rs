@@ -879,7 +879,7 @@ pub(crate) const PART_JS: &str = include_str!("../js/dist/part.js");
 
 /// What a button's `command` does to a dialog or a popover: `js/commands.js` minified by
 /// `scripts/build-js.mjs`, served beside the runtime at [`commands_path`] and loaded only by a
-/// browser without Invoker Commands (docs/design.md#choice-command-fallback).
+/// browser without Invoker Commands (docs/design/097-command-fallback.md).
 pub(crate) const COMMANDS_JS: &str = include_str!("../js/dist/commands.js");
 
 /// The runtime's checks under `corten dev` (`js/dev.js`), served at `/corten/dev.js` by a dev
@@ -928,7 +928,7 @@ pub fn runtime_version() -> &'static str {
 
 /// URL the runtime is served from by [`routes`]: `/corten/{version}/corten.js`, cached forever.
 /// A page that says `<Corten handlers />` and asks for it as it renders (an inline module script
-/// importing the runtime) gets the whole runtime (docs/design.md#choice-runtime-per-page); such a
+/// importing the runtime) gets the whole runtime (docs/design/087-runtime-per-page.md); such a
 /// script imports [`handlers_path`] to keep the handlers runtime.
 pub fn runtime_path() -> &'static str {
     page::drew_whole(page::Drew::Runtime);

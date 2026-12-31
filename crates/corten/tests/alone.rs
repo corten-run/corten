@@ -246,7 +246,7 @@ fn answers(case: &str, vars: &[(&str, &str)]) -> BTreeMap<String, String> {
 const HOSTILE: &[(&str, &str)] = &[("HOSTS", "*"), ("PROXIES", "0.0.0.0/0,::/0"), ("CORTEN_DEV", "1")];
 
 /// A module answers the same bytes in an app and served alone, whatever the environment of the one
-/// served alone says (docs/design.md#choice-fixed-stages).
+/// served alone says (docs/design/028-fixed-stages.md).
 #[test]
 fn a_module_answers_the_same_bytes_alone_as_in_an_app_whatever_the_environment() {
     let app = answers("app", &[]);

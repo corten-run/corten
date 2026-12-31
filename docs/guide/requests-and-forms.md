@@ -21,7 +21,7 @@ traits and `State` are Corten's own, with the names, the `Rejection` and the
 `from_request_parts(parts, state)` signature they had as axum's, so an extractor written against
 axum's compiles against them with its `use` changed; `Request` and `Response` are the `http`
 crate's with Corten's `Body`, and `IntoResponse` is Corten's, so the app imports one crate and
-Corten depends on no web framework ([design Choice 21](../design.md#choice-own-extractors)).
+Corten depends on no web framework ([design Choice 21](../design/021-own-extractors.md)).
 A body read whole (`Bytes`, `String`, `Json`, `Form`) is refused over its limit with a 413 (the
 rest read past until more than twice the limit has arrived, or the limit and 64 MiB if that is
 less, the piece that crosses it read whole, so a browser still sending reads it; refused unread
@@ -249,7 +249,7 @@ shorter, and Chromium's when the user had scrolled it. A page left before a full
 another site) is the browser's to restore, and so is one whose script sets
 `history.scrollRestoration = "manual"`, which then keeps its own scroll. The runtime
 asks for the page with a plain `fetch`, which the browser's HTTP cache answers as it answers any
-request ([design Choice 91](../design.md#choice-no-page-snapshot)). So a
+request ([design Choice 91](../design/091-no-page-snapshot.md)). So a
 [`Public`](app.md#caching) page within its `max_age` is drawn at once, with no request to the
 server, on Back, on forward and on a link back to it. Within its `stale_while_revalidate` time
 after that, the kept copy is drawn at once while the browser asks the server for a fresh one in
@@ -510,7 +510,7 @@ that a cookie route will not accept. Give such an action a route whose `Identify
 or keep a `Tools::tool` for it.
 
 A route that refuses its caller answers the call with the endpoint's own HTTP status, as the
-endpoint's `Tools<A>` does ([Choice 93](../design.md#choice-tool-caller)), so a client with no
+endpoint's `Tools<A>` does ([Choice 93](../design/093-tool-caller.md)), so a client with no
 token learns where to get one: on an endpoint that found no caller (`Tools<()>`), or found one
 with no bearer token (an `Identify` that takes a request without one as an anonymous caller), a
 `401` is the endpoint's `401` with the challenge the route sent (its `Bearer` one when it sent
@@ -728,12 +728,12 @@ reads and the same caller and answer-kind contracts.
 
 The type checks construction, not arbitrary responses. A handler can still override `req.mode`
 before checking, or replace a response through `DerefMut` or raw HTTP.
-[Choice 58](../design.md#choice-plain-request-patch)'s debug check therefore stays: it answers
+[Choice 58](../design/058-plain-request-patch.md)'s debug check therefore stays: it answers
 a browser's plain HTML request (any method, a top-level
 navigation where fetch metadata is sent) that got a marked patch with a 500 naming the route.
 It uses the original request, and preserves `Set-Cookie` and `Clear-Site-Data` on the error.
 A runtime fetch and a client not asking for HTML are not checked by that guard
-([design Choice 58](../design.md#choice-plain-request-patch)). Both checks here leave out a request
+([design Choice 58](../design/058-plain-request-patch.md)). Both checks here leave out a request
 whose fetch metadata says it is not a top-level navigation (a page's own `fetch` that asks for
 HTML, an `<iframe>`'s load), whose answer the browser does not show as the tab's page, and a
 relayed upstream answer ([a `Relay`](app.md#websockets-and-relays)), checked by the upstream.
@@ -990,7 +990,7 @@ representable value must remain after excluding ends. For a plain any-step input
 past 18 digits written out, so a stored `1e-20` is drawn in a short spelling the browser can submit
 unchanged.
 It still draws submitted text as typed after a refusal. Standalone `Entry` attributes keep their
-existing formatting. See [Choice 64](../design.md#choice-exclusive-ends) for when to revisit this choice.
+existing formatting. See [Choice 64](../design/064-exclusive-ends.md) for when to revisit this choice.
 
 Bounds with a step stay off an end by starting a step inside it: above 0 in tenths is
 `Bounds::new(0.1, 16.0).step(0.1)`. A stepped float normally shows the step's decimals.
@@ -1198,7 +1198,7 @@ also be nonempty, but may contain empty segments (`/files/a//b`); it can answer 
 `/items//edit` when the parameter route does not match. Without another matching route the
 answer is 404. Matching is case-sensitive
 and keeps trailing slashes distinct. Corten pins the matchit version it tests, so a fresh app
-gets these same rules ([design Choice 48](../design.md#choice-matchit)).
+gets these same rules ([design Choice 48](../design/048-matchit.md)).
 
 So `/legacy/{*rest}` answers neither `/legacy` nor `/legacy/`. A whole prefix takes three routes:
 
@@ -1784,7 +1784,7 @@ since the press, that has sent no submit itself. A page a submit's answer draws 
 already shows a navigation still on its way, and these rules still pick the form. One limit follows:
 a `GET` `data-patch` form whose `action` is another path draws that path's `<main>` without counting
 as a navigation to another address, so a form there with the same `id`, `action` and `method`
-hears the failure of the page it drew over ([Choice 74](../design.md#choice-failure-in-place)). Any other form,
+hears the failure of the page it drew over ([Choice 74](../design/074-failure-in-place.md)). Any other form,
 one of another page with the same `id` among them, does not get it: the event goes to the
 document, where `on:document:corten:error` hears it, since an event on a form no longer in the
 page reaches no handler. corten-ui's
@@ -1925,7 +1925,7 @@ apart); an element HTML's wherever it lands (a `<p>`, a `<div>`, a `<table>` ..)
 (taken apart), and a `<form>` there that holds an element, where an element HTML's wherever it
 lands is in or around it (a form holding a `<div>`, or one in a `<div>`, but not one in an `<svg>`
 or `<math>`, which is theirs and kept as written), whose content is moved
-out of it ([design Choice 54](../design.md#choice-html-parse-refusals)). Other shapes depend on
+out of it ([design Choice 54](../design/054-html-parse-refusals.md)). Other shapes depend on
 what the patch began with: a `<p>` and then a `<tr>` lose the row on their own, but after a first
 `<tr>` both are kept. Passing the first shape directly to `action.patch`, `action.patch_with_status`,
 `req.patch_or`, `req.invalid`, or `form.draw` fails when a build generates code for that call.

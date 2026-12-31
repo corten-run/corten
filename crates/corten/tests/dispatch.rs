@@ -1,6 +1,6 @@
 //! How a request finds its route, as the wire shows it: raw HTTP/1.1 sent to `corten::serve_on`
 //! and the answer read back as bytes. No type of the router under Corten is named here, so the
-//! same cases hold whichever router dispatches (docs/design.md#choice-axum-router): matching,
+//! same cases hold whichever router dispatches (docs/design/025-axum-router.md): matching,
 //! `HEAD`, `405` with `Allow`, `501` for a method no route has, percent-decoding, catch-alls, a
 //! suffix after a parameter, areas, an API's failures and an unstaged route. Every wire answer
 //! must carry the router's complete answer with the native connection's framing and close fields.

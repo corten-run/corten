@@ -1,7 +1,7 @@
 # Placement run kit
 
 These scripts run a workload **across placements**. [Pull requests, item 2](../../CONTRIBUTING.md#pull-requests)
-defines the procedure; [design Choice 72](../../docs/design.md#choice-placement-runs) explains
+defines the procedure; [design Choice 72](../../docs/design/072-placement-runs.md) explains
 why and records the spreads. This page gives the commands and the checks each script makes.
 If the kit differs from the procedure, the kit is wrong.
 
@@ -50,7 +50,7 @@ that is not in this table is refused, so a misspelled field is not read as one l
 | `workloads[].retry` | Optional, `true` only with a fixed PR class. The predeclared fallback uses 1.5 times the class K, rounded up. See [Fixed PR classes](#fixed-pr-classes). |
 | `workloads[].sizedFrom` | With a number for K, and only then: where to find the sizing evidence. For the trend this names the archived pilots and gated A/As; for a single eligible A/A, name its run and comparison. The declaration and the report print it. |
 | `workloads[].seed` | The seed of the order its placements run in. |
-| `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. In a pull request's comparison, one a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. The former requirement for making `App::own_http1` the default asked for the margin on every workload, with the reduction too on one read for a CPU-cost win; no single build would decide it. The maintainer waived that reading, not the kit's checks ([design Choice 78](../../docs/design.md#choice-own-http1)). |
+| `workloads[].reads` | The thresholds this run reads across placements: `["margin"]`, `["reduction"]` or both. In a pull request's comparison, one a single build already read outside its band is left out and stays as that build read it, but for the margin of a workload read for the catalog's `page` or `json`: see [what it does not do](#what-it-does-not-do), item 14. The former requirement for making `App::own_http1` the default asked for the margin on every workload, with the reduction too on one read for a CPU-cost win; no single build would decide it. The maintainer waived that reading, not the kit's checks ([design Choice 78](../../docs/design/078-own-http1.md)). |
 | `workloads[].reduction` | The smallest worthwhile reduction as a fraction (`0.02`), or `null` when the plan declares no benefit side. |
 | `workloads[].recordsSpread` | Whether the plan declares, before the run, that its A/A records a placement spread. Must be `false` with `balancedPhase`. |
 | `workloads[].balancedPhase` | Optional, `true` or absent. Read this workload in [balanced-phase blocks](#balanced-phase-blocks); K, including the pilot's K, counts blocks for this workload alone. |
@@ -287,7 +287,7 @@ by completed requests once. Compare the change against its own two-direction
 
 For a new measured PR, declare `"plan": 2` and use `"K": "ordinary-shuffled"`,
 `"delay-shuffled"`, `"pipeline-shuffled"` ([Link order](#link-order)) or `"brotli"` as
-[Choice 72](../../docs/design.md#choice-placement-runs) specifies. Use `"ordinary"`, `"delay"`
+[Choice 72](../../docs/design/072-placement-runs.md) specifies. Use `"ordinary"`, `"delay"`
 or `"pipeline"`, the classes of pads alone, only where a side has code aligned beyond 16 bytes:
 for a plan 2, `build.sh` stops before any placement is linked, and `report.mjs` refuses the
 results, when neither side's `record-<side>.json` has such code. A plan 1, declared before the
@@ -315,7 +315,7 @@ Previously declared plans keep their sizing rules. They and the standing trend k
 
 `"ordinary-shuffled"`, `"pipeline-shuffled"` and `"delay-shuffled"` are the same classes read
 across placements that differ in link order as well as in pad
-([Choice 72](../../docs/design.md#choice-placement-runs) gives their K and why). Everything above
+([Choice 72](../../docs/design/072-placement-runs.md) gives their K and why). Everything above
 applies to them. A placement is then a pad and a link order: `build.sh` relinks it with the pad
 first, as before, and every `.text.*` input section after it in the order LLD's
 `--shuffle-sections=.text.*=<seed>` gives for that pad's link seed. The seed is derived from the
@@ -408,7 +408,7 @@ individual placements and cannot size a balanced-phase run. A balanced gated run
 
 The [first predeclared balanced-phase pilot](https://github.com/corten-run/corten/tree/evidence/placement-balanced-phase-2337-pilot/placement-balanced-phase-evidence#the-predeclared-balanced-phase-pilot)
 read 100 complete blocks of `gzbr` on a Xeon Platinum 8168 at R = 8 and sized K = 16 blocks
-for that setup. It was an A/A, not a gated run. [Choice 72](../../docs/design.md#choice-placement-runs)
+for that setup. It was an A/A, not a gated run. [Choice 72](../../docs/design/072-placement-runs.md)
 records what the pilot showed and what remains untested.
 
 ## The commands, in order
@@ -681,7 +681,7 @@ step is one of the commands above with its output in the pair's `log/`:
    commit, whose pair is the release's). If the workload is read with a difference,
    the row says "answers differ as recorded". Nobody reviewed that difference: the run recorded it.
 3. It runs each workload's gated part alone. For both the A/A and the change, K is 69 for
-   `plain` and 49 for `unstaged`. The [sizing evidence](../../docs/design.md#choice-placement-runs)
+   `plain` and 49 for `unstaged`. The [sizing evidence](../../docs/design/072-placement-runs.md)
    is outside the run, so the standalone report says the kit did not check K against a pilot.
    The runner checks the saved schedule against the plan, then uses the same placement inventory and
    receipt checks as the standalone report, including both binary digests and the order of valid UTC

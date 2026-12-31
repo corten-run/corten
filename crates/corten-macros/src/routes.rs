@@ -71,7 +71,7 @@ struct NamedTool {
     description: Option<TokenTree>,
 }
 
-/// What a route names in `without(..)` (docs/design.md#choice-fixed-stages): four stages, each
+/// What a route names in `without(..)` (docs/design/028-fixed-stages.md): four stages, each
 /// with a word because a route that named it alone measured fewer cycles a request, and one check of
 /// the floor's, `same_origin`, which a sign-in provider's form post from a site not known in advance
 /// cannot pass.

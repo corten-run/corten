@@ -275,7 +275,7 @@ test("a run reads each invocation from its least load, keeps all three rows with
     // The change's sides have as many slow loads, so the verdict stands as read.
     assert.deepEqual([targets.json.slowSplit, targets.json.reading.maintainer], [{ change: 0, margin: 5, pairs: 6, referred: false }, false]);
     assert.match(md, /The change's slow loads, `head` less `base`: \+0 loads, against a margin of 5 at 6 pairs: not more, so not referred\./);
-    // The run's slow invocations, every target and side together, against the one in eight of docs/design.md#choice-placement-runs.
+    // The run's slow invocations, every target and side together, against the one in eight of docs/design/072-placement-runs.md.
     const all = Object.values(targets).flatMap((t) => Object.values(t.slow).flatMap((c) => [c.base, c.head]));
     const total = all.reduce((n, x) => n + x.invocations, 0);
     assert.ok(total >= 24, String(total));

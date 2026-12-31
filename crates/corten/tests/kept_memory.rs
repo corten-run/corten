@@ -171,7 +171,7 @@ async fn within_the_bound() {
     drop(stream);
     server.abort();
     let _ = server.await;
-    // The figure `docs/design.md#choice-kept-pages` cites:
+    // The figure `docs/design/070-kept-pages.md` cites:
     // `cargo test -p corten-run --all-features --test kept_memory -- --nocapture`.
     println!("the kept pages hold {held} bytes under a bound of {BOUND}");
     assert!(held <= BOUND, "the kept pages hold {held} bytes, more than the {BOUND} they are bound to");

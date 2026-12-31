@@ -1289,7 +1289,7 @@ async fn serve_service_with_fallback<L, W, F, Io, E, D, S, R>(
 
 /// Raises the soft limit on open files to the hard one, given the process's `limits`: the low soft
 /// limit is for programs that call `select`, and Corten does not. An [`App`] and a [`Server`] both
-/// pass the one call above (`docs/design.md#choice-open-files`).
+/// pass the one call above (`docs/design/100-open-files.md`).
 #[cfg(target_os = "linux")]
 pub(crate) fn raise_open_files(limits: rustix::process::Rlimit) {
     use rustix::process::{setrlimit, Resource, Rlimit};
@@ -1949,7 +1949,7 @@ impl<M: Middleware> App<M> {
     /// as a 128 MiB container, sets this below its memory with room for everything else it holds
     /// ([the guide's memory
     /// sizing](https://github.com/corten-run/corten/blob/main/docs/guide/app.md#stream-coders),
-    /// `docs/design.md#choice-stream-coding`). [`App::max_connections`] bounds every connection,
+    /// `docs/design/032-stream-coding.md`). [`App::max_connections`] bounds every connection,
     /// streams among them; this bounds only what their compression holds.
     ///
     /// The bound is the process's, not the app's: building the app's router ([`serve`] and the
@@ -2215,7 +2215,7 @@ impl<M: Middleware> App<M> {
     /// [`App::send_timeout`] bounds only a write that waits, so how long one may sit idle is the
     /// route's to decide. `None` removes it, for a server that only a proxy which buffers heads
     /// reaches. The same clock has a connection of Corten's own HTTP/1.1 that has waited for a
-    /// request for six to seven seconds free its two buffers (`docs/design.md#choice-own-http1`):
+    /// request for six to seven seconds free its two buffers (`docs/design/078-own-http1.md`):
     /// with neither this nor [`App::send_timeout`] set there is no clock, and none frees them.
     pub fn header_timeout(mut self, timeout: impl Into<Option<Duration>>) -> Self {
         self.connections.header_timeout = timeout.into();
@@ -2353,7 +2353,7 @@ impl<M: Middleware> App<M> {
     /// Below 32 one socket did better: with 8 or 16 workers sockets of their own served 4-7% fewer
     /// requests. One socket's lower p99 there at 4,096 connections left out the clients its full
     /// queue turned away, so it is not counted until measured again
-    /// (`docs/design.md#choice-per-core`).
+    /// (`docs/design/079-per-core.md`).
     ///
     /// The trade of sockets of their own: the share is uneven, since connections go by hash and
     /// not to an idle worker. A worker that blocks holds the connections hashed to its socket,
@@ -2378,7 +2378,7 @@ impl<M: Middleware> App<M> {
     /// `per_core`, and the calling runtime's count when `per_core` falls back. A raise never
     /// lowers the depth chosen at bind time; sockets of their own stay at 1,024 each.
     /// The accepted backlog trades were measured with four server CPUs and TLS, and with 32
-    /// workers and plain HTTP (`docs/design.md#choice-listen-backlog`).
+    /// workers and plain HTTP (`docs/design/034-listen-backlog.md`).
     ///
     /// With [`App::max_connections`] every worker accepts from the one socket, since a worker
     /// takes its permit before it accepts. Where Linux refuses the sockets (a listener another
@@ -3420,7 +3420,7 @@ pub(crate) async fn bind(host: Option<&str>, port: u16) -> std::io::Result<Vec<t
 /// ([`sibling`]), one every worker shares this times the workers ([`backlog`]).
 /// 1,024 was the smallest tested depth that avoided retransmits in a 1,024-client burst on
 /// Linux. A deeper queue can use more kernel memory when [`App::max_connections`] holds off
-/// accepts (`docs/design.md#choice-listen-backlog`).
+/// accepts (`docs/design/034-listen-backlog.md`).
 const BACKLOG: u32 = 1024;
 
 /// The depth [`listen`] asks for when `workers` workers may serve what the socket queues:
@@ -3688,7 +3688,7 @@ pub(crate) async fn serve_per_core_with_fallback<L, W, F, Io, E, D, S, R>(
 }
 
 /// The number of per-core workers from which each accepts from a socket of its own unless the app
-/// chose ([`App::per_core_sockets`]): measured in `docs/design.md#choice-per-core`.
+/// chose ([`App::per_core_sockets`]): measured in `docs/design/079-per-core.md`.
 pub(crate) const OWN_SOCKETS_FROM: usize = 32;
 
 /// Whether each of `workers` accepts from a socket of its own: as the app set, or by their
@@ -4635,7 +4635,7 @@ const ACCEPTS_PER_TURN: usize = 8;
 
 /// The same from a socket of its own, where a connection left waiting waits for this worker
 /// alone: on limited-conn with 32 workers this halved the p99 latency of eight, at about 1% of
-/// the requests (`docs/design.md#choice-per-core`).
+/// the requests (`docs/design/079-per-core.md`).
 const OWN_ACCEPTS_PER_TURN: usize = 64;
 
 /// Accepts connections on `listener` and serves each until `stop` holds a [`Closing`]; then
@@ -4785,7 +4785,7 @@ pub(crate) use oracle::HYPER_CONNECTIONS;
 /// task, an allocation more a connection. Which takes less room is the task's size, known when
 /// this is compiled for it ([`less_room_boxed`]): a task for which it is the box is boxed, and
 /// any other is spawned as it is, so no connection holds more than its task alone took
-/// (`docs/design.md#choice-connection-info`).
+/// (`docs/design/060-connection-info.md`).
 #[inline(always)] // The task is made where it is moved from, not copied across a call boundary.
 pub(crate) fn spawn_task<T: Future<Output = ()> + Send + 'static>(task: T) {
     #[cfg(test)]
@@ -5845,7 +5845,7 @@ impl PlannedRead {
             headers.len() == 1 || Self::accepts_fields(headers)
         } else {
             // The note is of this request's names: nothing between the head's read and here
-            // changes its fields (docs/design.md#choice-fixed-stages, Revisit when).
+            // changes its fields (docs/design/028-fixed-stages.md, Revisit when).
             debug_assert_eq!(
                 names & !(Self::CODED | Self::SITED),
                 crate::h1::whole(headers, |headers| headers.keys().fold(Self::READ, |all, name| all | Self::names(name)))
@@ -6059,7 +6059,7 @@ impl PlannedWrite {
     pub(crate) fn admits(&self, req: &Request, names: u8) -> Option<bool> {
         let headers = req.headers();
         // The note is of this request's names: nothing between the head's read and here changes
-        // its fields (docs/design.md#choice-fixed-stages, Revisit when).
+        // its fields (docs/design/028-fixed-stages.md, Revisit when).
         debug_assert!(
             names == 0
                 || names & !(PlannedRead::CODED | PlannedRead::SITED)

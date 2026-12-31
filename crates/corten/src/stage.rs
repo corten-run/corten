@@ -1,7 +1,7 @@
 //! The stages a route can go without, where it is declared:
 //! `#[route("/api/figure", get = figure, without(compression))]`.
 //!
-//! A route keeps every stage of the fixed order (docs/design.md#choice-fixed-stages) unless it
+//! A route keeps every stage of the fixed order (docs/design/028-fixed-stages.md) unless it
 //! names the ones it goes without, and only these have a word: four stages, each kept because a
 //! route that names it alone measured fewer cycles a request than the same route keeping it, and
 //! one check of the floor's, which some posts have to go without:

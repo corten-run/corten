@@ -2415,7 +2415,7 @@ enum TopPlace {
 }
 
 /// Where a refusal of `check_patch_top` sends the reader for why each shape is lost, and where.
-const PARSE_REFUSALS: &str = "https://github.com/corten-run/corten/blob/main/docs/design.md#choice-html-parse-refusals";
+const PARSE_REFUSALS: &str = "https://github.com/corten-run/corten/blob/main/docs/design/054-html-parse-refusals.md";
 
 /// A view that could be a patch (`could_patch`) whose top level is lost wherever it is written: a
 /// first `<table>` with a table part after it; a first `<col>` with an element HTML's wherever it
@@ -2430,7 +2430,7 @@ const PARSE_REFUSALS: &str = "https://github.com/corten-run/corten/blob/main/doc
 /// after another table part, the `<col>` is dropped or put in a `<colgroup>` the browser adds;
 /// on a page the `<col>` is dropped, and in an `<svg>` the other element closes it. After another
 /// table part, `lost_after_part` says what is lost where. So refusing them never stops markup a
-/// browser keeps as written (docs/design.md#choice-html-parse-refusals), and
+/// browser keeps as written (docs/design/054-html-parse-refusals.md), and
 /// `a_shape_html_refuses_is_lost_after_each_table_part` in `crates/corten/src/html.rs` holds each
 /// to the browsers' parses in `patch-parsing.json`. Every other shape the parse loses depends on
 /// what the patch began with or where the view is written, which a component's markup does not show
@@ -2969,7 +2969,7 @@ impl Gen {
     /// `<name attrs>`: the start tag of an element, whose children only matter for a ref's rows.
     fn open_tag(&mut self, name: &str, attrs: &[Attr], children: &[Node]) {
         // Only the whole runtime streams into it, so a page that says `<Corten handlers />` and
-        // draws one gets that runtime (docs/design.md#choice-runtime-per-page).
+        // draws one gets that runtime (docs/design/087-runtime-per-page.md).
         if name.eq_ignore_ascii_case("corten-live") {
             self.out.extend(q("::corten::view::__private::drew_whole(::corten::view::__private::Drew::Live);", &[]));
         }
@@ -3394,7 +3394,7 @@ fn literal_bool(value: &TokenStream) -> Option<bool> {
 /// What in markup written as it is cannot work on the handlers runtime, said for an error, for a
 /// document that says `<Corten handlers />`: a `<corten-live>` or a `data-corten-` attribute. A
 /// link or a form there works as plain HTML, a whole page load or a document submit
-/// (docs/design.md#choice-runtime-per-page). What components, spreads and expressions draw is not
+/// (docs/design/087-runtime-per-page.md). What components, spreads and expressions draw is not
 /// refused: a part, a layout's place, a `<corten-live>`, a spread of pairs naming a `data-corten-`
 /// attribute or a script needing the rest gives the page the whole runtime as it renders.
 fn whole_only(nodes: &[Node]) -> Option<String> {
@@ -3482,7 +3482,7 @@ fn check_document(nodes: &[Node]) -> Result<(), Error> {
         None | Some(Ok(false)) => {}
         Some(Ok(true)) => {
             if let Some(found) = whole_only(children) {
-                return fail(&format!("this page says <Corten handlers />, which loads the handlers runtime, and it has {found}, which only the whole runtime acts on: write <Corten /> (docs/design.md#choice-runtime-per-page)"));
+                return fail(&format!("this page says <Corten handlers />, which loads the handlers runtime, and it has {found}, which only the whole runtime acts on: write <Corten /> (docs/design/087-runtime-per-page.md)"));
             }
         }
         Some(Err(())) => return fail(HANDLERS_AS_WRITTEN),
@@ -3939,7 +3939,7 @@ mod tests {
             let why = lost(&[el("table", vec![]), el(part, vec![])]).expect("refused");
             assert!(why.starts_with(&format!("send the <{part}> inside the <table>, or in a patch of its own:")), "{why}");
             assert!(why.contains(&format!("begins with a <table> loses a <{part}> after it")), "{why}");
-            assert!(why.ends_with("#choice-html-parse-refusals)"), "{why}");
+            assert!(why.ends_with("docs/design/054-html-parse-refusals.md)"), "{why}");
         }
         for head in TEMPLATE_HEAD {
             let block = Node::Block { head: Vec::new(), bodies: vec![vec![el("tr", vec![])]], arms: false };

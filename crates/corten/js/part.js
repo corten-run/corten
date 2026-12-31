@@ -4,7 +4,7 @@
 // runtime imports it once that page loads, or once markup the server sent draws such a part; from
 // then on it finds the parts itself, so every page's runtime carries only the few lines that start
 // it. Built into dist/part.js and served beside the runtime, at `/corten/{version}/part.js`
-// (docs/design.md#choice-slow-part-link).
+// (docs/design/044-slow-part-link.md).
 //
 // A part's link to the page with it read in is the app's markup, shown unless a read is bringing
 // the part (`aria-busy`, which this module alone sets on it): without JavaScript, when this module

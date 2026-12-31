@@ -263,7 +263,7 @@ jobs:
           CARGO_PROFILE_TEST_DEBUG: line-tables-only
           CARGO_BUILD_JOBS: "2"
       # Compression in Rust alone, no zstd, as an app with no C compiler builds it
-      # (docs/design.md#choice-compress-rust), with the other features, so the tests of
+      # (docs/design/083-compress-rust.md), with the other features, so the tests of
       # JSON, feeds and planned reads run without zstd too.
       - run: cargo test -p corten-run --no-default-features --features compress-rust,json,feed,types,agent,zones,log
         env:

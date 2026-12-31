@@ -5,7 +5,7 @@ import { engine, check, driverStep, reportChecksAfter, withPage } from "./helper
 
 /**
  * How the browser parses the shapes `html!`'s examples in `view.rs` hold, accepted and refused
- * (docs/design.md#choice-html-parse-refusals): an element a MathML text integration point, its
+ * (docs/design/054-html-parse-refusals.md): an element a MathML text integration point, its
  * `<mglyph>` or `<malignmark>`, an `<annotation-xml>` or an `<svg>` holds stays there, an
  * `<svg>` straight in a `<math>` is MathML's, an element in a `<title>` parsed as HTML is text,
  * and one a browser takes out of foreign content lands outside it. The strings below are written

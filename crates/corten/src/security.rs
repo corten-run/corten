@@ -307,7 +307,7 @@ impl Policy {
     /// `https://Admin.example.com:443/` is `https://admin.example.com`. Another scheme is the
     /// origin an app's webview or a browser extension sends, like `capacitor://localhost` or
     /// `chrome-extension://<id>`, kept with any port it has
-    /// (docs/design.md#choice-allowed-origin-schemes).
+    /// (docs/design/075-allowed-origin-schemes.md).
     /// Anything else, which no `Origin` could ever equal (no scheme, a path, a query, a user,
     /// a wildcard, a list, `null`, or a scheme no page sends from: `file`, `data`, `blob`,
     /// `javascript`, `about`, `ws`, `wss`, `ftp`), is a startup panic, and a name outside ASCII
@@ -2396,7 +2396,7 @@ pub(crate) fn allowed_origin(setting: &str, origin: &str) -> String {
             "corten: {setting} takes one origin, a scheme and a host with an optional port, like https://partner.example or capacitor://localhost (no path, query, user, wildcard or list), not {origin:?}"
         ),
         Err(NotOrigin::NeverSent { scheme, why }) => panic!(
-            "corten: {setting} takes one origin a browser sends in Origin, not {origin:?}: no browser sends a {scheme}: origin, since {why} (docs/design.md#choice-allowed-origin-schemes)"
+            "corten: {setting} takes one origin a browser sends in Origin, not {origin:?}: no browser sends a {scheme}: origin, since {why} (docs/design/075-allowed-origin-schemes.md)"
         ),
     }
 }
@@ -2436,7 +2436,7 @@ fn never_an_origin(scheme: &str) -> Option<(&'static str, &'static str)> {
 /// scheme's default. Another scheme (RFC 3986 section 3.1: a letter, then letters, digits, `+`,
 /// `-` and `.`) is kept the same way but with every port written, as an app's webview or a
 /// browser extension sends it (`capacitor://localhost`, `chrome-extension://<id>`;
-/// docs/design.md#choice-allowed-origin-schemes), except the schemes no `Origin` carries
+/// docs/design/075-allowed-origin-schemes.md), except the schemes no `Origin` carries
 /// ([`never_an_origin`]: `file`, `data`, `blob`, `javascript`, `about`, `ws`, `wss` and
 /// `ftp`). The scheme and a name are lowercased, an
 /// address written in its standard form and the port as a number, and one trailing `/` is
@@ -3285,7 +3285,7 @@ impl HostCheck {
     pub(crate) fn asked(&self, req: &Request) -> Asked {
         // Decided first, so the read for an app that answers to any host holds no names. The
         // stages' check (`Policy::asked`) does not: there it made every staged request cost more
-        // (docs/design.md#choice-fixed-stages).
+        // (docs/design/028-fixed-stages.md).
         match self.0.as_deref() {
             None => asked(req, || host_lines(req.headers()), None),
             names => asked(req, || host_lines(req.headers()), names),

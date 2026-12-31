@@ -317,7 +317,7 @@ impl Finishing {
     ///
     /// It is this thread's own copy. Every live stream and open feed waits for its server's stop,
     /// and asking the table and registering with one signal that all workers share made them wait
-    /// for each other's cache lines, more with each worker (docs/design.md#choice-axum-router has
+    /// for each other's cache lines, more with each worker (docs/design/025-axum-router.md has
     /// the readings). So a thread asks the table once for each server, and again after a server has
     /// returned; every other stream reads what its thread keeps.
     pub(crate) fn stop_here() -> Option<Signal> {

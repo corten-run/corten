@@ -1551,7 +1551,7 @@ async fn route_output(answering: crate::router::Answering, screen: bool) -> Resu
 /// its `Bearer` one when it sent several, since an MCP client gets a bearer token, so
 /// a client without a token learns where to get one, and a 403 whose `Bearer` challenge says
 /// `error="insufficient_scope"` is the endpoint's 403 for that scope, as a closure tool's
-/// [`ToolError::InsufficientScope`] is (both HTTP statuses, as `docs/design.md#choice-tool-caller`
+/// [`ToolError::InsufficientScope`] is (both HTTP statuses, as `docs/design/093-tool-caller.md`
 /// makes a refusal of a caller). Another status is the tool's failure ([`route_failure`]).
 async fn route_refusal(parts: http::response::Parts, body: crate::http::Body) -> Ran {
     let problem = is_media(&parts.headers, crate::api::JSON) || is_media(&parts.headers, "application/problem+json");

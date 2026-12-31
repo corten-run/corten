@@ -161,7 +161,7 @@ impl<C: Future> Future for Keeps<C> {
     // lends it and takes it back in every poll, whatever it is serving: a request that does not
     // wait then costs about 25 instructions more. A timer left set costs every connection of
     // its runtime: about 190 instructions each time the runtime's driver parks, as a timer of
-    // the app's own does (`docs/design.md#choice-deadline-timer`, cost 1).
+    // the app's own does (`docs/design/077-deadline-timer.md`, cost 1).
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<C::Output> {
         let this = self.project();
         // A connection that has made no timer tells the thread only how many of its deadlines

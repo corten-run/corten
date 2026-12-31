@@ -1,6 +1,6 @@
 // Checks that the template `corten new` writes and the examples are Corten apps, not axum apps:
 // no `axum::` in their tracked files and no axum dependency in their manifests
-// (docs/design.md#choice-own-extractors). Corten does not depend on axum. The exceptions are
+// (docs/design/021-own-extractors.md). Corten does not depend on axum. The exceptions are
 // card-market's benchmark against bare axum, which builds axum's own router, and a test's stand-in
 // for a service the app calls: a dev-dependency on axum, whose `axum::Router` and `axum::serve` are
 // allowed in a test file (`tests.rs`, `tests/`). Run by npm run check.

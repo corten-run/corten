@@ -25,7 +25,7 @@
 //                   start of the one script of a view's document an agent tool serves
 //                   (agent::Ui::view), which puts the view's modules in after it
 // esbuild bundles, lowers to ES2022 and minifies each file; terser minifies its output again,
-// about 3.6% smaller after compression and a little smaller before it (docs/design.md#choice-runtime-terser).
+// about 3.6% smaller after compression and a little smaller before it (docs/design/035-runtime-terser.md).
 // `node scripts/build-js.mjs --check` fails when a built file is not what its source builds to, or
 // when the runtime's size in README.md ("A(n) <size> KB (gzip) runtime") is not the built file's,
 // which a build writes there and on the example site (scripts/lib/readme-size.mjs), or when a size a guide gives for one of the

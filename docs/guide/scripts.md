@@ -111,7 +111,7 @@ until it checks. An app cannot turn one of them off: `corten check` writes the c
 checks with each time, and `--no-script-types` leaves every script unchecked, not one option.
 `exactOptionalPropertyTypes` is not used: it refuses a property set to `undefined` where one is
 optional, and the DOM's option objects (`{ signal }` for `addEventListener`) take that as left out,
-as JSON does, so it rejects scripts that work ([design Choice 39](../design.md#choice-script-checks)).
+as JSON does, so it rejects scripts that work ([design Choice 39](../design/039-script-checks.md)).
 Types are erased when the script runs, so they hold only for values the checker saw made. What
 comes from outside it (JSON a script fetches or parses, storage, a message from another window or
 a worker) is typed `any` by TypeScript's libraries (`JSON.parse`, `res.json()`, `event.data`),
@@ -122,7 +122,7 @@ reads: a feed's envelope is checked, while its rows are trusted as the server's 
 examples) have no explicit `any` and no `@ts-ignore`, which `npm run check` holds them to; where
 the DOM library lacks a type (a service worker's global, `navigator.connection`) they declare what
 they use and cast once, with a comment saying what vouches for the value
-([design Choice 40](../design.md#choice-script-boundaries)).
+([design Choice 40](../design/040-script-boundaries.md)).
 A ref on several kinds of element is typed as one they all are: `ref={tab as HTMLElement}`.
 
 **JSDoc, not TypeScript.** The checker is TypeScript's either way: `corten check` runs `tsc` with
@@ -156,7 +156,7 @@ source would also need a pass that removes TypeScript's syntax before a browser 
 script, or a build step; JavaScript needs neither. A cast is `/** @type {T} */ (value)` where
 TypeScript writes `value as T`, and a type argument goes on the declaration
 (`/** @type {Map<string, number>} */ const prices = new Map();`).
-[Design Choice 5](../design.md#choice-handlers-checked-where-called) has the measurements and when
+[Design Choice 5](../design/005-handlers-checked-where-called.md) has the measurements and when
 this is revisited.
 
 **What the browser gets.** Plain HTML: `data-ref="rows"` and
@@ -165,7 +165,7 @@ its values goes in with its quotes as they are and only `&`, `'`, `<` and `>` in
 entities. Data a script searches or sorts in the browser (a set's few hundred products) is one
 such value, a `ToJson` struct holding the list and typed by its generated declaration, and costs
 the page about its JSON's size; double-quoted, each `&quot;` added 88% to 300 products
-([why `data-on` is single-quoted](../design.md#choice-data-on-single-quoted)). One listener per event type on the
+([why `data-on` is single-quoted](../design/045-data-on-single-quoted.md)). One listener per event type on the
 document runs the handlers, innermost element first, and `event.stopPropagation()` stops the
 walk as it would stop bubbling. Nothing runs per element until an event reaches it, and a
 `data-on` text is parsed once for all the elements that carry it (as a list's rows drawn from
@@ -679,7 +679,7 @@ expression or a component writes into an element a browser reads as text (`<text
 `<iframe>`, `<xmp>`, `<noembed>`, `<noframes>`). An element written in one of those in the markup
 does not compile where the markup shows it is HTML, nor one in a `<script>` or a `<style>`, nor a
 `<plaintext>` (the browser would show its tags as text; [views](views.md),
-[design Choice 54](../design.md#choice-html-parse-refusals)). Inside an `<svg>` all
+[design Choice 54](../design/054-html-parse-refusals.md)). Inside an `<svg>` all
 of them are elements like any other, and what they hold is found, except in its `<foreignObject>`,
 `<desc>` or `<title>`, which hold HTML. A component's markup does not see an `<svg>` its parent
 writes it into, and a component's children do not see where the component writes them, so the keys
@@ -1612,7 +1612,7 @@ answers gets a controller of its own that the next one aborts, joined to `signal
 address: a reload, the back button or a shared link shows the page the address names, not the set
 it drew, so a switch that should be in the address is a plain link the runtime navigates, with no
 handler. The envelope is checked; the data is trusted as the route's own type, as a
-feed's rows are ([design Choice 40](../design.md#choice-script-boundaries)). `read()` returns
+feed's rows are ([design Choice 40](../design/040-script-boundaries.md)). `read()` returns
 what the handler gives `req.screen`, and any script on this origin can read it with the user's
 cookie, so give it only what the page itself may show that user.
 
@@ -1621,7 +1621,7 @@ need, or that a choice the user makes picks, is a read; a change to what the ser
 `data-patch` form. `corten/read` is a module of its own (767 bytes, 493 gzipped), served only to
 apps whose scripts import it and preloaded with those scripts, so a page that reads nothing does
 not download it and the runtime is unchanged
-([why a read and not a data block](../design.md#choice-screen-read)).
+([why a read and not a data block](../design/055-screen-read.md)).
 
 ## In an agent's host
 

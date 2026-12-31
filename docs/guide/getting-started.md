@@ -11,7 +11,7 @@ choosing integrations for identity, persistence or background work.
 ## Install and create an app
 
 Use Rust 1.89 or later. This is the oldest compiler Corten promises to build on, not a
-recommendation to avoid newer stable Rust. The [MSRV policy](../design.md#choice-msrv)
+recommendation to avoid newer stable Rust. The [MSRV policy](../design/051-msrv.md)
 records when that floor moves.
 
 ```sh
@@ -28,7 +28,7 @@ The minimum is stable 6.0.0: a 6.0.0 prerelease is below it.
 `cargo binstall` checks the prebuilt binary's download only by HTTPS; to check it against its
 build first, download it as in [Verify a prebuilt binary](#verify-a-prebuilt-binary), using GitHub
 artifact attestations and `SHA256SUMS`, not a minisign signature
-([Choice 49](../design.md#choice-release-verification)).
+([Choice 49](../design/049-release-verification.md)).
 
 `corten new` writes a working app: a page, a form that patches part of the page, a component
 with a script, a
@@ -87,7 +87,7 @@ created inside a workspace adds itself to the root lock without moving the versi
 it. Local `corten dev`, `corten build` and ordinary Cargo builds still create or update the lock,
 so editing dependencies needs no extra flag. The image build also uses `--locked`
 ([Building the image](deploy.md#building-the-image)). This is always checked, not a CI-only
-opt-in ([Choice 65](../design.md#choice-locked-check)).
+opt-in ([Choice 65](../design/065-locked-check.md)).
 
 `corten dev`, `fmt` and `check` format and check the way the corten they were built from does, so
 they compare it with the one the app's `Cargo.lock` pins (a release, or a git revision): when they
@@ -152,7 +152,7 @@ download only by HTTPS: its
 [supported metadata](https://github.com/cargo-bins/cargo-binstall/blob/main/SUPPORT.md) has no
 checksum-file setting, and its [signature support](https://github.com/cargo-bins/cargo-binstall/blob/main/SIGNING.md)
 uses minisign, not GitHub attestations. Corten deliberately keeps no minisign signing key
-([Choice 49](../design.md#choice-release-verification)). To verify
+([Choice 49](../design/049-release-verification.md)). To verify
 a prebuilt binary before installing it,
 download and verify it as above, then extract it and put `corten` (`corten.exe` on Windows) in
 a directory on your `PATH`. Alternatively, `cargo install corten-cli` builds from the source
@@ -219,7 +219,7 @@ be clear at a different size.
 
 Corten remains the web layer. Databases and persistence, queues and background jobs, mailers and
 notifications, and domain policy remain app concerns, as the [framework ownership table](../architecture.md#what-belongs-in-the-framework)
-and [design Choice 89](../design.md#choice-background-work-app) record.
+and [design Choice 89](../design/089-background-work-app.md) record.
 
 This layout is revisited when the examples or pilot apps need the same new boundary, or when a
 module split repeatedly moves files without clarifying ownership. Its success signal is pilot

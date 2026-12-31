@@ -2,7 +2,7 @@
 //!
 //! Feature `compress-rust` builds the same module without zstd, in Rust alone, for a build with no
 //! C compiler: an offered `zstd` is a coding it does not know, so such a client gets gzip 1 or
-//! brotli 1 for a page, as below, and gzip 3 for a stream (`docs/design.md#choice-compress-rust`).
+//! brotli 1 for a page, as below, and gzip 3 for a stream (`docs/design/083-compress-rust.md`).
 //!
 //! Pages, patches and JSON are generated per request, so they are compressed per request at the
 //! fastest level that still pays: zstd 1 for clients that accept it (current Chrome, Edge and
@@ -20,7 +20,7 @@
 //! 16 KB took 19.9% to 23.8% fewer cycles a request as this gzip than through that scratch
 //! (medians; measured at `9480ab38dd` against `438f3c461b`, as ordinary-path requests: a planned
 //! read calls the same `encode_now`, so the saving is expected there but unread). brotli's
-//! longer window wins on longer bodies that repeat (`docs/design.md#choice-request-gzip-first`,
+//! longer window wins on longer bodies that repeat (`docs/design/082-request-gzip-first.md`,
 //! which gives both). brotli's other fast levels cost more: 2 adds 1.22 million for 2,142 bytes,
 //! and 0 (with its window sized to the body) adds 745,000 for 2,492.
 //! The runtime and [`crate::assets`] files never change, so they are compressed once, at brotli 11
@@ -72,7 +72,7 @@ pub(crate) mod repeated;
 pub(crate) const MIN_SIZE: u64 = 1024;
 /// A body compressed per request up to this length is gzip rather than brotli where the client
 /// ranks the two the same; a longer one is brotli, whose larger window gains on a long body that
-/// repeats (`docs/design.md#choice-request-gzip-first`).
+/// repeats (`docs/design/082-request-gzip-first.md`).
 const GZIP_FIRST_MAX: usize = 16 << 10;
 #[cfg(feature = "compress")]
 const ZSTD_LEVEL: i32 = 1;
@@ -187,7 +187,7 @@ pub(crate) fn accepted(headers: &HeaderMap, offered: &[Coding]) -> Option<Coding
 /// HTTP. A line that is one of these byte for byte is not parsed ([`each_accepted`]), and
 /// `a_browsers_line_is_read_as_the_parser_reads_it` holds each to what the parser makes of it; a
 /// browser that sends another line (Playwright's WebKit on Windows: `deflate, gzip, br`), or one
-/// whose line a proxy rewrote, is parsed as any client's is. `docs/design.md#choice-fixed-stages`
+/// whose line a proxy rewrote, is parsed as any client's is. `docs/design/028-fixed-stages.md`
 /// holds the list's premises and when to read them again.
 const BROWSER_LINES: [(&[u8], &[Coding]); 3] = [
     #[cfg(feature = "compress")]
@@ -1164,7 +1164,7 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
 /// event on time) and whatever empty blocks follow it. Gzip, sync-flushed, arrived at once in all
 /// three of Playwright's engines at every size tried (to 200 KB), and zstd in
 /// Chromium and Firefox; that WebKit build does not accept zstd, so none that does was tried
-/// (`docs/design.md#choice-stream-coding`).
+/// (`docs/design/032-stream-coding.md`).
 pub(crate) enum StreamCoder {
     #[cfg(feature = "compress")]
     Zstd(zstd::zstd_safe::CCtx<'static>),
@@ -2215,7 +2215,7 @@ mod tests {
         assert_eq!(at("gzip, deflate, br, zstd"), (Some(Coding::Zstd), Some(Coding::Brotli)));
         // Per request gzip 1 was smaller than brotli 1 on most bodies measured up to 16 KiB, so
         // there it takes a tie, wherever the client lists it; a stored form is brotli 11 or 9
-        // (docs/design.md#choice-request-gzip-first).
+        // (docs/design/082-request-gzip-first.md).
         assert_eq!(at("gzip, deflate, br"), (Some(Coding::Gzip), Some(Coding::Brotli)));
         assert_eq!(at("gzip, br"), (Some(Coding::Gzip), Some(Coding::Brotli)));
         assert_eq!(at("br,gzip"), (Some(Coding::Gzip), Some(Coding::Brotli)), "as CloudFront sends it");

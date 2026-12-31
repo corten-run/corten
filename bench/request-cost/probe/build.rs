@@ -1,5 +1,5 @@
 // Whether the counted commit's Corten has the words a route names the stages it goes without by
-// (`corten::stage`, docs/design.md#choice-fixed-stages): the `words-*` configurations then name them,
+// (`corten::stage`, docs/design/028-fixed-stages.md): the `words-*` configurations then name them,
 // and on a commit without them serve the same routes keeping every stage (src/words.rs). The
 // `error-pages` configuration is only on a commit with them. A write came to name them later: a
 // commit whose `stage.rs` holds every word to a read keeps every stage on `words-write`.

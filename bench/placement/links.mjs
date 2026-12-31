@@ -1,5 +1,5 @@
 // links.mjs: the link order a placement varies with its pad, for the fixed PR classes whose name
-// ends in "-shuffled" (docs/design.md#choice-placement-runs; README.md, Link order):
+// ends in "-shuffled" (docs/design/072-placement-runs.md; README.md, Link order):
 //   node links.mjs <workload seed> <pad>...   one line per pad: "<pad> <link seed>"
 // A placement is a pad and a link order. The link order is LLD's own shuffle of the link's .text.*
 // input sections, -Wl,--shuffle-sections=.text.*=<link seed>, which is reproducible from its seed

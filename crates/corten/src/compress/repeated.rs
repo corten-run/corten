@@ -3,7 +3,7 @@
 //! A page that is not `Public` is made for each request, and often comes out the same: a visitor
 //! who reloads it, or a page that is the same for everyone and does not say so. Compressing it is
 //! most of what such a request costs, so each thread remembers the last answers it compressed and
-//! sends the same bytes for the same body (`docs/design.md#choice-repeated-answers`).
+//! sends the same bytes for the same body (`docs/design/102-repeated-answers.md`).
 //!
 //! 1. Only an answer Corten gave a tag ([`crate::cache::tag`]) is looked for: its hash is the key,
 //!    so no other is made. An answer that says `no-store`, one with a tag of the app's own and an

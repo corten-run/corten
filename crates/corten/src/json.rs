@@ -87,7 +87,7 @@
 //! `serde_json::from_slice`'s, but for a value read through more than 128 types inside one another
 //! (an `Option` holding a value, a newtype), or past 8 levels with more than 1 MiB of stack, which
 //! both refuse. The benchmark's 500 responses cost about three fifths of serde_json's instructions
-//! (measured before those bounds, in `docs/design.md#choice-derived-deserialize`, which also says
+//! (measured before those bounds, in `docs/design/026-derived-deserialize.md`, which also says
 //! what they cost a read).
 //!
 //! ```
@@ -615,7 +615,7 @@ impl ToJson for Raw {
 
     // Where the build compresses, this holds its compressed forms itself, a mark a kept answer
     // does not replay: its route is its handler's, in every build. Where the build does not, it
-    // holds none and is left out all the same (docs/design.md#choice-kept-pages).
+    // holds none and is left out all the same (docs/design/070-kept-pages.md).
     const __KEPT: crate::answer::sealed::Whole = crate::answer::sealed::Whole(false);
 
     /// `Raw::new` parsed it.
