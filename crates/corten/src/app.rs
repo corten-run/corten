@@ -6976,8 +6976,10 @@ impl<S: Steps> Layer<S> {
                     let vary = refused.headers().contains_key(header::VARY);
                     (refused, vary)
                 }
+                // Of a router with no app, a path Corten adds beside an API's: it fails as that API does.
+                None if !S::PAGES => (crate::api::json_failure(refused, false, None), false),
                 // A route without the error page is refused as it fails: with the refusal as made.
-                None if S::PAGES && !said.has(Words::ERROR_PAGES) && page.refusal_wants_html(headers) => {
+                None if !said.has(Words::ERROR_PAGES) && page.refusal_wants_html(headers) => {
                     page.credentials = credentials.for_error_page(headers);
                     let watch = Watch(self.signal(&credentials, crate::extract::BODY_LIMIT));
                     let asked = Asked::new(req, &self.shared, &mut page, &watch.0);

@@ -785,3 +785,134 @@ async fn a_router_alone_tells_its_switched_work_of_its_servers_stop() {
     let closed = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut [0])).await.expect("the socket closes");
     assert_eq!(closed.unwrap(), 0);
 }
+
+/// An MCP endpoint is an API's `tools` with no app, and answers each of a client's requests with
+/// the bytes it answers in an app: its tools, one of them a route's, the caller they are called by,
+/// a view, the metadata its `401` names, and what the router refuses before it.
+#[cfg(feature = "agent")]
+#[tokio::test]
+async fn a_router_alone_has_an_mcp_endpoint_as_an_app_does() {
+    use crate::agent::{Authorization, Tools, Ui};
+    use crate::{Caller, Challenge, Identify, Json, Params, Refused};
+
+    #[derive(Clone)]
+    struct Tokens(&'static str);
+
+    #[derive(Clone, Hash)]
+    struct Agent(String);
+
+    impl Identify<Tokens> for Agent {
+        async fn identify(parts: &http::request::Parts, tokens: &Tokens) -> Result<Self, Refused> {
+            match crate::caller::bearer(&parts.headers) {
+                Some(token) if token == tokens.0 => Ok(Agent("ann".into())),
+                _ => Err(Refused::unauthorized(Challenge::bearer("cards"))),
+            }
+        }
+    }
+
+    #[derive(crate::FromJson)]
+    struct Nothing {}
+
+    #[derive(crate::ToJson)]
+    struct Who {
+        name: String,
+    }
+
+    #[crate::routes(api = LoneMcp, standalone)]
+    mod lone_mcp {
+        #[route("/agents")]
+        pub struct LoneMcp;
+
+        /// A price.
+        #[route("/agents/price/{id}", get = lone_price, tool = "price.get", tool_output = Who)]
+        pub struct Price {
+            pub id: u32,
+        }
+    }
+
+    async fn lone_price(price: Params<lone_mcp::Price>) -> Json<Who> {
+        Json(Who { name: format!("price {}", price.id) })
+    }
+
+    let tools =
+        || {
+            let authorization = Authorization::new::<lone_mcp::LoneMcp>("https://cards.example", "https://auth.example");
+            Tools::new("cards", "1")
+                .authorization(authorization)
+                .read_tool("whoami", "Who is asking", |Caller(agent): Caller<Agent>, _: Nothing| async move {
+                    Ok(Who { name: agent.0 })
+                })
+                .from_route::<lone_mcp::Price>()
+                .ui(Ui::new("who", "<!doctype html><title>Who</title>").shows("whoami"))
+        };
+    let tokens = Tokens("dev");
+    let policy = || Policy::new().host("cards.example").hsts();
+    let alone = Router::of(policy()).api(|api| lone_mcp::api(api).tools::<lone_mcp::LoneMcp, _>(tools(), tokens.clone()));
+    let route = tools().route::<Tokens>().with_state(tokens);
+    let app = crate::App::new(Routes::new()).policy(policy()).api(|api| lone_mcp::api(api).route::<lone_mcp::LoneMcp>(route));
+    let Serving { addr: alone, .. } = serving(alone).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let in_app = listener.local_addr().unwrap();
+    tokio::spawn(Server::default().serve_on(vec![listener], app, std::future::pending()));
+
+    let call = |method: &str, params: serde_json::Value| {
+        serde_json::json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string()
+    };
+    let tool = |name: &str, arguments: serde_json::Value| {
+        call("tools/call", serde_json::json!({ "name": name, "arguments": arguments }))
+    };
+    let bodies = [
+        (call("initialize", serde_json::json!({ "protocolVersion": "2025-11-25", "capabilities": {} })), "serverInfo"),
+        (call("tools/list", serde_json::json!({})), "price.get"),
+        (tool("whoami", serde_json::json!({})), "ann"),
+        (tool("price.get", serde_json::json!({ "id": 7 })), "price 7"),
+        (tool("price.get", serde_json::json!({ "id": "seven" })), "id"),
+        (tool("none", serde_json::json!({})), "none"),
+        (call("resources/read", serde_json::json!({ "uri": "ui://cards/who" })), "<title>Who"),
+        ("{".to_string(), "parse error"),
+    ];
+    let same = |head: String, body: String| async move {
+        let (alone, in_app) = (answer(alone, &head, &body).await, answer(in_app, &head, &body).await);
+        assert_eq!(super::h1::dateless(&alone), super::h1::dateless(&in_app), "{head}\n{body}");
+        alone
+    };
+    let post = |more: &str, body: &str| {
+        format!(
+            "POST /agents HTTP/1.1\r\nhost: cards.example\r\ncontent-type: application/json\r\ncontent-length: {}\r\n{more}",
+            body.len()
+        )
+    };
+    for (body, holds) in &bodies {
+        let called = same(post("authorization: Bearer dev", body), body.clone()).await;
+        assert!(is(&called, 200) && called.contains(holds), "{body}: {called}");
+        let refused = same(post("authorization: Bearer other", body), body.clone()).await;
+        let metadata = "resource_metadata=\"https://cards.example/.well-known/oauth-protected-resource/agents\"";
+        assert!(is(&refused, 401) && refused.contains(metadata), "{body}: {refused}");
+        let crossed = same(post("authorization: Bearer dev\r\norigin: https://evil.example", body), body.clone()).await;
+        assert!(is(&crossed, 403), "{body}: {crossed}");
+    }
+    let get = |path: &str, host: &str| format!("GET {path} HTTP/1.1\r\nhost: {host}");
+    let metadata = "/.well-known/oauth-protected-resource/agents";
+    let said = same(get(metadata, "cards.example"), String::new()).await;
+    assert!(is(&said, 200) && said.contains("https://auth.example"), "{said}");
+    // No page there either, whoever asks: it fails as the API does, where an app draws its error page.
+    for more in ["", "\r\naccept: text/html", "\r\ncorten: nav", "\r\naccept: application/json"] {
+        for (site, status) in [("same-origin", 405), ("cross-site", 403)] {
+            let write =
+                format!("POST {metadata} HTTP/1.1\r\nhost: cards.example\r\nsec-fetch-site: {site}{more}\r\ncontent-length: 0");
+            let failed = answer(alone, &write, "").await;
+            assert!(is_problem(&failed, status), "{write}: {failed}");
+            assert!(line(&failed, "vary").is_none_or(|vary| !vary.contains("corten")), "{write}: {failed}");
+        }
+    }
+    for (path, host, status) in [
+        (metadata, "rebound.example", 421),
+        ("/agents", "rebound.example", 421),
+        ("/agents", "cards.example", 405),
+        ("/agents/price/7", "cards.example", 200),
+        ("/agents/none", "cards.example", 404),
+    ] {
+        let answered = same(get(path, host), String::new()).await;
+        assert!(is(&answered, status), "{path} {host}: {answered}");
+    }
+}

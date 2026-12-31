@@ -5048,7 +5048,7 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
     // nothing worked out from it is held as well.
     use crate::stage::Words;
     let (mode, _) = page.mode;
-    // A router with no app has no page: a failure at a path of Corten's own is JSON there too.
+    // A router with no app has no page: a failure at a path Corten adds beside an API's is JSON too.
     let json = !S::PAGES || api.is_some() || mode == Mode::Data;
     if late && !json {
         // Keep the late poller's state in this box, not in a second box or the ordinary future.
@@ -5074,8 +5074,9 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
             // word outside an API only, so `json` here is a request for data.) Outside an API, JSON
             // in a request for data's failure's place is what a browser gets the page (or the
             // failure as made) for, so it varies as the page does, unless its route answers JSON
-            // to both ([`vary_as_the_page`]).
-            let varied = api.is_none() && mode == Mode::Data && res.extensions().get::<crate::answer::Answered>().is_none();
+            // to both ([`vary_as_the_page`]) or no app is there to draw the page.
+            let varied =
+                S::PAGES && api.is_none() && mode == Mode::Data && res.extensions().get::<crate::answer::Answered>().is_none();
             crate::api::render_json_failure(res, shared.dev, api.and_then(|mount| mount.errors.as_ref()), varied)
         } else {
             without_the_page(res)
