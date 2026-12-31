@@ -1678,6 +1678,73 @@ An app whose own default port is not 3000 (another service has it on that machin
 port, and `PORT` still overrides it: `corten::serve_on(corten::listeners(8320).await?, app)`,
 rather than setting `PORT` from the program, which is `unsafe` once threads may be running.
 
+### An accept loop of your own
+
+A program that decides for itself which connections are served, or that gets them from somewhere
+other than a listening socket, implements `corten::Listener`. `accept` gives the next connection to
+serve, so a listener around tokio's can close the ones it does not want and wait for the next. Where
+the loop has to be the program's own task, the listener is the receiving end of a channel:
+
+```rust,no_run
+use corten::{prelude::*, Listener};
+use std::{io, net::SocketAddr};
+use tokio::{net::{TcpListener, TcpStream}, sync::mpsc};
+
+/// The connections a loop of the program's hands over.
+struct Handed(mpsc::Receiver<(TcpStream, SocketAddr)>, SocketAddr);
+
+impl Listener for Handed {
+    type Io = TcpStream;
+    type Addr = SocketAddr;
+
+    async fn accept(&mut self) -> (TcpStream, SocketAddr) {
+        match self.0.recv().await {
+            Some(next) => next,
+            // The loop has ended. The server goes on with the connections it has until its stop.
+            None => std::future::pending().await,
+        }
+    }
+
+    fn local_addr(&self) -> io::Result<SocketAddr> {
+        Ok(self.1)
+    }
+}
+
+/// Accepts a connection only when the server has taken the one before, until the server stops.
+async fn accept(mut listener: TcpListener, hand: mpsc::Sender<(TcpStream, SocketAddr)>) {
+    while let Ok(room) = hand.reserve().await {
+        tokio::select! {
+            // As a `Listener`: with `TCP_NODELAY` set, and a failed accept logged and tried again.
+            (stream, addr) = Listener::accept(&mut listener) => {
+                if may_connect(addr) {
+                    room.send((stream, addr));
+                }
+            }
+            () = hand.closed() => break,
+        }
+    }
+}
+
+fn may_connect(addr: SocketAddr) -> bool {
+    !addr.ip().is_multicast() // the program's own rule
+}
+
+async fn run(app: App) -> io::Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:3000").await?;
+    let (hand, handed) = mpsc::channel(1);
+    let handed = Handed(handed, listener.local_addr()?);
+    tokio::spawn(accept(listener, hand));
+    corten::serve_on(vec![handed], app).await
+}
+```
+
+All that happens to a connection after `accept` stays the server's: `max_connections`, the timeouts,
+the `serve_wrapped` step, `ClientIp`, and the stop, at which it drops its listeners. A connection in
+the channel is not counted yet and has no timeout running, and one still there at the stop is closed
+unserved, so keep the channel at one: this loop then holds at most one connection more than
+`max_connections`. The same listener goes to a
+[`Server`](#serve-without-an-app).
+
 ### Serve without an app
 
 Use `Server::default().serve_on(listeners, service, stop)` to serve an infallible tower
