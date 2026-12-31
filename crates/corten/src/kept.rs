@@ -636,8 +636,8 @@ fn marks_for(bound: usize) -> usize {
 #[derive(Clone)]
 pub(crate) struct Answers(Arc<Store>);
 
-/// The answers one app keeps in this process. Given once by [`crate::App::with_kept_invalidation`],
-/// then held in route state or captured by a task. It is not taken from the request's extensions.
+/// The answers one app keeps in this process. Given once by [`crate::App::with_kept_invalidation`]
+/// or [`crate::Alone::with_kept_invalidation`], then held in route state or captured by a task. It is not taken from the request's extensions.
 /// Holding it does not keep the app's store alive.
 ///
 /// A clone writes a count that every worker shares. The router clones a route's whole state for
@@ -674,7 +674,7 @@ impl KeptAnswers {
     /// Call once the change is visible to readers, for example after the transaction commits.
     /// An answer being made across the call can still go to its own request but is not kept.
     /// This does not reach other processes, a browser's cache or a CDN. It has no effect when
-    /// the app keeps no answers (`App::kept_answers(0)`, no `Public` route, `corten dev`) or its
+    /// the app keeps no answers (`App::kept_answers(0)`, no `Public` route, an `App` under `corten dev`) or its
     /// store is gone. As with a write, different paths can share
     /// a count, and a change before the app has per-path counts may also stop other in-flight
     /// fills. The link is typed like any other link; its type does not prove the route is mounted.

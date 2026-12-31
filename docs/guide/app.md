@@ -198,7 +198,8 @@ reserves what its coder may allocate, 480 KiB for zstd and 360 KiB for gzip, fro
 process, from when its answer is wrapped for streaming, before its first byte is sent, until it
 ends, and a stream that would pass the budget is sent uncompressed for as long as it is open:
 `App::compressed_streams(bytes)`, 256 MiB unless set (`0` compresses none), which holds 546 zstd or
-728 gzip streams ([design Choice 32](../design.md#choice-stream-coding)). A stream holds less
+728 gzip streams ([design Choice 32](../design.md#choice-stream-coding)). An API
+[served with no app](#an-api-with-no-app) sets it by the same name. A stream holds less
 resident than it reserves: the [site's deploy
 README](../../examples/corten-site/deploy/README.md#what-it-holds) measured about 130 KiB for a zstd
 stream and 270 KiB for a gzip one, and the default's 728 gzip streams about 191 MiB more than the
@@ -1927,9 +1928,10 @@ an `App` with the same policy answers the same bytes:
    sets a cookie, the API's security headers, and `Strict-Transport-Security` under `Policy::hsts`.
 6. `Public` answers kept in 32 MiB and given again in the handler's place, as [an app keeps
    them](#the-pages-the-app-keeps). A write to an answer's path drops it. `.kept_answers(bytes)` sets
-   how much is kept, and `0` keeps none. For data that changes anywhere else,
-   `Alone::with_kept_invalidation(|kept| Router::of(policy)..)` hands its closure the `KeptAnswers`
-   whose `changed(&prices::Price { id })` drops a path, to put in the state of the routes that write.
+   how much is kept, and `0` keeps none: it keeps them under `corten dev` too, where an app does not.
+   For data that changes anywhere else, `Alone::with_kept_invalidation(|kept| Router::of(policy)..)`
+   hands its closure the `KeptAnswers` whose `changed(&prices::All)` drops what is kept at a route's
+   path, to put in the state of the routes that write.
 
 `.layer(..)` puts a tower layer around the whole router, as `App::layer` does around an app. It sees
 a request before the host and same-origin checks, and an answer it makes itself has met none of them

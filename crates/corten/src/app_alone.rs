@@ -99,7 +99,8 @@ impl Alone {
     }
 
     /// How many bytes of [`crate::Public`] answers it keeps to give again: 32 MiB unless set, and `0`
-    /// keeps none, as an app's ([`App::kept_answers`]).
+    /// keeps none, as an app's ([`App::kept_answers`]). It keeps them under `corten dev` too, where an
+    /// app keeps none, since it reads nothing from the environment.
     pub fn kept_answers(self, bytes: usize) -> Self {
         Alone(self.0.kept_answers(bytes))
     }
@@ -110,10 +111,10 @@ impl Alone {
     /// [`App::with_kept_invalidation`] says of an app's.
     ///
     /// ```
-    /// use corten::{prelude::*, security::Policy, Alone, FromRef, KeptAnswers, Public, Router, State};
+    /// use corten::{http::StatusCode, prelude::*, security::Policy, Alone, KeptAnswers, Router};
     /// use std::{sync::{Arc, Mutex}, time::Duration};
     ///
-    /// type List = Arc<Mutex<Vec<u32>>>;
+    /// type List = Arc<Mutex<Vec<String>>>;
     ///
     /// #[derive(Clone, FromRef)]
     /// struct Editing { list: List, kept: KeptAnswers }
@@ -136,12 +137,14 @@ impl Alone {
     ///     pub struct Add;
     /// }
     ///
-    /// async fn all(State(list): State<List>) -> Public<Json<Vec<u32>>> {
-    ///     Public::new(Duration::from_secs(60), Json(list.lock().unwrap().clone()))
+    /// async fn all(State(list): State<List>) -> Public<String> {
+    ///     // Long enough to be kept: 1,024 bytes or more.
+    ///     let list = list.lock().unwrap().join("\n");
+    ///     Public::new(Duration::from_secs(60), format!("{list}\n{}", "price\n".repeat(256)))
     /// }
     ///
-    /// async fn add(State(list): State<List>, State(kept): State<KeptAnswers>, Json(cents): Json<u32>) -> StatusCode {
-    ///     list.lock().unwrap().push(cents);
+    /// async fn add(State(list): State<List>, State(kept): State<KeptAnswers>, line: String) -> StatusCode {
+    ///     list.lock().unwrap().push(line);
     ///     // Once the change is visible to readers:
     ///     kept.changed(&prices::All);
     ///     StatusCode::NO_CONTENT
