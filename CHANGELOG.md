@@ -31,8 +31,8 @@ None of the notes below is breaking. Two things change with no line of yours:
   sent more than once, one visitor's pages among them, to send the same bytes from the third time on. On a
   server with little memory or many threads, set `App::repeated_answers(bytes)` lower. A page that takes more
   than an eighth of that, with its compressed form, is not held. `0` holds none, and a `NoStore` page is never held.
-- **The start.** An app reads the system's random source as it is built, where it first did so for a request. It
-  does not start where there is none, and on Linux waits where the kernel's is not ready yet, as early in a boot.
+- **The start.** An app now draws a key from the system's random source as it is built. It does not start where
+  there is none, and on Linux waits where the kernel's is not ready yet, as early in a boot.
 
 ### All changes
 
