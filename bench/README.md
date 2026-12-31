@@ -5,7 +5,8 @@ or of what an app installs.
 
 - To see the latest figures, read the [published results](results/README.md).
 - To run a group, use the [remote runner](REMOTE.md): it makes a host, runs the group there, brings
-  the results back and deletes the host.
+  the results back and then deletes the host. If the results cannot be brought back, the host stays
+  up, and costs money, until you delete it.
 - To check whether a change to Corten made a request slower, start at
   [Pull requests, item 2](../CONTRIBUTING.md#pull-requests).
 
@@ -16,7 +17,7 @@ rows can be compared for.
 
 | Folder | What it reads |
 | --- | --- |
-| [catalog](catalog/README.md) | One product page of plain text |
+| [catalog](catalog/README.md) | One HTML product page whose fields are all strings |
 | [json-api](json-api/README.md) | JSON endpoints, with and without an upstream |
 | [marketplace](marketplace/README.md) | A localized marketplace page and its JSON |
 | [mixed-production](mixed-production/README.md) | Reads, writes and slow requests together |
