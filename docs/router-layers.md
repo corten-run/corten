@@ -2014,10 +2014,10 @@ Smallest first, each pull request reviewable and readable alone.
     connection to serve, from a socket, from a task of the program's over a channel or from anywhere
     else ([guide](guide/app.md#an-accept-loop-of-your-own)). A loop that asked for places would have
     three duties a `Listener` around tokio's does not (`TCP_NODELAY`, the wait after a failed accept, a
-    wait that ends at the stop), and could hold a place it never serves. Counted on 2026-12-31 under
+    wait that ends at the stop), and could hold a place it never serves. Counted on 2026-12-30 under
     callgrind on x86-64 Linux, a connection that asks one request of a bare service, median of three:
     14,094 instructions on tokio's listener, 14,211 on one of the program's around it and 15,958 over
-    the channel, so what `drive` could save is the 1,860 of a channel, once a connection.
+    the channel, so what `drive` could save is a channel's 1,864, once a connection.
 
 The page layer behind a feature, the last step of
 [#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030),

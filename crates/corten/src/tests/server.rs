@@ -3201,10 +3201,18 @@ async fn an_accept_loop_of_the_programs_own_hands_its_connections_over() {
         let answer = rest(client).await;
         assert!(answer.starts_with("HTTP/1.1 200 ") && answer.ends_with("\r\n\r\n127.0.0.1"), "{answer}");
     }
+    // One is in the server's place and one in the channel at the stop: neither is left open.
+    let (mut held, mut queued) = (TcpStream::connect(addr).await.unwrap(), TcpStream::connect(addr).await.unwrap());
+    queued.write_all(ASK).await.unwrap();
+    let waits = tokio::time::timeout(Duration::from_millis(100), queued.read_u8()).await;
+    assert!(waits.is_err(), "it waits for the place");
     stop.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(10), serving).await.expect("the server stops").unwrap().unwrap();
     let seen = tokio::time::timeout(Duration::from_secs(10), accepting).await.expect("the loop ends with the server").unwrap();
-    assert_eq!(seen, 3);
+    assert_eq!(seen, 5);
+    for client in [&mut held, &mut queued] {
+        assert_eq!(rest(client).await, "");
+    }
     assert!(TcpStream::connect(addr).await.is_err(), "its port is closed");
 }
 

@@ -1740,8 +1740,9 @@ async fn run(app: App) -> io::Result<()> {
 
 All that happens to a connection after `accept` stays the server's: `max_connections`, the timeouts,
 the `serve_wrapped` step, `ClientIp`, and the stop, at which it drops its listeners. A connection in
-the channel is not counted yet and has no timeout running, so keep the channel at one: the loop then
-holds at most one connection more than `max_connections`. The same listener goes to a
+the channel is not counted yet and has no timeout running, and one still there at the stop is closed
+unserved, so keep the channel at one: this loop then holds at most one connection more than
+`max_connections`. The same listener goes to a
 [`Server`](#serve-without-an-app).
 
 ### Serve without an app
