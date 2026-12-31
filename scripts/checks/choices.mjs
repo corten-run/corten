@@ -1,16 +1,21 @@
 // Holds docs/design.md's Choices to the convention its Choices section states: each ends with a
 // "Stands on:" paragraph naming every premise by a kind the section lists (a value last), a
 // "Revisit when:" paragraph, and a "Last checked:" paragraph dating its evidence, and the Choices
-// are numbered in order, each title after its anchor (`N. <a id="choice-name"></a>**Title.**`,
-// which scripts/checks/design-refs.mjs checks citations against). The kinds are read from the section's
-// own list, so the document is their one source.
+// are numbered in order. The index repeats each file's heading and anchors. Read premise kinds
+// from the index's own list, so the document is their one source.
 // Run by npm run check.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 // The section had 24 Choices when this was written. Fewer than this many found means the parse
 // broke (a heading renamed, the list reformatted), not that Choices were removed.
 const FEWEST = 20;
+
+/** @param {number} n @param {string} name */
+export function choicePath(n, name) {
+  return `docs/design/${String(n).padStart(3, "0")}-${name}.md`;
+}
+
 // "Revisit when:" names a condition, not a word: the shortest written is about 60 characters.
 // Length is all a script can see; whether the condition can be checked is the review's.
 const SHORTEST_CONDITION = 30;
@@ -30,6 +35,7 @@ const PARAGRAPHS = ["Stands on: ", "Revisit when: ", "Last checked: "];
  */
 export function problems(
   /** @type {string} */ text,
+  /** @type {Map<string, string>} */ files,
   today = new Date(Date.now() + 14 * 3600 * 1000).toISOString().slice(0, 10),
 ) {
   const lines = text.split(/\r?\n/);
@@ -43,19 +49,50 @@ export function problems(
   const kinds = [];
   /** @type {{ n: number, at: number, lines: string[] }[]} */
   const choices = [];
+  const unused = new Set(files.keys());
+  const anchors = new Set();
   for (let i = start + 1; i < end; i += 1) {
-    const numbered = /^(\d+)\. /.exec(lines[i]);
-    if (numbered && /^\d+\. (<a id="[a-z0-9-]+"><\/a>\s*)?\*\*/.test(lines[i])) {
-      if (/<\/a>\s+\*\*/.test(lines[i])) found.push(`design.md:${i + 1}: a space between Choice ${numbered[1]}'s anchor and its title; write <a id="..."></a>**Title.**`);
-      choices.push({ n: Number(numbered[1]), at: i + 1, lines: [lines[i]] });
-    } else if (choices.length) {
-      if (numbered) found.push(`design.md:${i + 1}: a numbered item among the Choices without a bold title (\`N. **Title.**\`)`);
-      choices[choices.length - 1].lines.push(lines[i]);
-    } else {
-      const kind = /^\d+\. ([a-z]+): /.exec(lines[i]);
-      if (kind) kinds.push(kind[1]);
+    const line = lines[i];
+    const kind = /^\d+\. ([a-z]+): /.exec(line);
+    if (!choices.length && kind) {
+      kinds.push(kind[1]);
+      continue;
+    }
+    const entry = /^(\d+)\. <a id="choice-([a-z0-9-]+)"><\/a>\*\*/.exec(line);
+    if (!entry) {
+      if (/^\d+\. /.test(line) || (choices.length && line.trim())) {
+        found.push(`design.md:${i + 1}: expected a numbered Choice with its anchor immediately before its bold title`);
+      }
+      continue;
+    }
+    const n = Number(entry[1]);
+    const path = choicePath(n, entry[2]);
+    const file = files.get(path);
+    unused.delete(path);
+    choices.push({ n, at: i + 1, lines: file?.split(/\r?\n/) ?? [] });
+    if (file === undefined) {
+      found.push(`design.md:${i + 1}: missing ${path}`);
+      continue;
+    }
+    const title = /^# (<a id="choice-[a-z0-9-]+"><\/a>\*\*.+\*\*)\r?\n\r?\n\[Back to the design index\]\(\.\.\/design\.md#choices\)\r?\n/.exec(file);
+    if (!title) {
+      found.push(`${path}: expected a heading with the anchor and bold title, then a link back to the design index`);
+      continue;
+    }
+    const ids = [...file.matchAll(/<a id="([a-z0-9-]+)"><\/a>/g)];
+    for (const [, id] of ids) {
+      if (anchors.has(id)) found.push(`${path}: duplicate anchor ${id}`);
+      anchors.add(id);
+    }
+    const extra = ids.slice(1).map(([tag]) => tag).join("");
+    const link = `[Choice ${n}](${path.slice("docs/".length)})`;
+    if (/\.md#choice-/.test(line)) {
+      found.push(`design.md:${i + 1}: redundant Choice fragment; link directly to ${path}`);
+    } else if (line !== `${n}. ${title[1]}${extra ? " " + extra : ""} ${link}`) {
+      found.push(`design.md:${i + 1}: the title, anchors or link do not match ${path}`);
     }
   }
+  for (const path of unused) found.push(`${path}: not in the Choice index`);
   if (kinds.length === 0) found.push("design.md: the Choices section lists no kinds (`1. measured: ...`)");
   choices.forEach((choice, i) => {
     const at = `design.md:${choice.at}: Choice ${choice.n}`;
@@ -174,7 +211,9 @@ export function premises(/** @type {string} */ list) {
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const text = readFileSync(new URL("../../docs/design.md", import.meta.url), "utf8");
-  const { count, problems: found } = problems(text);
+  const dir = new URL("../../docs/design/", import.meta.url);
+  const files = new Map(readdirSync(dir).map((name) => [`docs/design/${name}`, readFileSync(new URL(name, dir), "utf8")]));
+  const { count, problems: found } = problems(text, files);
   if (count < FEWEST) found.push(`design.md: found only ${count} Choices; did the section's format change?`);
   if (found.length) {
     console.error(`choices: ${found.length} problem(s)\n${found.join("\n")}`);

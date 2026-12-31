@@ -1,10 +1,7 @@
-// Checks citations of docs/design.md's Choices, Rules and Limits. Each item has a stable anchor
-// after its number (`<a id="choice-name"></a>`), and a citation names it, so where it points
-// survives an item added or removed. In Markdown a citation is a link whose text gives the
-// number, `[design Choice N](../design.md#choice-name)` (inside design.md, `(#choice-name)`),
-// with the path relative to the citing file; in code, where a link does not render, it is the
-// anchor's path alone, `docs/design.md#choice-name`, with no number. This fails on a link or path
-// to an anchor design.md lacks, a link whose relative path does not reach docs/design.md, a link
+// Check citations against the Choice index and the Rules and Limits in docs/design.md.
+// Link to the file that owns the anchor. In Markdown use a relative path and give the
+// number, e.g. [Choice 51](../../docs/design/051-msrv.md). In code use the path
+// alone, docs/design/051-msrv.md. Reject a wrong file, an unknown anchor, a link
 // whose text names a number its item no longer has (or several numbers), and a capitalized
 // citation by number with no link (a Choice, Limits or Rules followed by a number, also split
 // across two lines, and "design rule" and the like in lower case). A lower-case "choice" or
@@ -12,11 +9,9 @@
 // also checked to be numbered in order, and every item to have an anchor of its kind used once;
 // the Choices' order is scripts/checks/choices.mjs's to check. Code in Markdown is code: a path to an
 // anchor there is checked, and in a fenced block a citation by number is still one, but inline
-// code (an example in prose) is checked only for its anchors. A web link to design.md on main is
-// checked as a relative one is; one pinned to a commit is left alone, since it names that
-// commit's items; a link to a tag, to a branch whose name has a slash, or with a query
-// (`?plain=1`) is not written today and not handled. Not read: changelogs (a record of what
-// each release said), choices.test.mjs's fixtures and this file.
+// code (an example in prose) is checked only for its anchors. Check design links in
+// changelogs too, but not their historical prose or commits. Exclude the citation and
+// Choice fixtures and this file.
 //
 // And each commit the repository's Markdown cites: a code span of 7 to 40 hex digits alone
 // (`f56bef59`), the form scripts/checks/choices.mjs reads a Last checked commit in, names a commit on
@@ -37,7 +32,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
-import { isChangelog } from "./docs.mjs";
+import { choicePath } from "./choices.mjs";
+import { isChangelog, scan } from "./docs.mjs";
 
 /** A commit cited in Markdown: a code span of 7 to 40 lower-case hex digits alone, or one written
  * as a repository named corten's (`corten-run/corten@sha`, in any case), which is refused. */
@@ -108,9 +104,10 @@ export function unresolved(root, found, env = process.env) {
   return problems;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const root = fileURLToPath(new URL("../..", import.meta.url));
+/** @param {string} root @param {string[]} files */
+export function references(root, files) {
   const DESIGN = "docs/design.md";
+  /** @type {string[]} */
   const problems = [];
 
   /** Each kind's items: anchor name to number. @type {Map<string, Map<string, number>>} */
@@ -121,6 +118,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   let section = null;
   /** How many items each list has had, anchored or not. @type {Record<string, number>} */
   const counted = { choice: 0, rule: 0, limit: 0 };
+  /** Secondary anchors retained in the index for old links. @type {Map<string, string>} */
+  const sections = new Map();
   readFileSync(join(root, DESIGN), "utf8")
     .split(/\r?\n/)
     .forEach((line, i) => {
@@ -139,6 +138,11 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       const at = `${DESIGN}:${i + 1}`;
       const items = /** @type {Map<string, number>} */ (anchors.get(section));
       const n = Number(item[1]);
+      if (section === "choice" && item[3]) {
+        for (const [, id] of line.matchAll(/<a id="([a-z0-9-]+)"><\/a>/g)) {
+          if (id !== "choice-" + item[3]) sections.set(id, choicePath(n, item[3]));
+        }
+      }
       counted[section] += 1;
       if (section !== "choice" && n !== counted[section]) {
         problems.push(`${at}: ${names[section]} ${n} is number ${counted[section]} in its list; number the list in order`);
@@ -150,16 +154,19 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     });
   for (const [kind, items] of anchors) if (items.size < 5) problems.push(`${DESIGN}: found only ${items.size} ${kind}s`);
 
-  const files = execFileSync(
-    "git",
-    ["ls-files", "-z", "--", "*.md", "*.rs", "*.mjs", "*.js", "*.ts", "*.toml", "*.yml", "*.yaml", "*.sh", "*.ps1", "*Dockerfile"],
-    { cwd: root, encoding: "utf8" },
-  )
-    .split("\0")
-    // Listed once each (a file with a merge conflict is listed per stage). This script's own comment
-    // shows the forms, and a test's fixtures are documents of their own.
-    .filter((file, i, all) => file && all.indexOf(file) === i && !isChangelog(file) &&
-      !["scripts/checks/design-refs.mjs", "scripts/checks/choices.test.mjs"].includes(file));
+  const choices = new Map();
+  for (const [name, n] of anchors.get("choice") ?? []) choices.set(choicePath(n, name), n);
+  /** Read a page's explicit anchors and heading IDs only when a citation needs them. */
+  const ids = new Map();
+  const present = new Set(files);
+  const hasSection = (/** @type {string} */ path, /** @type {string} */ fragment) => {
+    if (!ids.has(path)) {
+      const page = join(root, path);
+      ids.set(path, existsSync(page) ? scan(path, readFileSync(page, "utf8"), present).anchors.ids : new Set());
+    }
+    return ids.get(path).has(fragment);
+  };
+
   const capital = /\b(?:Choices?|Limits?|Rules?),? \d+\b/;
   const lowerDesign = /\bdesign (?:choices?|rules?|limits?),? \d+\b/i;
   let links = 0;
@@ -169,16 +176,20 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     // A tracked file deleted in the working tree but not staged is still listed.
     if (!existsSync(join(root, file))) continue;
     const markdown = file.endsWith(".md");
-    const toDesign = markdown ? posix.relative(posix.dirname(file), DESIGN) : DESIGN;
+    const changelog = isChangelog(file);
+    const archive = changelog && file.startsWith("docs/changelog/");
+    const source = readFileSync(join(root, file), "utf8");
+    // Check paths even in less common formats such as snapshots. Only read prose
+    // for unlinked numbers in the source and documentation formats we know.
+    const prose = !changelog && /(?:\.(?:md|rs|mjs|js|ts|toml|ya?ml|sh|ps1)|Dockerfile)$/.test(file);
+    if (!prose && (source.includes("\0") || !source.includes("design"))) continue;
     /** Lines inside a Markdown code block, which take a citation as code does. @type {Set<number>} */
     const fenced = new Set();
-    const hint = (kind, /** @type {number} */ i) => (markdown && !fenced.has(i) ? `[${names[kind]} N](${file === DESIGN ? "" : toDesign}#${kind}-name)` : `${DESIGN}#${kind}-name, with no number`);
-    /** The item an anchor names, or undefined after saying it names none. */
-    const item = (/** @type {string} */ at, /** @type {string} */ kind, /** @type {string} */ name, /** @type {string} */ what) => {
-      links += 1;
-      const n = anchors.get(kind)?.get(name);
-      if (n === undefined) problems.push(`${at}: ${what} points at no ${kind} in ${DESIGN}`);
-      return n;
+    const hint = (kind, /** @type {number} */ i) => {
+      const path = kind === "choice" ? "docs/design/NNN-name.md" : DESIGN;
+      const fragment = kind === "choice" ? "" : `#${kind}-name`;
+      return markdown && !fenced.has(i) ? `[${names[kind]} N](${posix.relative(posix.dirname(file), path)}${fragment})`
+        : `${path}${fragment}, with no number`;
     };
     /** Checks the numbers a link's text names against the item its anchor is. */
     const said = (/** @type {string} */ at, /** @type {string} */ link, /** @type {string} */ text, /** @type {string} */ kind, /** @type {number} */ n) => {
@@ -189,24 +200,50 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         problems.push(`${at}: ${link} names ${named[0][1]} ${numbers[0]}, but its ${kind} is ${names[kind]} ${n} now`);
       }
     };
-    /** Checks each anchor path in `text` and returns it with them taken out. */
+    // The file identifies a Choice even when a link names a section inside it. Rules
+    // and Limits are still identified by their fragment in the index.
+    const check = (/** @type {string} */ at, /** @type {string} */ path, /** @type {string} */ fragment,
+      /** @type {string} */ what, words = "") => {
+      const item = /^(choice|rule|limit)-([a-z0-9-]+)$/.exec(fragment);
+      if (path === DESIGN && !item) {
+        const owner = sections.get(fragment);
+        if (owner) problems.push(`${at}: ${what} links to the index; use ${owner}#${fragment}`);
+        return;
+      }
+      links += 1;
+      if (path !== DESIGN) {
+        const n = choices.get(path);
+        if (!n) problems.push(`${at}: ${what} is not an indexed Choice file; use docs/design/NNN-short-name.md`);
+        else if (words) said(at, what, words, "choice", n);
+        if (item?.[1] === "choice") problems.push(`${at}: redundant Choice fragment in ${what}; link to the file alone`);
+        else if (item) problems.push(`${at}: ${what} must link to ${DESIGN}#${fragment}`);
+        else if (n && fragment && !hasSection(path, fragment)) problems.push(`${at}: ${path} has no #${fragment} anchor`);
+      } else if (item) {
+        const [, kind, name] = item;
+        const n = anchors.get(kind)?.get(name);
+        if (!n) problems.push(`${at}: ${what} points at no ${kind} in ${DESIGN}`);
+        else if (kind === "choice") problems.push(`${at}: ${what} links to the index; link directly to ${choicePath(n, name)}`);
+        else if (words) said(at, what, words, kind, n);
+      }
+    };
+    /** Paths in code and inline examples have no link text. */
     const paths = (/** @type {string} */ at, /** @type {string} */ text) =>
-      text.replace(/design\.md#(choice|rule|limit)-([a-z0-9-]+)/g, (path, kind, name) => {
-        item(at, kind, name, path);
+      text.replace(/\b(design\/[\w./-]*[\w-]|design\.md)(?:#([\w-]+))?/g, (what, path, fragment = "") => {
+        if (path === "design/NNN-short-name.md" || (path === "design.md" && !fragment)) return what;
+        check(at, "docs/" + path, fragment, what);
         return "";
       });
-    /** Whether `line` ends a link's text that began on the line before, the link going to one of
-     * design.md's anchors (relative, or a web link on main). */
     const closesDesignLink = (/** @type {string | undefined} */ line) =>
-      /^[^[]*\]\((?:(?!https?:)[^)#\s]*design\.md|https?:[^)\s]*\/blob\/main\/docs\/design\.md|)#(?:choice|rule|limit)-/.test(line ?? "");
+      /^[^[]*\]\((?:[^)\s#]*\/)?(?:\d+-[\w-]+\.md\b|(?:design\.md)?#(?:choice|rule|limit)-)/.test(line ?? "");
     /** @type {string | null} */
     let fence = null;
-    const source = readFileSync(join(root, file), "utf8");
-    if (markdown) commits.push(...cited(source).map((c) => ({ ...c, at: `${file}:${c.line}` })));
+    if (markdown && !changelog) commits.push(...cited(source).map((c) => ({ ...c, at: `${file}:${c.line}` })));
     const lines = source.split(/\r?\n/);
     /** Each line with its citations taken out, or null when it is not read. @type {(string | null)[]} */
     const rests = lines.map((line, i) => {
       const at = `${file}:${i + 1}`;
+      // Archived release notes may link to the old document at their own tag.
+      if (archive) line = line.replace(/https:\/\/github\.com\/corten-run\/corten\/blob\/v\d+\.\d+\.\d+\/docs\/design\.md#choice-[\w-]+/g, "");
       if (markdown) {
         const mark = /^\s*(?:>\s*)*(?:(?:[-*+]|\d{1,9}[.)])\s+)?(`{3,}|~{3,})/.exec(line);
         if (fence) {
@@ -226,35 +263,28 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       // In Markdown, inline code (`` `[Choice N](..)` ``) is an example: its anchors are checked,
       // its numbers are not read.
       const text = markdown ? line.replace(/(`+)((?:(?!\1).)+?)\1/g, (_, ticks, code) => (paths(at, code), "")) : line;
-      // A link to the web: checked when it is to design.md's anchors on main (a blob URL); one
-      // pinned to a commit names that commit's items.
-      let rest = text.replace(/\[((?:[^\]\\]|\\.)*)\]\((https?:[^)\s]*)[^)]*\)/g, (link, words, url) => {
-        const anchor = /\/blob\/([^/]+)\/docs\/design\.md#(choice|rule|limit)-([a-z0-9-]+)$/.exec(url);
-        if (anchor && !/^[0-9a-f]{7,40}$/.test(anchor[1])) {
-          const n = item(at, anchor[2], anchor[3], link);
-          if (n !== undefined) said(at, link, words, anchor[2], n);
+      // A pinned source line belongs to that commit. A Choice citation uses main.
+      const rest = text.replace(/\[((?:[^\]\\]|\\.)*)\]\(([^)\s]*)(?:\s+"[^"]*")?\)/g, (link, words, url) => {
+        const web = /^https?:/.test(url);
+        const blob = /\/blob\/([^/]+)\/(docs\/design[./].*)$/.exec(url);
+        if (web && !blob) return "";
+        const [location, fragment = ""] = (blob?.[2] ?? url).split("#");
+        if (blob && /^[0-9a-f]{7,40}$/.test(blob[1]) && !fragment.startsWith("choice-")) return "";
+        const path = blob ? location : location ? posix.join(posix.dirname(file), location) : file;
+        const choice = /(?:^|\/)\d+-[\w-]+\.md$/.test(location);
+        if (path !== DESIGN && !/^docs\/design\/.+/.test(path) &&
+          !(choice && (location.includes("design/") || /\bChoice \d+/.test(words)))) {
+          if (/(?:^|\/)design\.md$/.test(location) && /^(choice|rule|limit)-/.test(fragment)) {
+            problems.push(`${at}: ${link} does not reach ${DESIGN} from here`);
+          }
+          return web ? "" : link;
         }
+        check(at, path, fragment, link, words);
         return "";
       });
-      rest = rest.replace(
-        /\[([^\]]*)\]\(((?:[^)#\s]*\/)?design\.md)?#(choice|rule|limit)-([a-z0-9-]+)(?:\s+"[^"]*")?\)/g,
-        (link, text, path, kind, name) => {
-          if (path === undefined && file !== DESIGN) return link;
-          if (path !== undefined && posix.join(posix.dirname(file), path) !== DESIGN) {
-            const why = path.startsWith("/") ? "a link from the repository's root renders only on GitHub" : `it does not reach ${DESIGN} from here`;
-            problems.push(`${at}: ${link}: ${why}; write ${toDesign}#${kind}-${name}`);
-            links += 1;
-            return "";
-          }
-          const n = item(at, kind, name, link);
-          if (n !== undefined) said(at, link, text, kind, n);
-          return "";
-        },
-      );
-      // A URL pinned to a commit, outside a link read whole (one whose text wrapped), names that
-      // commit's items.
-      return paths(at, rest.replace(/https?:[^)\s]*\/blob\/[0-9a-f]{7,40}\/docs\/design\.md#[a-z0-9-]+/g, ""));
+      return paths(at, rest);
     });
+    if (!prose) continue;
     rests.forEach((rest, i) => {
       if (rest === null) return;
       const at = `${file}:${i + 1}`;
@@ -297,6 +327,23 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       }
     });
   }
+  const count = [...anchors.values()].reduce((n, items) => n + items.size, 0);
+  return { problems, commits, links, count };
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const root = fileURLToPath(new URL("../..", import.meta.url));
+  const files = execFileSync(
+    "git",
+    ["ls-files", "-z", "--deduplicate"],
+    { cwd: root, encoding: "utf8" },
+  )
+    .split("\0")
+    // Listed once each (a file with a merge conflict is listed per stage). This script's own comment
+    // shows the forms, and a test's fixtures are documents of their own.
+    .filter((file) => file &&
+      !["scripts/checks/design-refs.mjs", "scripts/checks/design-refs.test.mjs", "scripts/checks/choices.test.mjs"].includes(file));
+  const { problems, commits, links, count } = references(root, files);
   if (files.length < 100 || links < 20) problems.push(`found only ${files.length} files and ${links} citations of design.md's items`);
   // About 220 when this was written: fewer means the files or the form were missed, not that the
   // citations went.
@@ -307,6 +354,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     process.exit(1);
   }
   console.log(
-    `design-refs: ${links} citations of ${[...anchors.values()].reduce((n, items) => n + items.size, 0)} items, in ${files.length} files; ${commits.length} citations of ${new Set(commits.map((c) => c.sha)).size} commits, each one on HEAD's history or under an evidence tag`,
+    `design-refs: ${links} citations of ${count} items, in ${files.length} files; ${commits.length} citations of ${new Set(commits.map((c) => c.sha)).size} commits, each one on HEAD's history or under an evidence tag`,
   );
 }

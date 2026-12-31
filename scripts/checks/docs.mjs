@@ -10,8 +10,8 @@
 // the view app's code to a file that never existed): an inline link (`[text](target)`,
 // `![alt](target)`, spaces around the target allowed) and, inside an HTML tag that closes on its
 // line (a `>` in a quoted value does not close it), a `src`, `srcset` or `href` (the README's
-// logo). For links to the root changelog or an archived release's, also check the fragment against its
-// supported ATX headings and explicit HTML anchors; skip unknown IDs if any heading is unverifiable.
+// logo). For design and changelog links check headings and explicit anchors. A changelog
+// may use headings we cannot slug; design citations always have explicit anchors.
 // Not read for other links: a URL (`https:`, `//host`),
 // the anchor and query of a target, inline
 // code (a span may wrap onto the paragraph's next lines, and a backslash in it is its own
@@ -30,6 +30,9 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
+
+/** @param {string} file */
+const isDesign = (file) => /^docs\/design(?:\.md|\/[^/]+\.md)$/.test(file);
 
 /** @param {string} file */
 export const isChangelog = (file) => /^(?:CHANGELOG|docs\/changelog\/\d+\.\d+\.\d+)\.md$/.test(file);
@@ -58,6 +61,7 @@ export function scan(file, text, present, anchorsFor) {
   let rows = 0;
   let links = 0;
   const inChangelog = isChangelog(file);
+  const collectAnchors = inChangelog || isDesign(file);
   /** @type {AnchorIndex} */
   const anchors = { ids: new Set(), unsupported: false };
   const headingIds = new Set();
@@ -87,17 +91,20 @@ export function scan(file, text, present, anchorsFor) {
         // GitHub reads a target starting with `/` from the repository's root.
         to = !path ? file : posix.normalize(to.startsWith("/") || onMain
           ? to.replace(/^\//, "") || "." : posix.join(posix.dirname(file), to)).replace(/\/$/, "");
-        if ((external || !path) && !(anchor && isChangelog(to))) continue;
+        if ((external || !path) && !isDesign(to) && !(anchor && isChangelog(to))) continue;
         links += 1;
         if (!present.has(to)) problems.push(`${at}: a link to ${path}, which the repository does not have`);
-        else if (anchor && isChangelog(to) && anchorsFor) {
+        else if (isDesign(to) && anchor.startsWith("choice-")) {
+          const why = to === "docs/design.md" ? "link to the Choice file instead of the index" : "redundant Choice fragment; link to the file alone";
+          problems.push(`${at}: ${target}: ${why}`);
+        } else if (anchor && (isChangelog(to) || isDesign(to)) && anchorsFor) {
           const index = anchorsFor(to);
           if (!index.ids.has(anchor) && !index.unsupported) {
             problems.push(`${at}: a link to ${target}, but ${to} has no #${anchor} anchor`);
           }
         }
       }
-      if (inChangelog) {
+      if (collectAnchors) {
         for (const [, attributes] of lines[n].matchAll(new RegExp(tag, "gi"))) {
           for (const [, name, double, single, bare] of attributes.matchAll(new RegExp(attribute, "gi"))) {
             const value = double ?? single ?? bare;
@@ -169,9 +176,9 @@ export function scan(file, text, present, anchorsFor) {
     // item, HTML) starts a new paragraph, so a code span never runs into or out of one.
     const tableRow = body.startsWith("|");
     const heading = !tooIndented && /^#{1,6}(\s|$)/.test(body);
-    if (heading && inChangelog) {
+    if (heading && collectAnchors) {
       const slug = headingSlug(body.replace(/^#+\s*/, "").replace(/\s+#+\s*$/, ""));
-      if (slug === undefined) anchors.unsupported = true;
+      if (slug === undefined) anchors.unsupported = inChangelog;
       else {
         let id = slug;
         for (let i = 1; headingIds.has(id); i++) id = `${slug}-${i}`;
@@ -322,14 +329,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   // Every file a commit would hold: tracked, or new and not ignored.
   const present = presentIn(git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]));
   /** @type {Map<string, AnchorIndex>} */
-  const changelogAnchors = new Map();
+  const anchorCache = new Map();
   const anchorsFor = (/** @type {string} */ file) => {
-    let anchors = changelogAnchors.get(file);
+    let anchors = anchorCache.get(file);
     if (!anchors) {
       const path = join(root, file);
       anchors = existsSync(path) ? scan(file, readFileSync(path, "utf8"), present).anchors
         : { ids: new Set(), unsupported: false };
-      changelogAnchors.set(file, anchors);
+      anchorCache.set(file, anchors);
     }
     return anchors;
   };
