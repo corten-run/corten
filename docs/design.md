@@ -12839,11 +12839,13 @@ rules something out.
     All 100 pilot placements were read and both run-order tests passed, but the pilot's middle
     interval, -0.53% to -0.00%, does not hold zero. So a second row leaves `plain` unread against
     its release. No accumulated cost was found behind it: the same run reads `plain` against the
-    row before at -0.38% to +0.25%, and
-    [a reading planned for 0.9.0's record](https://github.com/corten-run/corten/pull/3850#issuecomment-8257282908),
-    on another host with K = 53, reads it against v0.8.0 at -0.13% to +0.91% with its A/A
-    resolved. That is not a pass of the row.
-    What recurs is the pilot's veto. With equal builds and independent placements the zero check
+    row before at -0.38% to +0.25%. A second, weaker sign is
+    [a reading planned for 0.9.0's record](https://github.com/corten-run/corten/pull/3850#issuecomment-8257282908)
+    on another host with a fixed K of 53: -0.13% to +0.91% against v0.8.0. Its own A/A read
+    +0.06% to +1.00%, resolved by the fixed classes' +2% and not by the trend's +1%, so that host
+    could not tell about half a percent. It is not a pass of the row.
+    What recurs is the pilot's veto, not one fault: the lag-1 test on 2026-12-03 and the zero
+    check on 2026-12-30 and 2026-12-31. With equal builds and independent placements the zero check
     alone rejects 8.9% of pilots (binomial, 42nd to 59th of 100) and the two run-order tests 5%
     each, so about 18% together if they are independent, and about 32% of release comparisons
     with a workload unread. Three of the 20 release pilots so far sized no K, which chance can
