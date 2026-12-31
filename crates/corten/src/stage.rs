@@ -69,6 +69,8 @@
 //! A word of a module's, `standalone`, takes no stage away: it holds an API's handlers to what a
 //! router with no [`crate::App`] can serve ([`Standalone`], [`crate::Router::of`]).
 //!
+//! The floor on its own, for a handler or another tower service with no router, is [`Floor`].
+//!
 //! The words are named once and checked when the crate compiles:
 //!
 //! ```
@@ -502,6 +504,8 @@
 //! }
 //! # fn main() {}
 //! ```
+
+pub use crate::floor::{Floor, Floored};
 
 /// A reader a route that says `without(deadline)` may take: one that needs neither the
 /// request's body nor what the deadline stage makes (the request's [`crate::Signal`], and with

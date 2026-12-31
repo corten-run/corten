@@ -1750,7 +1750,7 @@ unserved, so keep the channel at one: this loop then holds at most one connectio
 Use `Server::default().serve_on(listeners, service, stop)` to serve an infallible tower
 `Service<Request, Response = Response>` on Corten's HTTP/1 connection without an `App`.
 Pass `corten::shutdown_signal()` for Ctrl-C or `SIGTERM`, or give it a supervisor's stop future.
-What follows, down to [An API with no app](#an-api-with-no-app), is about a tower service, which
+What follows, down to [One handler](#one-handler), is about a tower service, which
 owns its policy. An API written as a routes module keeps Corten's checks without an app: that
 section has it. A `Server` given an `App` or its router serves them as `serve` does.
 The server checks HTTP framing, request-target and authority syntax, including the
@@ -1790,7 +1790,7 @@ unread input.
 The server does not supply a host allowlist, origin policy, security headers, cache rules,
 error pages or request deadlines. A slow upload can keep a service permit. Set `max_connections`
 to bound open connections, and limit body reads and request time in the service or a proxy.
-The service owns those decisions. Keep
+The service owns those decisions, and [`Floor`](#one-handler) makes the first ones for it. Keep
 `corten::serve(App::new(routes))` for the app defaults, including state-changing routes that
 rely on the same-origin check.
 
@@ -1817,8 +1817,54 @@ itself is an empty `500` and a close. For a listener on which no route may switc
 request's `Upgrade` header off in a layer of the app's: `Upgrade` then refuses the request with a
 `400`.
 
-#### An API with no app
+#### One handler
 
+`corten::service` makes a tower service of one handler, which takes the whole request and answers
+anything a response is made of. `Floor` puts around it, or around any other tower service, what every
+route of an app keeps:
+
+```rust,no_run
+use corten::http::{IntoResponse, Request, Response, StatusCode};
+use corten::{security::Policy, stage::Floor, Server};
+use std::time::Duration;
+
+async fn hook(req: Request) -> Response {
+    let body = http_body_util::Limited::new(req.into_body(), 64 << 10);
+    match corten::time::timeout(Duration::from_secs(5), http_body_util::BodyExt::collect(body)).await {
+        Ok(Ok(body)) => format!("took {} bytes", body.to_bytes().len()).into_response(),
+        Ok(Err(_)) => StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+        Err(_) => StatusCode::REQUEST_TIMEOUT.into_response(),
+    }
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let floor = Floor::of(Policy::from_env().host("hooks.example"));
+    let service = floor.around(corten::service(hook));
+    Server::default().serve_on(corten::listeners(3000).await?, service, corten::shutdown_signal()).await
+}
+```
+
+The floor is what a route that says `unstaged` has, and the check on a write that such a route never
+needs:
+
+1. The host check: `421` for a name the policy does not list, `400` for a request HTTP does not allow.
+2. The same-origin check: `403` for a write another site's page sent, but for the policy's
+   `allow_origin` sites.
+3. A panic logged and answered `500`.
+4. `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox` on every answer, and
+   `Strict-Transport-Security` under `Policy::hsts`. An answer that sets a cookie, or that the handler
+   drew a form's new submit key for, is `private`.
+
+It bounds neither the body nor the time, which the handler above does itself, and it adds no
+`Cache-Control` to an answer that names none. `floor.client_ip(&req)` is the address of who is asking,
+by the proxies the policy names. `floor.refusal(&req)` is the first two checks alone, for a program
+that decides for each request what else it does.
+
+A program with more than one path, or that reads JSON or a form, has less to write as an API with no
+app: its handlers take typed readers, under a deadline and a body limit.
+
+#### An API with no app
 A program that answers JSON and no page needs none of what an `App` adds for pages. Its API is a
 routes module that says `standalone`, and `Router::of(policy)` serves it:
 

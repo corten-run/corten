@@ -2769,11 +2769,17 @@ impl KeyWatch {
         work: std::pin::Pin<&mut F>,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<F::Output> {
-        // Dropped as the poll unwinds too, which puts back the mark the thread had before.
+        self.during(|| work.poll(cx))
+    }
+
+    /// `work` run here to its end, noting a key drawn in it.
+    #[inline]
+    pub(crate) fn during<T>(&mut self, work: impl FnOnce() -> T) -> T {
+        // Dropped as the work unwinds too, which puts back the mark the thread had before.
         let drawing = Drawing::start();
-        let polled = work.poll(cx);
+        let done = work();
         self.0 |= drawing.drew();
-        polled
+        done
     }
 
     /// Whether a key was drawn in any poll so far.

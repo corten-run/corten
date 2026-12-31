@@ -236,7 +236,7 @@ const LAYOUT_PAGE = new RegExp('^<!DOCTYPE html>.*<meta name="corten-callers" co
  * `accessLog` enables `App::access_log` and the probe's access event sink (`PROBE_ACCESS_LOG=1`).
  * `hsts` requires one `Strict-Transport-Security` with that value, as an app whose policy says `hsts`
  * (`api-hsts`) sends it; `null` requires none.
- * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "caller-page" | "new-pages" | "cost-patch" | "cost-layout" | "relay" | "error-pages" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-write" | "words-pages" | "server-tower" | "server-router" | "server-app" | "server-alone" | "api-layer" | "api-middleware" | "tunnel", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "tunnel" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, wideCache?: true, eachNew?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 500 | 501 | 503, cache?: string, allow?: string, setCookie?: string, cookies?: string, location?: string, hsts?: string | null }} Case
+ * @typedef {{ configuration: "static" | "static-pass" | "api" | "api-hsts" | "planned-text" | "pages" | "public-page" | "caller-page" | "new-pages" | "cost-patch" | "cost-layout" | "relay" | "error-pages" | "screen" | "switch" | "answers" | "prose" | "json-read" | "json-value" | "response-fields" | "rebuilt" | "prefills" | "short-head" | "unsendable-head" | "quiet" | "fin-reply" | "idle-feed" | "discard" | "stalled-offer" | "planned-json" | "words-api" | "words-cors" | "words-write" | "words-pages" | "server-tower" | "server-router" | "server-app" | "server-alone" | "server-floor" | "api-layer" | "api-middleware" | "tunnel", hosts?: "*", own?: true, accessLog?: true, before?: "post", split?: true, keep10?: true, turnover?: "close" | "switch" | "tunnel" | "no-answer" | "reset", quiet?: "1.0" | "1.1", replyAfterFin?: true, discardUpload?: true, closingDrain?: true, bodyReset?: true, stalledOffer?: true, afterPost?: true, parkedFin?: true, wideCache?: true, eachNew?: true, request: (port: number) => Buffer, body: string | RegExp, encoding?: "zstd" | "br" | "gzip", type?: string, status?: 206 | 304 | 412 | 416 | 204 | 301 | 400 | 403 | 431 | 500 | 501 | 503, cache?: string, allow?: string, setCookie?: string, cookies?: string, location?: string, hsts?: string | null }} Case
  */
 /** @type {Pick<Case, "configuration" | "type" | "body">} */
 const jsonRead = { configuration: "json-read", type: "application/json", body: "7" };
@@ -583,6 +583,11 @@ const historicalCases = {
   "server-app-get": { configuration: "server-app", request: get("/baseline11?a=1&b=2"), body: "3" },
   // The same routes with no app, `Router::of`; `server-app` again on a commit without it.
   "server-alone-get": { configuration: "server-alone", request: get("/baseline11?a=1&b=2"), body: "3" },
+  // One handler with no router (`corten::service`) and the floor around it (`stage::Floor`);
+  // `server-app` on a commit without them, whose `unstaged` route gives the same answer. A read
+  // alone: such a route takes no write, and every other keeps the security headers and the cache
+  // rule, so no such commit answers one the same way.
+  "floor-get": { configuration: "server-floor", request: get("/pipeline"), body: "ok" },
   // The same app inside a tower layer that does nothing (`App::layer`): what the layer's place
   // around the router costs a request.
   "layer-get": { configuration: "api-layer", request: get("/baseline11?a=1&b=2"), body: "3" },

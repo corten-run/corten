@@ -5928,7 +5928,7 @@ fn connection_upgrade(head: &str) -> bool {
 
 /// One answer read from a kept-alive connection: its lowercased head and its body, which must
 /// have a `Content-Length`.
-async fn read_answer(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> (String, String) {
+pub(super) async fn read_answer(stream: &mut (impl tokio::io::AsyncRead + Unpin)) -> (String, String) {
     use tokio::io::AsyncReadExt;
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {

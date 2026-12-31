@@ -81,6 +81,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `server-router-get` | `server-router`: the `api` configuration's router, taken out of its app with `App::router`, on `Server::serve_on` | The `get` request | `3` |
 | `server-app-get` | `server-app`: the `api` configuration's app on the server it gives, `app.server().serve_on(listeners, app, stop)`, where the commit's Corten has `App::server`, and on `serve_on` where it has not | The `get` request | `3` |
 | `server-alone-get` | `server-alone`: the `api` configuration's routes with no app, `Router::of(Policy::new())`, on `Server::serve_on`, where the commit's Corten has it, and `server-app` where it has not | The `get` request | `3` |
+| `floor-get` | `server-floor`: one handler that answers `ok`, `corten::service`, with `stage::Floor` around it, on `Server::serve_on`, where the commit's Corten has them, and `server-app` where it has not, whose `unstaged` route gives the same answer | The `pipeline` request | `ok` |
 | `layer-get` | `api-layer`: the `api` configuration's app inside a tower layer that does nothing (`App::layer` with `tower_layer::Identity`) | The `get` request | `3` |
 | `middleware-get` | `api-middleware`: the `api` configuration's app, whose API has one middleware that passes each request on (`Api::middleware`) | The `get` request | `3` |
 | `error-page` | `error-pages`: an app whose handlers fail, with an error page | `GET /failure`, whose handler's failure says nothing of caching | `500`, the app's error page, `Cache-Control: private, no-cache` |
@@ -390,7 +391,13 @@ another way in. `server-alone-get` counts the same routes served by
 show if the two drift apart. A commit before `Router::of` (v0.8.0 and older) serves the app for it,
 so against such a base its difference holds both the other way to serve and whatever else changed
 between the commits. `server-app-get`'s difference in the same report has only the second: compare
-the two before calling a change the way of serving. `layer-get` is `get` through a tower layer of the app's, the one place a
+the two before calling a change the way of serving. `floor-get` beside `server-tower-get` counts
+what the host check and the floor's lines cost a handler that has no router. A commit before
+`stage::Floor` serves the app for it, whose `unstaged` route is how such a commit gives the same
+answer, so against that base its difference is the router and the app too, as `server-alone-get`'s
+is. No case counts a write to the floor: an `unstaged` route takes none, and every other route keeps
+the security headers and the cache rule, so such a commit has nothing that answers one the same way.
+`layer-get` is `get` through a tower layer of the app's, the one place a
 request passes the structure that holds the layer. `middleware-get` is `get` through an API's
 own middleware, which no other case has. A `Server`
 has no `App::own_http1` to turn, and where the commit's Corten has no `Server` the probe has
