@@ -1983,8 +1983,9 @@ Smallest first, each pull request reviewable and readable alone.
        answer that read the address is not marked private: nothing carries the mark with no stages.
     4. It takes a `Policy`, never none, and reads nothing from the environment, as `Router::of`.
 
-    Tests: `tests::floor`, over a socket: each path of a small app's `unstaged` routes answered byte
-    for byte by the same handlers with no router, by method, host and `hsts`; the write check against
+    Tests: `tests::floor`, over a socket: each path of a small app's `unstaged` routes answered with
+    the same status, fields and body by the same handlers with no router, by method, host and `hsts`
+    (`Connection: close` alone may stand elsewhere among the fields); the write check against
     `Policy::same_origin`; a panic in the call and in the future; the address behind a proxy. Reading:
     counted, the kit's `floor-get` and `floor-post` beside `server-tower-get`: COUNTS
 

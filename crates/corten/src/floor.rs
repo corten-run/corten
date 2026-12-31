@@ -51,7 +51,7 @@ use crate::{
 /// 3. One that sets a cookie, or is a [`NoStore`](crate::NoStore) one, is `private`, with a CDN's
 ///    own caching headers taken off.
 ///
-/// These are the answers of a route that says `unstaged`, byte for byte, with the check on a write
+/// These are the answers of a route that says `unstaged`, line for line, with the check on a write
 /// that such a route never needs. The rest of what an app's stages do is the service's: it bounds
 /// neither a request's body nor its time, and an answer that names no `Cache-Control` goes out with
 /// none. `sandbox` stops the scripts of a document it answers; a program that draws pages has an

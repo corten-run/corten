@@ -33,6 +33,16 @@ async fn answer(addr: std::net::SocketAddr, head: &str) -> String {
     dateless(std::str::from_utf8(&all).unwrap())
 }
 
+/// An answer's status line, its fields in no order (a router's own lane writes `Connection` before
+/// `Content-Length`) and its body.
+fn lines(answer: &str) -> (&str, Vec<&str>, &str) {
+    let (head, body) = answer.split_once("\r\n\r\n").expect("a head");
+    let mut fields: Vec<&str> = head.split("\r\n").collect();
+    let status = fields.remove(0);
+    fields.sort_unstable();
+    (status, fields, body)
+}
+
 fn is(answer: &str, status: u16) -> bool {
     answer.starts_with(&format!("HTTP/1.1 {status} "))
 }
@@ -143,7 +153,7 @@ async fn the_floors_answers_are_an_unstaged_routes() {
                 for host in ["localhost", "shop.example", "evil.example"] {
                     let head = format!("{method} {path} HTTP/1.1\r\nhost: {host}");
                     let (routed, floored) = (answer(routed, &head).await, answer(floored, &head).await);
-                    assert_eq!(routed, floored, "{head}");
+                    assert_eq!(lines(&routed), lines(&floored), "{head}");
                     assert!(
                         floored.contains("\r\nx-content-type-options: nosniff\r\n") || is(&floored, 400),
                         "{head}: {floored}"
