@@ -321,6 +321,59 @@ app as a systemd service on one small machine, a workflow that ships each change
 release before back when the new one does not answer, and a machine that is replaced by one that
 serves before the address moves to it.
 
+### An API behind a gateway
+
+Of [the table above](#what-the-proxy-must-do), rows 3, 4, 11 and 13 are for live streams, WebSockets and
+pages; the others hold for a JSON API too. Row 9's two paths exist only in an `App`: with
+`Router::of`, check a route of the API's own, on each instance by its IP address. nginx as the gateway
+of [the app guide's API](app.md#an-api-behind-a-gateway), which says what to leave to which of the two:
+
+```nginx
+upstream totals {
+    server 10.0.3.20:3000;
+    keepalive 16;
+    keepalive_timeout 25s;                 # less than Server::header_timeout (30 s)
+}
+
+server {
+    listen 443 ssl;
+    server_name totals.example;            # HOSTS=totals.example
+    ssl_certificate     /etc/nginx/certs/cert.pem;
+    ssl_certificate_key /etc/nginx/certs/key.pem;
+    gzip on;                               # the API's routes say without(compression)
+    gzip_types application/json application/problem+json;
+    gzip_vary on;
+
+    location /v1/ {
+        client_max_body_size 8m;           # more than twice the API's body limit (2 MiB)
+        proxy_read_timeout 10s;            # more than the API's deadline (5 s)
+        proxy_pass http://totals;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;   # PROXIES=10.0.3.10, this machine
+        proxy_set_header X-Caller "";      # a header the API believes: the gateway's value or none
+    }
+}
+```
+
+1. Every `location` that passes to the API needs the `X-Caller` line. One without it passes on what the
+   caller wrote.
+2. To take one of several instances out, remove it from the `upstream` and reload nginx, then send
+   `SIGTERM`. nginx refuses an `upstream` with no server left.
+3. nginx tries a request that failed again, on another instance, or on the same one when a kept
+   connection closed. By default it does not for a `POST` or `PATCH` it has already sent, and does for a
+   `PUT` or `DELETE`. Where running one of those twice is not safe, set
+   [`proxy_next_upstream off`](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_next_upstream)
+   in its `location`.
+4. nginx's `gzip` compresses a `200`, `403` or `404` and leaves other answers as they are, a `201` or
+   `422` too. It compresses nothing for a request that came through another proxy (one with `Via`)
+   unless [`gzip_proxied`](https://nginx.org/en/docs/http/ngx_http_gzip_module.html#gzip_proxied) says so.
+
+Checked on 2026-12-31 with nginx 1.31.11 and the API on one machine, a body limit of 64 KiB there and
+`1m` in nginx: the API's JSON `503` came at 5 seconds and its JSON `413` for 100,000 bytes, a client's
+own `X-Caller` did not arrive, and nginx closed its idle connection to the API after 25 seconds.
+
 ## Caching
 
 A page route can answer several clients at one URL: the whole document, a client navigation

@@ -1967,6 +1967,99 @@ With the `log` feature the server prints the log as `serve` does, unless the pro
 `tracing` subscriber. In a test, `Router::of(policy).api(prices::api).router()` is a `Router` that takes
 a request in process (`tower::ServiceExt::oneshot`).
 
+#### An API behind a gateway
+
+An API reached only through an API gateway, a reverse proxy or a service mesh keeps Corten's defaults,
+and names what the gateway decides. [`Router::of(policy)`](#an-api-with-no-app) on a `Server` is enough
+where that section's table lacks nothing it needs; otherwise an `App` mounts the same module, and all
+of this still holds. [Deploying](deploy.md#an-api-behind-a-gateway) has the gateway's side.
+
+```rust,no_run
+use corten::{prelude::*, security::Policy, Router, Server};
+use std::time::Duration;
+
+#[corten::routes(api = Totals, standalone)]
+mod totals {
+    #[route("/v1")]
+    pub struct Totals;
+
+    #[route("/v1/total", post = total, without(compression))] // the gateway compresses
+    pub struct Total;
+
+    #[route("/v1/health", get = health, unstaged)]
+    pub struct Health;
+}
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+async fn total(Json(cents): Json<Vec<u32>>) -> Json<u64> {
+    Json(cents.into_iter().map(u64::from).sum())
+}
+
+/// Serves on for 5 seconds after `SIGTERM`, while the gateway stops sending requests here.
+async fn stop() {
+    corten::shutdown_signal().await;
+    corten::time::sleep(Duration::from_secs(5)).await;
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    // HOSTS=totals.example and PROXIES=10.0.3.10, the gateway's address.
+    let router = Router::of(Policy::from_env().hsts()).deadline(Duration::from_secs(5)).api(totals::api);
+    Server::default().serve_on(corten::listeners(3000).await?, router, stop()).await
+}
+```
+
+1. **Names.** `HOSTS` lists every [name](#host-names) the gateway puts in `Host`, the caller's or one of
+   its own. A `421` means a name not listed: one of the gateway's that was forgotten, or one a caller
+   made up and the gateway passed on. The log names the first refused. `Router::of` has no
+   `/health/live`, so the API has a health route of its own, as above; a probe that asks the instance
+   itself, by IP address, needs no name.
+2. **Addresses.** `PROXIES` lists the gateway's own addresses and those of any proxy in front of it,
+   not a network they share with other machines: each is believed about
+   [who the client is](#the-clients-address). With none listed, `ClientIp` is the gateway for every
+   caller, and on a Unix socket, which has no address, a handler that takes it answers `500`: list one
+   there too, such as `127.0.0.1`.
+3. **The port.** Only the gateway and the probes may reach it: by a firewall's rule, on loopback or a
+   Unix socket beside a sidecar, or over TLS that
+   [asks for the gateway's certificate](deploy.md#client-certificates). A header in which the gateway
+   names the caller proves nothing otherwise: whoever reaches the port can write it, listed in
+   `PROXIES` or not. The gateway also has to drop the one a caller sent.
+4. **Time.** Keep the deadline, shorter than the gateway's timeout, so the caller gets the API's JSON
+   `503` and not the gateway's page. That timeout is no reason for `without(deadline)`: a handler can
+   run on [after the gateway has left](deploy.md#cortens-own-connection). A write answered `503` may
+   have done part of its work, so the gateway must not repeat it. The gateway, not the API, closes an
+   idle connection between them: keep `Server::header_timeout` (30 seconds) above its idle time.
+5. **The stop.** At its stop a server closes its listener and idle connections and answers the requests
+   in progress. Take the instance out of the gateway before that, or serve on for a while as above (live
+   streams and WebSockets are told at the signal all the same). The platform's wait before it kills the
+   process covers that while and the longer of the grace and the deadline.
+
+| Do it in one place | In the API | At the gateway |
+|---|---|---|
+| TLS, HSTS | `Policy::hsts` where callers have only HTTPS, even if the gateway sends the header: the check on a write then knows an `http` page is not the API's own | Ends TLS; drops the API's `Strict-Transport-Security` if it adds one |
+| Other sites' pages (CORS) | `Api::allow_origin`, and `without(allowed_origins)` on a route only services call | Passes on `Origin`, `Sec-Fetch-Site` and `OPTIONS`, a preflight without asking for a token, and adds no `Access-Control-` line. A site allowed only here still gets the API's `403` for a write |
+| Compression | Feature `compress`, given the caller's `Accept-Encoding` | Compresses and sends `Vary: Accept-Encoding`; the API is built without the feature or says `without(compression)` |
+| Access log | `App::access_log`, or an `Api::middleware` | Its own, the only one with the requests it answers itself |
+| Who is calling | [`Caller`](#who-is-asking), whose `Identify` checks the token | Checks the token and names the caller in a header for `Identify` to read (item 3). What that caller may do stays the API's to check |
+| Rate limits | An `Api::middleware`, by `ClientIp` or credentials | Refuses before the API is asked; [`max_connections`](deploy.md#connection-budget) still bounds the API |
+
+The API refuses an allowed origin's write only when it carries a cookie. A gateway that knows a browser
+by something the browser sends unasked (a session cookie it turns into such a header, a client
+certificate, HTTP Basic) leaves the API no cookie to see. Allow no origin there.
+
+Of the words a route can [go without](#a-route-without-some-stages), a gateway is a reason for
+`compression` alone. It takes no protection off: the answer goes out uncoded and without
+`Vary: accept-encoding`, which an answer of a type worth compressing otherwise has at any size.
+
+The host check, the same-origin check and the body limit stay though the callers are services, and no
+`without(..)` in an API takes them off. A browser may reach the gateway too, and another site's page can
+have it send a write with a cookie or certificate the gateway accepts; a program sends neither `Origin`
+nor `Sec-Fetch-Site` and passes. The host check refuses a page that reaches the port under a name
+pointed at it, and the body limit bounds what one request can make a handler hold.
+
 #### An app or its router on a `Server`
 
 A `Server` also takes an `App`, or the `Router` taken out of one, and serves either on the
