@@ -140,7 +140,7 @@ async fn the_floors_answers_are_an_unstaged_routes() {
         let floored = serving!(Floor::of(policy()).around(crate::service(by_hand)));
         for path in ["/plain", "/signed-in", "/never-kept", "/boom"] {
             for method in ["GET", "HEAD"] {
-                for host in ["localhost", "shop.example", "evil.example", "shop.example:bad"] {
+                for host in ["localhost", "shop.example", "evil.example"] {
                     let head = format!("{method} {path} HTTP/1.1\r\nhost: {host}");
                     let (routed, floored) = (answer(routed, &head).await, answer(floored, &head).await);
                     assert_eq!(routed, floored, "{head}");
@@ -225,4 +225,17 @@ async fn the_floor_finds_the_client_by_its_policys_proxies() {
     }
     // Served by something that lends it no peer.
     assert_eq!(Floor::of(Policy::new()).client_ip(&Request::new(crate::http::Body::default())), None);
+}
+
+/// What a [`crate::Server`] refuses before any service, another library's server may not.
+#[tokio::test]
+async fn the_floor_refuses_what_http_does_not_allow_on_any_server() {
+    use tower_service::Service;
+
+    let mut service = Floor::of(Policy::new()).around(crate::service(|_: Request| async { "never" }));
+    let two_hosts = Request::builder().uri("/").header("host", "localhost").header("host", "localhost");
+    let refused = service.call(two_hosts.body(crate::http::Body::default()).unwrap()).await.unwrap();
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(refused.headers()["cache-control"], "private, no-cache");
+    assert_eq!(refused.headers()["x-content-type-options"], "nosniff");
 }

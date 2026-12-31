@@ -5224,7 +5224,7 @@ impl<S: HttpService> tower_service::Service<Request> for Connection<Standalone<S
 
     fn call(&mut self, mut req: Request) -> Self::Future {
         let (watch, connect) = self.begin(&mut req);
-        let call = self.service.call(req);
+        let call = crate::client::lent(self.peer, || self.service.call(req));
         self.answer(call, watch, connect)
     }
 }
