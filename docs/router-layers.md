@@ -530,10 +530,12 @@ Its rule (`http-arena/HttpArena@dad3e5792d`): "Non-default configuration is allo
 framework's official production deployment guide recommends it", and not allowed are
 "Undocumented flags found by reading framework source code", "Experimental or unstable options
 that trade safety for speed" and "Settings that disable buffering, validation, or error
-handling". With the words step 5 kept, what a route of the entry could name takes no protection
-off: `compression` changes the bytes and nothing a browser is told, and `deadline` on a handler
-that answers at once ends nothing it would have ended. Step 8 still asks before the entry moves,
-and until HttpArena has answered the entry keeps the default stages and `/pipeline` its
+handling". The guide's section for an API behind a gateway (step 8) recommends going without
+`compression` where the gateway compresses, and does not recommend going without `deadline`. With
+the words step 5 kept, what a route of the entry could name takes no protection off: `compression`
+changes the bytes and nothing a browser is told, and `deadline` on a handler that answers at once
+ends nothing it would have ended. Step 8 still asks before the entry moves, and asking waits for the
+maintainer. Until HttpArena has answered, the entry keeps the default stages and `/pipeline` its
 `unstaged`.
 
 ## Protocol handoff without `App`
@@ -1979,11 +1981,16 @@ Smallest first, each pull request reviewable and readable alone.
    an `App`, within the budget. Counted at `15114391e6` under callgrind, in process, the same module in
    both, in instructions a request: a `GET` 9,524 in an `App` and 9,473 alone, a `POST` 13,104 and
    13,110, an unknown path 9,285 and 9,160.
-8. The guide's section for an API behind a gateway (`docs/guide/app.md`,
-   `docs/guide/deploy.md`), HttpArena asked whether the composition is Standard, and the entry
-   moved to it only if it is. Tests: HttpArena's validation and the entry's captured answers.
-   Reading: measured, server CPU a request on each profile against the entry as it was, with
-   the bytes on the wire recorded.
+8. In two halves. Built: the guide's section for an API behind a gateway
+   ([the API's side](guide/app.md#an-api-behind-a-gateway),
+   [the gateway's](guide/deploy.md#an-api-behind-a-gateway)). It gives a gateway as a reason for one
+   word, `compression`: the gateway's timeout does not end a handler, so `deadline` stays, and
+   `allowed_origins` is for a route only services call, whatever is in front.
+   Not built: HttpArena asked whether the composition is Standard, and the entry moved to it only if
+   it is. The question is still unasked. It is a message to another project, so it waits for the
+   maintainer, and until it is answered the entry stays as it is. Tests: HttpArena's validation and
+   the entry's captured answers. Reading: measured, server CPU a request on each profile against
+   the entry as it was, with the bytes on the wire recorded.
 9. A typed stack for a shape that earns it (rule 2 of [Typed or boxed](#typed-or-boxed)), a
    shape a pull request.
 10. The floor and a handler with no router. Built out of its order, since it needs nothing after
