@@ -89,8 +89,9 @@ impl Floor {
     /// `None` when it cannot be known. An answer that depends on it is not marked `private` for it:
     /// that is the service's to say.
     ///
-    /// Call it in the service's call or its future, not in a task spawned from them: the connection's
-    /// peer is known there alone.
+    /// Call it in the future the service answers with (an `async fn`'s body), before or after an await:
+    /// the connection's peer is known there alone, not in the call that makes the future or in a task
+    /// spawned from it, which find `None`.
     pub fn client_ip(&self, req: &Request) -> Option<IpAddr> {
         crate::client::address_of(req, self.0.proxies())
     }

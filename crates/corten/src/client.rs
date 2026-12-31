@@ -504,27 +504,17 @@ impl<F> WithPeer<F> {
     }
 }
 
-/// Puts back the peer the thread had, also when what ran meanwhile panics.
-struct Restore(Accepted);
-
-impl Drop for Restore {
-    fn drop(&mut self) {
-        PEER.set(self.0);
-    }
-}
-
-/// `call` with its connection's peer at hand: a service of the app's own may ask for it before it
-/// makes the future [`WithPeer`] polls ([`crate::stage::Floor::client_ip`]).
-#[inline]
-pub(crate) fn lent<T>(peer: Accepted, call: impl FnOnce() -> T) -> T {
-    let _restore = Restore(PEER.replace(peer));
-    call()
-}
-
 impl<F: std::future::Future> std::future::Future for WithPeer<F> {
     type Output = F::Output;
 
     fn poll(self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<F::Output> {
+        /// Puts back what the thread had, also when the poll panics.
+        struct Restore(Accepted);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                PEER.set(self.0);
+            }
+        }
         /// Takes the bound back from the thread, also when the poll panics.
         struct Lent<'a>(&'a mut Option<Arc<Bound>>, Option<Arc<Bound>>);
         impl Drop for Lent<'_> {

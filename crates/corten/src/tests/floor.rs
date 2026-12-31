@@ -228,10 +228,15 @@ async fn the_floor_finds_the_client_by_its_policys_proxies() {
     ] {
         let floor = Floor::of(policy);
         let asked = floor.clone();
-        let who = move |req: Request| std::future::ready(format!("{:?}", asked.client_ip(&req)));
+        let who = move |req: Request| {
+            let floor = asked.clone();
+            // Known in the future alone: lent during the call too, it cost each tower service 40 instructions.
+            let early = floor.client_ip(&req);
+            async move { format!("{early:?} {:?}", floor.client_ip(&req)) }
+        };
         let addr = serving!(floor.around(crate::service(who)));
         let answered = answer(addr, &format!("GET / HTTP/1.1\r\nhost: localhost\r\nx-forwarded-for: {forwarded}")).await;
-        assert!(answered.ends_with(&format!("\r\n\r\nSome({client})")), "{forwarded}: {answered}");
+        assert!(answered.ends_with(&format!("\r\n\r\nNone Some({client})")), "{forwarded}: {answered}");
     }
     // Served by something that lends it no peer.
     assert_eq!(Floor::of(Policy::new()).client_ip(&Request::new(crate::http::Body::default())), None);
