@@ -599,6 +599,74 @@ async fn a_router_alone_keeps_a_public_answer() {
     assert_eq!(PUBLIC_RAN.load(Ordering::SeqCst), 2, "a write dropped what was kept");
 }
 
+/// A list kept from a route of one API, and a write of another that changes it and may name it.
+#[derive(Clone, crate::FromRef)]
+struct Listing {
+    ran: Arc<AtomicUsize>,
+    kept: crate::KeptAnswers,
+}
+
+#[crate::routes(api = Listed, standalone, state = Listing)]
+mod listed {
+    #[route("/v2")]
+    pub struct Listed;
+
+    #[route("/v2/list", get = lone_list)]
+    pub struct List;
+
+    #[route("/v2/elsewhere", post = lone_changed)]
+    pub struct Elsewhere;
+}
+
+async fn lone_list(crate::extract::State(ran): crate::extract::State<Arc<AtomicUsize>>) -> crate::Public<String> {
+    ran.fetch_add(1, Ordering::SeqCst);
+    crate::Public::new(Duration::from_secs(60), "a price list ".repeat(100))
+}
+
+async fn lone_changed(crate::extract::State(kept): crate::extract::State<crate::KeptAnswers>) -> &'static str {
+    kept.changed(&listed::List);
+    "ok"
+}
+
+/// How many times the list's handler ran for two loads, and for a third after a write to another
+/// path that names the list and a change named from outside any request.
+async fn listed_ran(set: impl FnOnce(Alone) -> Alone) -> [usize; 3] {
+    let ran = Arc::new(AtomicUsize::new(0));
+    let mut handle = None;
+    let alone = Alone::with_kept_invalidation(|kept| {
+        handle = Some(kept.clone());
+        set(Router::of(Policy::new())).api(|api| listed::api(api, Listing { ran: ran.clone(), kept }))
+    });
+    let Serving { addr, stop: _stop, .. } = serving(alone).await;
+    let load = async || {
+        let answer = get_of(addr, "/v2/list", "").await;
+        assert!(is(&answer, 200), "{answer}");
+        ran.load(Ordering::SeqCst)
+    };
+    load().await;
+    let twice = load().await;
+    let write = "POST /v2/elsewhere HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0";
+    assert!(is(&answer(addr, write, "").await, 200));
+    let written = load().await;
+    handle.unwrap().changed(&listed::List);
+    [twice, written, load().await]
+}
+
+/// What it keeps can be named as changed from a write to another path and from outside any request,
+/// as an app's can.
+#[tokio::test]
+async fn a_router_alone_drops_what_the_program_says_has_changed() {
+    assert_eq!(listed_ran(|alone| alone).await, [1, 2, 3]);
+}
+
+/// A bound of 0 keeps nothing, and one an answer does not fit does not keep it, as in an app.
+#[tokio::test]
+async fn a_router_alone_keeps_as_much_as_it_is_told() {
+    assert_eq!(listed_ran(|alone| alone.kept_answers(0)).await, [2, 3, 4]);
+    assert_eq!(listed_ran(|alone| alone.kept_answers(4 << 10)).await, [2, 3, 4]);
+    assert_eq!(listed_ran(|alone| alone.kept_answers(1 << 20)).await, [1, 2, 3]);
+}
+
 /// What a client asks to switch to a WebSocket with. Its `close` ends a connection that is refused and
 /// does not stop a switch.
 const WEBSOCKET: &str = "connection: upgrade, close\r\nupgrade: websocket\r\nsec-websocket-version: 13\r\nsec-websocket-key: dGhlIHNhbXBsZSBub25jZQ==\r\n";

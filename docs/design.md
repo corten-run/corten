@@ -3054,8 +3054,9 @@ rules something out.
     `Router::of(policy)` serves an API with no `App`
     ([#3047 Serve a typed router without App: Router::of(policy)](https://github.com/corten-run/corten/issues/3047)).
     It is an `App` that holds nothing but its APIs, marked while its router is built: every route
-    takes the stack, the stage future and the connection it takes in an app, the deadline and the
-    body limit start from an app's defaults, and no request reads the mark. It has none of Corten's own
+    takes the stack, the stage future and the connection it takes in an app, the deadline, the body
+    limit and the `Public` answers it keeps start from an app's defaults and are set by the same
+    names, and no request reads the mark. It has none of Corten's own
     paths, answers an unknown URL as an API does, and reads neither `HOSTS`, `PROXIES` nor
     `CORTEN_DEV`, so the `Policy` it cannot be made without is all that says which hosts and proxies it
     knows (`Policy::from_env` reads the two a deploy sets). It takes only modules that say
@@ -3904,8 +3905,8 @@ rules something out.
     plan's stage having grown by a request's size or more, or when something a plan admits
     comes to read the request after the handler's call has taken it.
 
-    Last checked: 2026-12-30, a router served with no `App`, by `tests::alone`, `tests/alone.rs`,
-    `tests::words` and the doctests of `corten::stage`, at `409b423f95`; 2026-12-28, the paths of
+    Last checked: 2026-12-31, a router served with no `App`, by `tests::alone`, `tests/alone.rs`,
+    `tests::words` and the doctests of `corten::stage`, at `a985fd7575`; 2026-12-28, the paths of
     `unchecked_origin`, by `tests::relay` at `777a003d68`, read by a
     model of 6,144 readers, with no other server run; 2026-12-27, the word itself, by `tests::relay`,
     `tests::words` and the doctests of `corten::stage` at `d131bf62bc`, and its form of `..` by the `url` crate

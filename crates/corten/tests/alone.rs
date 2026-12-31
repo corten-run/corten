@@ -117,7 +117,9 @@ impl Middleware for Count {
     }
 }
 
-/// Every setting an app and a router alone share, the same in both.
+/// Settings an app and a router alone share, the same in both. How much a router alone keeps is
+/// tested in the crate's `tests::alone`: a kept answer's `Age` changes with the clock, so it is not
+/// in this list.
 macro_rules! composed {
     ($on:expr) => {
         $on.deadline(std::time::Duration::from_millis(100))

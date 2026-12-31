@@ -1927,8 +1927,8 @@ Smallest first, each pull request reviewable and readable alone.
 
    As built (2026-12-30):
 
-   1. `Router::of(policy)` is an `Alone`, which has `.api`, `.deadline`, `.body_limit`, `.layer`
-      and `.router()`, and which a `Server` takes as it takes an `App` (`corten::Serve`). It holds an
+   1. `Router::of(policy)` is an `Alone`, which has `.api`, `.deadline`, `.body_limit`, `.layer`,
+      `.router()` and the settings of item 6, and which a `Server` takes as it takes an `App` (`corten::Serve`). It holds an
       `App` with no routes, whose router is built as the one of a router alone. That is read while the
       router is built and at no request: it leaves out Corten's own paths and the environment, and adds
       an empty API at `/` where the program has none there, whose JSON answers an unknown URL. So the stack, the stage
@@ -1949,8 +1949,9 @@ Smallest first, each pull request reviewable and readable alone.
        for their finishing work at the drain.
       `.task` is left out: nothing above asks for it and no program is known to need it. Work beside
       the server is spawned beside it with its own stop.
-   6. `Public` answers are kept as in an app, in an app's default of 32 MiB. There is no setting for it
-      and no `KeptAnswers`: a program that needs either has an `App`.
+   6. `Public` answers are kept as in an app, in an app's default of 32 MiB, and set as an app's are
+      (built after the first seven here): `.kept_answers(bytes)`, `Alone::with_kept_invalidation` for the
+      `KeptAnswers`, and `.compressed_streams(bytes)`.
    7. With the feature `log`, a server given an `Alone` prints the log where the program set no
       subscriber, as one given an `App` does and one given a bare `Router` does not: the program that
       wrote `Router::of` has nothing else that would show it a failure.

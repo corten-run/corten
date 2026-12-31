@@ -198,7 +198,8 @@ reserves what its coder may allocate, 480 KiB for zstd and 360 KiB for gzip, fro
 process, from when its answer is wrapped for streaming, before its first byte is sent, until it
 ends, and a stream that would pass the budget is sent uncompressed for as long as it is open:
 `App::compressed_streams(bytes)`, 256 MiB unless set (`0` compresses none), which holds 546 zstd or
-728 gzip streams ([design Choice 32](../design.md#choice-stream-coding)). A stream holds less
+728 gzip streams ([design Choice 32](../design.md#choice-stream-coding)). An API
+[served with no app](#an-api-with-no-app) sets it by the same name. A stream holds less
 resident than it reserves: the [site's deploy
 README](../../examples/corten-site/deploy/README.md#what-it-holds) measured about 130 KiB for a zstd
 stream and 270 KiB for a gzip one, and the default's 728 gzip streams about 191 MiB more than the
@@ -1925,8 +1926,13 @@ an `App` with the same policy answers the same bytes:
    unknown URL's `404` too, wherever it is.
 5. Compression, `private` caching unless the handler says otherwise and always for an answer that
    sets a cookie, the API's security headers, and `Strict-Transport-Security` under `Policy::hsts`.
-6. `Public` answers kept in 32 MiB and given again in the handler's place, as an app keeps them
-   (`App::kept_answers`). A write to an answer's path drops it.
+6. `Public` answers kept in 32 MiB and given again in the handler's place, as [an app keeps
+   them](#the-pages-the-app-keeps). A write to an answer's path drops it. `.kept_answers(bytes)` sets
+   how much is kept, and `0` keeps none. A router with no app keeps answers under `corten dev` too,
+   where an app does not. For data that changes anywhere else,
+   `Alone::with_kept_invalidation(|kept| Router::of(policy)..)` hands its closure a `KeptAnswers`, to
+   put in the state of the routes that write: `kept.changed(&link)` drops what is kept at the path of
+   a `Public` route's link.
 
 `.layer(..)` puts a tower layer around the whole router, as `App::layer` does around an app. It sees
 a request before the host and same-origin checks, and an answer it makes itself has met none of them
@@ -1943,7 +1949,6 @@ What it has not, and what to do about it:
 | An access log (`App::access_log`) | An `App`, or an `Api::middleware` that writes a line for each request that reaches the API. It sees no refusal made before it, such as the host check's |
 | Error pages, and pages at all | A failure is JSON, or the host check's plain text. A program that draws a page has an `App` |
 | Live streams, feeds, relays and `CONNECT` tunnels | An `App`, which mounts the same module: `App::new(routes).api(prices::api)` |
-| A way to clear (`KeptAnswers`) or size (`App::kept_answers`) the kept `Public` answers, and `App::compressed_streams` | An `App` |
 | Tasks (`App::task`) | Spawn the work beside the server, with a stop of its own |
 
 The module's word is checked when the crate compiles. Its handlers take only what a request has without
