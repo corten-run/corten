@@ -40,9 +40,9 @@ use crate::security::Policy;
 /// The same module in an app with the same [`Policy`] answers the same bytes.
 ///
 /// It keeps [`crate::Public`] answers to give them again, in 32 MiB, as an app does
-/// ([`App::kept_answers`] says which and for how long). A write to an answer's path drops it. A
-/// program that has to clear what is kept from elsewhere ([`crate::KeptAnswers`]) or to size it, or
-/// that sets `App::compressed_streams`, has an [`App`].
+/// ([`App::kept_answers`] says which and for how long). A write to an answer's path drops it, and so
+/// does a program that names the path ([`Alone::with_kept_invalidation`]). [`Alone::kept_answers`]
+/// sets how much is kept, and `0` keeps none.
 ///
 /// What it has not:
 ///
@@ -96,6 +96,77 @@ impl Alone {
     /// the answer is the JSON `413`.
     pub fn body_limit(self, bytes: usize) -> Self {
         Alone(self.0.body_limit(bytes))
+    }
+
+    /// How many bytes of [`crate::Public`] answers it keeps to give again: 32 MiB unless set, and `0`
+    /// keeps none, as an app's ([`App::kept_answers`]).
+    pub fn kept_answers(self, bytes: usize) -> Self {
+        Alone(self.0.kept_answers(bytes))
+    }
+
+    /// Builds the router with a handle that drops the answers kept at a path the program names, for
+    /// data that changed anywhere but in a write to that path: a write elsewhere, a task beside the
+    /// server, a queue. The handle goes into the state of the routes that write, or into the task, as
+    /// [`App::with_kept_invalidation`] says of an app's.
+    ///
+    /// ```
+    /// use corten::{prelude::*, security::Policy, Alone, FromRef, KeptAnswers, Public, Router, State};
+    /// use std::{sync::{Arc, Mutex}, time::Duration};
+    ///
+    /// type List = Arc<Mutex<Vec<u32>>>;
+    ///
+    /// #[derive(Clone, FromRef)]
+    /// struct Editing { list: List, kept: KeptAnswers }
+    ///
+    /// #[corten::routes(api = Prices, standalone, state = List)]
+    /// mod prices {
+    ///     #[route("/prices")]
+    ///     pub struct Prices;
+    ///
+    ///     #[route("/prices/all", get = all)]
+    ///     pub struct All;
+    /// }
+    ///
+    /// #[corten::routes(api = Edits, standalone, state = Editing)]
+    /// mod edits {
+    ///     #[route("/edits")]
+    ///     pub struct Edits;
+    ///
+    ///     #[route("/edits/price", post = add)]
+    ///     pub struct Add;
+    /// }
+    ///
+    /// async fn all(State(list): State<List>) -> Public<Json<Vec<u32>>> {
+    ///     Public::new(Duration::from_secs(60), Json(list.lock().unwrap().clone()))
+    /// }
+    ///
+    /// async fn add(State(list): State<List>, State(kept): State<KeptAnswers>, Json(cents): Json<u32>) -> StatusCode {
+    ///     list.lock().unwrap().push(cents);
+    ///     // Once the change is visible to readers:
+    ///     kept.changed(&prices::All);
+    ///     StatusCode::NO_CONTENT
+    /// }
+    ///
+    /// # fn main() {
+    /// let list = List::default();
+    /// let router = Alone::with_kept_invalidation(|kept| {
+    ///     Router::of(Policy::new().host("prices.example"))
+    ///         .api(|api| prices::api(api, list.clone()))
+    ///         .api(|api| edits::api(api, Editing { list, kept }))
+    /// });
+    /// # let _ = router.router();
+    /// # }
+    /// ```
+    pub fn with_kept_invalidation(make: impl FnOnce(crate::KeptAnswers) -> Self) -> Self {
+        Alone(App::with_kept_invalidation(|kept| make(kept).0))
+    }
+
+    /// How many bytes the coders of compressed streams (a streamed [`crate::Media`]) may hold at
+    /// once: 256 MiB unless set, and `0` compresses none. The bound is the process's, shared with
+    /// any app or router beside this one, as [`App::compressed_streams`] says.
+    #[cfg(feature = "compress-rust")]
+    pub fn compressed_streams(self, bytes: usize) -> Self {
+        Alone(self.0.compressed_streams(bytes))
     }
 
     /// A tower layer around the whole router, outside its checks and every stage, as [`App::layer`]
