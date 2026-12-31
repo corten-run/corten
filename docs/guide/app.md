@@ -1786,7 +1786,8 @@ needs:
    `allow_origin` sites.
 3. A panic logged and answered `500`.
 4. `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox` on every answer, and
-   `Strict-Transport-Security` under `Policy::hsts`. An answer that sets a cookie is `private`.
+   `Strict-Transport-Security` under `Policy::hsts`. An answer that sets a cookie, or that the handler
+   drew a form's new submit key for, is `private`.
 
 It bounds neither the body nor the time, which the handler above does itself, and it adds no
 `Cache-Control` to an answer that names none. `floor.client_ip(&req)` is the address of who is asking,

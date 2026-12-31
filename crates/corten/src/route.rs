@@ -5282,7 +5282,7 @@ impl<F: std::future::Future<Output = crate::response::Response>> std::future::Fu
 /// that sets a cookie.
 #[cold]
 #[inline(never)]
-fn drew_key(res: &mut crate::response::Response) {
+pub(crate) fn drew_key(res: &mut crate::response::Response) {
     let headers = res.headers_mut();
     unshared(headers, false);
     crate::cache::drop_keyed_reuse(headers);

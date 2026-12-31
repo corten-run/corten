@@ -12,6 +12,7 @@ use std::{
 use http::{header, Method, StatusCode};
 
 use crate::{
+    form::KeyWatch,
     http::{IntoResponse, Request, Response},
     security::Policy,
 };
@@ -48,8 +49,10 @@ use crate::{
 /// 1. A panic is logged and answered `500`.
 /// 2. Every answer has `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, and
 ///    `Strict-Transport-Security` under [`Policy::hsts`].
-/// 3. One that sets a cookie, or is a [`NoStore`](crate::NoStore) one, is `private`, with a CDN's
-///    own caching headers taken off.
+/// 3. One that sets a cookie, is a [`NoStore`](crate::NoStore) one, or had a form's new
+///    [`SubmitKey`](crate::SubmitKey) drawn while the service made it, is `private`, with a CDN's own
+///    caching headers taken off, and the last with no `ETag`. A key drawn in a task the service
+///    spawned, or as the body is read, is not seen.
 ///
 /// These are the answers of a route that says `unstaged`, line for line, with the check on a write
 /// that such a route never needs. The rest of what an app's stages do is the service's: it bounds
@@ -127,15 +130,16 @@ where
 
     fn call(&mut self, req: Request) -> Self::Future {
         let (floor, whole) = (self.floor.clone(), *req.method() != Method::HEAD);
+        let mut watch = KeyWatch::default();
         let answering = match floor.refusal(&req) {
             Some(refused) => Answering::Refused { answer: Some(refused) },
             // The call too: what a service does before its first await is its own.
-            None => match catch_unwind(AssertUnwindSafe(|| self.service.call(req))) {
+            None => match catch_unwind(AssertUnwindSafe(|| watch.during(|| self.service.call(req)))) {
                 Ok(service) => Answering::Service { service },
                 Err(panic) => Answering::Refused { answer: Some(panicked(&*panic)) },
             },
         };
-        FlooredFuture { floor, whole, answering }
+        FlooredFuture { floor, whole, watch, answering }
     }
 }
 
@@ -144,6 +148,9 @@ pin_project_lite::pin_project! {
     pub struct FlooredFuture<F> {
         floor: Floor,
         whole: bool,
+        // A service's answer has any type, so each is watched for a submit key, as an `unstaged`
+        // route's is whose type may be shared (`crate::route::Watched`).
+        watch: KeyWatch,
         #[pin]
         answering: Answering<F>,
     }
@@ -169,9 +176,17 @@ where
         let answer = match this.answering.project() {
             AnsweringNow::Refused { answer } => answer.take().expect("a future is not polled after its answer"),
             AnsweringNow::Service { service } => {
-                let polled = catch_unwind(AssertUnwindSafe(|| service.poll(cx).map_ok(IntoResponse::into_response)));
+                let watch = &mut *this.watch;
+                let polled =
+                    catch_unwind(AssertUnwindSafe(|| watch.during(|| service.poll(cx).map_ok(IntoResponse::into_response))));
                 match polled {
-                    Ok(polled) => ready!(polled)?,
+                    Ok(polled) => {
+                        let mut answer = ready!(polled)?;
+                        if this.watch.drew() {
+                            crate::route::drew_key(&mut answer);
+                        }
+                        answer
+                    }
                     Err(panic) => panicked(&*panic),
                 }
             }

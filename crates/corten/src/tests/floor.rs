@@ -167,6 +167,73 @@ async fn the_floors_answers_are_an_unstaged_routes() {
     }
 }
 
+/// An answer any cache may keep, with a new submit key in it where `drawn`.
+fn shared(drawn: bool) -> Response {
+    let key = if drawn { crate::SubmitKey::field(KeyedWrite::FIELDS.submit).to_html() } else { "none".into() };
+    let head = [
+        (http::header::CACHE_CONTROL, "public, max-age=60"),
+        (http::header::ETAG, "\"form\""),
+        (http::HeaderName::from_static("cdn-cache-control"), "max-age=60"),
+    ];
+    (head, key).into_response()
+}
+
+async fn keyed() -> Response {
+    shared(true)
+}
+
+async fn unkeyed() -> Response {
+    shared(false)
+}
+
+#[crate::routes]
+mod forms {
+    #[route("/keyed", get = keyed, unstaged)]
+    pub struct Keyed;
+
+    #[route("/unkeyed", get = unkeyed, unstaged)]
+    pub struct Unkeyed;
+}
+
+/// An answer a submit key was drawn for is its request's alone, as an `unstaged` route's is, wherever
+/// the service drew it: in the call, before an await or after one.
+#[tokio::test]
+async fn the_floor_keeps_an_answer_with_a_submit_key_out_of_shared_caches() {
+    async fn asked(req: Request) -> Response {
+        let drawn = req.uri().path() == "/keyed";
+        if req.uri().query() == Some("late") {
+            tokio::task::yield_now().await;
+        }
+        let answer = shared(drawn);
+        tokio::task::yield_now().await;
+        answer
+    }
+    let policy = || Policy::new().hsts();
+    let routed = serving!(crate::App::new(forms::router()).policy(policy()));
+    let in_future = serving!(Floor::of(policy()).around(crate::service(asked)));
+    let in_call = serving!(Floor::of(policy()).around(tower::service_fn(|req: Request| {
+        std::future::ready(Ok::<Response, Infallible>(shared(req.uri().path() == "/keyed")))
+    })));
+    for path in ["/keyed", "/keyed?late", "/unkeyed", "/unkeyed?late"] {
+        let head = format!("GET {path} HTTP/1.1\r\nhost: localhost");
+        let route = answer(routed, &head).await;
+        for floored in [answer(in_future, &head).await, answer(in_call, &head).await] {
+            // The keys differ, by their value alone.
+            let ((status, fields, body), (own_status, own_fields, own_body)) = (lines(&route), lines(&floored));
+            assert_eq!((status, &fields), (own_status, &own_fields), "{path}");
+            let drawn = path.starts_with("/keyed");
+            assert_eq!(body != own_body, drawn, "{path}: a key for each: {own_body}");
+            let caching: Vec<_> =
+                own_fields.iter().filter(|line| line.contains("cache-control") || line.starts_with("etag")).collect();
+            if drawn {
+                assert_eq!(caching, [&"cache-control: private, no-cache"], "{path}");
+            } else {
+                assert_eq!(caching.len(), 3, "{path}: {caching:?}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_floor_refuses_another_sites_write_before_the_service_is_called() {
     static RAN: AtomicUsize = AtomicUsize::new(0);
