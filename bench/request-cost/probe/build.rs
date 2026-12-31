@@ -1,8 +1,8 @@
 // Whether the counted commit's Corten has the words a route names the stages it goes without by
-// (`corten::stage`, docs/router-layers.md step 5): the `words-*` configurations then name them,
+// (`corten::stage`, docs/design.md#choice-fixed-stages): the `words-*` configurations then name them,
 // and on a commit without them serve the same routes keeping every stage (src/words.rs). The
-// `error-pages` configuration is only on a commit with them. A write names them since step 6: the
-// commits between, whose `stage.rs` holds every word to a read, keep every stage on `words-write`.
+// `error-pages` configuration is only on a commit with them. A write came to name them later: a
+// commit whose `stage.rs` holds every word to a read keeps every stage on `words-write`.
 // And whether it has `Server`, which serves a tower service with no `App`: the `server-*`
 // configurations are only on a commit with it (src/server.rs). And whether an app gives the server
 // it is served by (`App::server`): `server-app` then serves the app on it, and on a commit without

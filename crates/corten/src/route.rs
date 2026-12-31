@@ -4655,7 +4655,7 @@ pub struct Routes(pub(crate) crate::router::Table, pub(crate) Vec<(&'static str,
 /// route's [`Lane`], and the prefix of the area or API whose module declares it (none for the app's).
 /// The app's, its areas' and its APIs' are gathered here.
 /// Beside them, the routes that say `without(..)`, which the stages serve with the stages they
-/// keep, held at startup to the same limits (docs/router-layers.md, guarantee 9): each one's path
+/// keep, held at startup to the same limits (docs/design.md#limit-fixed-stages): each one's path
 /// as written, the module that declares it and its words.
 #[derive(Default)]
 pub(crate) struct UnstagedRoutes(pub(crate) Vec<UnstagedRoute>, pub(crate) Vec<NamedRoute>);

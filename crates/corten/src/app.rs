@@ -2659,10 +2659,10 @@ impl<M: Middleware> App<M> {
                 panic!("corten: the route {written:?} says unstaged and can answer under {reached:?}, whose settings it would skip; give it a segment of its own text before the parameter");
             }
         }
-        // A route that says `without(..)` is held to the same limits (docs/router-layers.md,
-        // guarantee 9): the stages it goes without are its path's, so no other module routes its
-        // path with stages it would not see, and the scope whose stages it keeps is the one it is
-        // declared in, and the only one it can answer in.
+        // A route that says `without(..)` is held to the same limits
+        // (docs/design.md#limit-fixed-stages): the stages it goes without are its path's, so no
+        // other module routes its path with stages it would not see, and the scope whose stages it
+        // keeps is the one it is declared in, and the only one it can answer in.
         for route in self.unstaged.named_routes() {
             let (written, declared_in, says) = (route.written, route.declared_in, route.says());
             let shape = routed(written);
@@ -4944,8 +4944,9 @@ impl OwnConnection {
                 // A connection taken at shutdown hears of it only at the grace; its work at once.
                 // The connection says whether it had heard the stop (`Offered::stopping`); where
                 // it had not, the task's receiver has not seen it, which is what the signal
-                // reads. The receiver is moved, not emptied through an `Option`, and the task
-                // keeps no flag for this: `docs/router-layers.md`, step 1's record, has why.
+                // reads. The receiver is moved, not emptied through an `Option`, which counted at
+                // the edge of a handoff's budget, and the task keeps no flag for this, which took
+                // it past the 1,024 bytes `a_connection_task_fits_a_block_of_1024_bytes` allows.
                 let stop = if offer.stopping { ServerStop::Begun } else { ServerStop::Watched(ends.stop) };
                 offer.start(io, read, stop);
             }

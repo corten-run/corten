@@ -552,7 +552,7 @@ const historicalCases = {
   },
   "text-planned": { configuration: "planned-text", request: get("/baseline11?a=1&b=2"), body: "3" },
   "text-planned-cookie": { configuration: "planned-text", request: get("/baseline11?a=1&b=2", ["Cookie: probe=1"]), body: "3" },
-  // A route that names one stage it goes without (docs/router-layers.md, steps 5 and 6), each counted
+  // A route that names one stage it goes without (docs/design.md#choice-fixed-stages), each counted
   // against the same route keeping it on a commit without words (probe/src/words.rs): an API
   // handler that waits once, without the deadline; a short answer to a browser's coding offer,
   // without compression; the `get` and `post` requests to an API that names an allowed origin,

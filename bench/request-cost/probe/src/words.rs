@@ -1,5 +1,4 @@
-// The routes that name the stages they go without (`without(..)`, docs/router-layers.md, steps 5
-// and 6),
+// The routes that name the stages they go without (`without(..)`, docs/design.md#choice-fixed-stages),
 // each the same route its configuration serves without the word on a commit whose Corten has no
 // words (build.rs), so a word's case counts the same request with and without it.
 use corten::prelude::*;

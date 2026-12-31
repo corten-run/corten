@@ -1,6 +1,7 @@
 //! Routes that name the stages they go without (`without(..)`, `crate::stage`): each word empties
-//! its own stage and no other, on a write as on a read, the readers and answers are held to the
-//! tables in docs/router-layers.md, and the startup refusals of guarantees 5 and 9.
+//! its own stage and no other, on a write as on a read, each reader and answer is held to its row
+//! in the tables here, and a route that names words is refused at startup where its stages would
+//! not hold (docs/design.md#choice-fixed-stages).
 
 use super::*;
 use crate::stage::{Standalone, UncheckedOrigin, WithoutDeadline, WithoutErrorPages, WithoutSameOrigin};
@@ -331,7 +332,7 @@ async fn a_route_without_allowed_origins_takes_the_planned_read_in_an_api_that_n
     assert!(near.body().read_fields().is_none(), "the route beside it keeps the origins and the stage future");
 }
 
-// Guarantee 5: middleware may read what the deadline guards, and no word removes it.
+// Middleware may read what the deadline guards, and no word removes it.
 
 #[derive(Clone, Copy)]
 struct WordsStep;
@@ -399,7 +400,7 @@ async fn an_api_s_middleware_leaves_its_deadline_its_panics_and_its_words() {
     assert_eq!(headers.contains_key("content-encoding"), cfg!(feature = "compress-rust"), "{headers:?}");
 }
 
-// Guarantee 9: the limits an unstaged route has.
+// The limits an unstaged route has.
 
 #[test]
 #[should_panic(expected = "says without(allowed_origins) in an API that allows no other origin")]
@@ -516,7 +517,7 @@ fn a_named_route_at_corten_s_own_paths_is_refused_at_startup() {
     let _ = App::new(words_health::router()).router();
 }
 
-// The tables (docs/router-layers.md, Readers and Answers).
+// The tables: what each reader and each answer keeps. One that Corten adds gets its row here.
 
 /// Whether a reader implements each word's trait, by an inherent `const` that its bound selects
 /// over a trait's fallback for a concrete type.
@@ -739,7 +740,7 @@ fn every_reader_has_its_row_and_its_row_is_what_it_implements() {
     // The one reader that implements none of them: only a handler that answers a `Relay` takes it.
     assert!(found.insert("RelayRequest".to_string()));
     let listed: std::collections::BTreeSet<String> = expected.iter().map(|(name, _)| name.to_string()).collect();
-    assert_eq!(found, listed, "a reader added without a row in docs/router-layers.md (Readers), or a row without its reader");
+    assert_eq!(found, listed, "a reader added without a row in this test, or a row without its reader");
 }
 
 #[test]
@@ -817,7 +818,7 @@ fn every_answer_has_its_row_and_keeps_what_its_row_says() {
     }
     let found = impls_of(&["Answer"]);
     let listed: std::collections::BTreeSet<String> = expected.iter().map(|(name, _)| name.to_string()).collect();
-    assert_eq!(found, listed, "an answer added without a row in docs/router-layers.md (Answers), or a row without its answer");
+    assert_eq!(found, listed, "an answer added without a row in this test, or a row without its answer");
 }
 
 /// A page without compression codes nothing, but a browser that offers a coding still asks for the
@@ -956,8 +957,8 @@ async fn a_cross_site_write_to_a_route_without_the_error_page_is_refused_as_made
     assert!(body.contains("<html"), "the route beside it draws the error page: {body}");
 }
 
-// Writes and bodies on a named stack (docs/router-layers.md, step 6). Apart from `words_app`, whose
-// tests ask for a method no route has.
+// Writes and bodies on a named stack. Apart from `words_app`, whose tests ask for a method no
+// route has.
 
 /// An API whose writes name each word, beside one that names none.
 #[crate::routes(api = WritesApi)]

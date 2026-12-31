@@ -71,9 +71,10 @@ struct NamedTool {
     description: Option<TokenTree>,
 }
 
-/// What a route names in `without(..)` (docs/router-layers.md): four stages, each with a word because
-/// a route that named it alone measured fewer cycles a request, and one check of the floor's,
-/// `same_origin`, which a sign-in provider's form post from a site not known in advance cannot pass.
+/// What a route names in `without(..)` (docs/design.md#choice-fixed-stages): four stages, each
+/// with a word because a route that named it alone measured fewer cycles a request, and one check of
+/// the floor's, `same_origin`, which a sign-in provider's form post from a site not known in advance
+/// cannot pass.
 #[derive(Clone)]
 struct Without {
     /// Where `without` is written.
@@ -414,7 +415,7 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
     // The words a route's scope has: an API's failure is the floor's JSON, which no word takes
     // away, and only an API has allowed origins. Outside one, the app's error page answers a
     // deadline (a document drawn for who is asking), so a route without the deadline goes without
-    // the error page too (docs/router-layers.md, guarantee 6).
+    // the error page too.
     let in_api = matches!(within, Some((Kind::Api | Kind::Standalone, _)));
     for route in &routed {
         let Some(without) = &route.without else { continue };
@@ -426,8 +427,8 @@ pub fn expand(args: TokenStream, item: TokenStream) -> Result<TokenStream, Error
                 format!("{name} is in an API, which says itself which sites may write to it (Api::allow_origin, or Api::allow_any_origin for every one): leave same_origin out, or declare the route a sign-in provider's form posts to in a routes module outside the API"),
             );
         }
-        // Any site can post to it, so nothing on it may act on who the browser says is asking
-        // (guarantee 1), which a module's `caller = ..` has each handler take.
+        // Any site can post to it, so nothing on it may act on who the browser says is asking,
+        // which a module's `caller = ..` has each handler take.
         if without.has("same_origin") && caller.is_some() {
             return err(
                 without.word("same_origin"),

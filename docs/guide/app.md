@@ -2890,7 +2890,7 @@ Between every stage and none, a route can name the stages it goes without, where
 with `without(..)` in its `#[route(..)]`. The words are the route's, so they hold for each of its
 handlers, reads and writes. Four stages have a word, each because a route that names
 it alone measured fewer cycles a request than the same route keeping it
-([Router layers](../router-layers.md#the-order-it-is-built-in), step 5):
+([design Choice 28](../design.md#choice-fixed-stages)):
 
 1. `deadline`: no deadline ends the handler, and it gets no `Signal`. For a handler that answers
    at once or bounds its own wait.

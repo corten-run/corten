@@ -1,5 +1,5 @@
 //! The stages a route can go without, where it is declared:
-//! `#[route("/api/figure", get = figure, without(compression))]` (docs/router-layers.md).
+//! `#[route("/api/figure", get = figure, without(compression))]`.
 //!
 //! A route keeps every stage of the fixed order (docs/design.md#choice-fixed-stages) unless it
 //! names the ones it goes without, and only these have a word: four stages, each kept because a
@@ -1464,8 +1464,8 @@ mod head {
     impl Sealed for crate::handler::private::ViaParts {}
 }
 
-// The table in docs/router-layers.md (Readers): what a route that takes each of Corten's readers
-// keeps, of the stages a word can take away. `crate::tests::words` lists every reader against it.
+// What a route that takes each of Corten's readers keeps, of the stages a word can take away: a
+// reader with no impl keeps the stage. `crate::tests::words` lists every reader against these.
 impl<R: crate::route::FromUrl + ?Sized> WithoutDeadline for crate::route::Params<R> {}
 impl<T> WithoutDeadline for crate::extract::State<T> {}
 impl WithoutDeadline for http::Method {}

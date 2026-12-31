@@ -370,7 +370,7 @@ adds a session cookie, which the plan admits, counting a signed-in caller's read
 route. Each adds an
 answer capture, three instruction windows and one allocation window per build, without changing
 `get` or its controls. The five `words-` cases each count a route that names one stage it goes
-without ([Router layers](../../docs/router-layers.md#the-order-it-is-built-in), steps 5 and 6). The
+without ([design Choice 28](../../docs/design.md#choice-fixed-stages)). The
 probe's `build.rs` reads whether the built commit's Corten has the words (its
 `crates/corten/src/stage.rs`) and whether a write may name them: with them each route names its
 word, and without them the same route keeps every stage, so a pull request that adds a word, or
