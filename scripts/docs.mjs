@@ -10,7 +10,7 @@
 // the view app's code to a file that never existed): an inline link (`[text](target)`,
 // `![alt](target)`, spaces around the target allowed) and, inside an HTML tag that closes on its
 // line (a `>` in a quoted value does not close it), a `src`, `srcset` or `href` (the README's
-// logo). For links to the root or per-version changelog, also check the fragment against its
+// logo). For links to the root changelog or an archived release's, also check the fragment against its
 // supported ATX headings and explicit HTML anchors; skip unknown IDs if any heading is unverifiable.
 // Not read for other links: a URL (`https:`, `//host`),
 // the anchor and query of a target, inline
@@ -32,7 +32,7 @@ import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 /** @param {string} file */
-export const isChangelog = (file) => /^CHANGELOG(?:\.\d+\.\d+\.\d+)?\.md$/.test(file);
+export const isChangelog = (file) => /^(?:CHANGELOG|docs\/changelog\/\d+\.\d+\.\d+)\.md$/.test(file);
 
 /** @typedef {{ ids: Set<string>, unsupported: boolean }} AnchorIndex */
 

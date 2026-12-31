@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*", "examples/*"]
 exclude = ["bench"]
 
-# Every published crate shares one version, released together (RELEASING.md).
+# Every published crate shares one version, released together (docs/releasing.md).
 [workspace.package]
 version = "0.9.0"
 license = "MIT"

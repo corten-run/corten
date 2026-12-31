@@ -1,10 +1,11 @@
 // Check pending entries without changing the tree, or cut them into CHANGELOG.md for a release.
-import { lstatSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const pendingPointer = "Pending entries are in [changelog.d/](changelog.d/).";
 const archiveHeading = "Release archive";
+const archiveDir = "docs/changelog";
 const versionNumber = /(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}/;
 const maxVisibleLength = 400;
 const lastUncappedPr = 1736;
@@ -118,7 +119,7 @@ function render(changelog, fragments, version, date) {
     return {
       version: number,
       name: archiveName(number),
-      content: content.endsWith("\n") ? content : content + (heading[2] || eol),
+      content: rebaseLinks(content.endsWith("\n") ? content : content + (heading[2] || eol)),
     };
   });
   if (!fragments.length && !legacy.trim()) throw new Error("no unreleased changelog entries");
@@ -139,8 +140,28 @@ function render(changelog, fragments, version, date) {
 }
 
 function archiveName(version) {
-  // The release workflow uses CHANGELOG-*.md for attachments of oversized new notes.
-  return `CHANGELOG.${version}.md`;
+  return `${archiveDir}/${version}.md`;
+}
+
+// What a moved section can hold that looks like a link and is not (fenced code, an escaped
+// character, a code span, a comment), then the start of an inline link, a reference definition or
+// an HTML link, with its target.
+const linkTarget = new RegExp([
+  /^[ \t>]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)?(`{3,}(?=[^`\n]*$)|~{3,})[^\n]*\n(?:[^\n]*\n)*?[ \t>]*\1[`~]*[ \t]*\r?$/,
+  /\\[^\r\n]/,
+  /(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\r?\n)[^])*?(?<!`)\2(?!`)/,
+  /<!--[^]*?-->/,
+  /(\]\(\s*<?|^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*<?|<[a-z][^<>]*?\s(?:href|src)=["'])([^\s)>"']+)/,
+].map(({ source }) => source).join("|"), "gim");
+
+/** Rewrite the links of a section of CHANGELOG.md, relative to the root, for its archive. */
+function rebaseLinks(section) {
+  return section.replace(linkTarget, (found, fence, ticks, start, target) => {
+    if (start === undefined || /^(?:[a-z][a-z\d+.-]*:|[/#?])/i.test(target)) return found;
+    const [, path, tail] = /^([^?#]*)(.*)$/.exec(target);
+    const to = posix.relative(`/${archiveDir}`, posix.join("/", path)) || ".";
+    return start + to + (path.endsWith("/") ? "/" : "") + tail;
+  });
 }
 
 function main() {
@@ -186,6 +207,7 @@ function main() {
       }
       return false;
     });
+    if (missing.length) mkdirSync(join(root, archiveDir), { recursive: true });
     for (const { name, content } of missing) writeFileSync(join(root, name), content, { flag: "wx" });
     writeFileSync(path, updated);
     for (const fragment of fragments) unlinkSync(fragment.path);
