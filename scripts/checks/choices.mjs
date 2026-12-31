@@ -47,7 +47,7 @@ export function problems(
   const found = [];
   /** @type {string[]} */
   const kinds = [];
-  /** @type {{ n: number, at: number, lines: string[] }[]} */
+  /** @type {{ n: number, at: number, path: string, lines: string[] }[]} */
   const choices = [];
   const unused = new Set(files.keys());
   const anchors = new Set();
@@ -69,7 +69,7 @@ export function problems(
     const path = choicePath(n, entry[2]);
     const file = files.get(path);
     unused.delete(path);
-    choices.push({ n, at: i + 1, lines: file?.split(/\r?\n/) ?? [] });
+    choices.push({ n, at: i + 1, path, lines: file?.split(/\r?\n/) ?? [] });
     if (file === undefined) {
       found.push(`design.md:${i + 1}: missing ${path}`);
       continue;
@@ -95,8 +95,8 @@ export function problems(
   for (const path of unused) found.push(`${path}: not in the Choice index`);
   if (kinds.length === 0) found.push("design.md: the Choices section lists no kinds (`1. measured: ...`)");
   choices.forEach((choice, i) => {
-    const at = `design.md:${choice.at}: Choice ${choice.n}`;
-    if (choice.n !== i + 1) found.push(`${at} is number ${i + 1} in the list; number the Choices in order`);
+    const at = `${choice.path}: Choice ${choice.n}`;
+    if (choice.n !== i + 1) found.push(`design.md:${choice.at}: Choice ${choice.n} is number ${i + 1} in the list; number the Choices in order`);
     /** @type {string[]} */
     const paragraphs = [];
     /** @type {string[]} */

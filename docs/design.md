@@ -2,8 +2,9 @@
 
 [Back to the README](../README.md)
 
-The [values](../README.md#values) decide what goes in. This file records how they turned into the
-framework's shape, and what it does not do.
+The [values](../README.md#values) decide what goes in. Each Choice records how they turned into
+part of the framework's shape, in a file of its own that this page lists. The Rules, and the Limits
+(what it does not do), are here.
 
 Each Choice, Rule and Limit has an anchor after its number. Cite a Choice in Markdown as
 `[design Choice 20](design/020-layout-reads.md)`, in code with the path alone,
@@ -15,7 +16,8 @@ anchor of its own, so no citation moves. Link directly to a Choice's file, witho
 ## Choices
 
 For a new Choice, add `design/NNN-short-name.md` beside this index. Use the next number with
-three digits and the part of the anchor after `choice-`. Never reuse a number. If two pull
+three digits and the part of the anchor after `choice-`. Never reuse a number: a retired Choice
+keeps its file and its line here, and says that it is retired and why. If two pull
 requests take the same number, the one that lands second takes the next number and updates
 its filename, index entry and citations. Start with the anchor and bold
 statement in a level-one heading, then link back to this section. Append one line here with

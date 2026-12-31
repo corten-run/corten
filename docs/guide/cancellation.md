@@ -40,7 +40,7 @@ none) bounds the time to a response's start and answers 503 with the error page;
 long as they need. It includes reading the request body, so an app that takes large uploads
 raises it. A deadline that finds the handler waiting for more of the body is the client's 408
 instead (the request had not arrived whole in time; a 413 while a body over its limit is read
-past), and is warned of as the 503 is ([design.md, Choice 30](../design/030-deadline-body.md)).
+past), and is warned of as the 503 is ([design Choice 30](../design/030-deadline-body.md)).
 A clean FIN can be a half-close from a client still reading
 its answer. It does not itself abort the handler or its stream, except a live feed's, a
 `corten::live_watch` stream or one marked with `ends_with_client`
@@ -68,7 +68,7 @@ handler waits, so a page rendered from memory registers none.
 
 A connection `serve` accepted keeps one timer for its requests' deadlines once it has warmed
 up, rather than making one a request
-([design.md, Choice 77](../design/077-deadline-timer.md)). While warming up, the connection
+([design Choice 77](../design/077-deadline-timer.md)). While warming up, the connection
 counts its own polls that return pending after at least one deadline made its own timer in that
 poll. On the second such poll it makes a timer, if its runtime has a time driver. On its first
 wait, a deadline borrows the connection's timer if it is there to take in that poll; otherwise
@@ -84,7 +84,7 @@ such poll; they are not the rule):
   default build with jemalloc, the resident memory of 5,000 connections that had each
   answered one request read 8,471 to 8,473 bytes a connection without the kept timer and
   8,471 with it, so a connection may hold less than 128 more, or nothing more
-  ([design.md, Choice 77](../design/077-deadline-timer.md), cost 3). A connection that sits
+  ([design Choice 77](../design/077-deadline-timer.md), cost 3). A connection that sits
   idle after its third request that waited, or a later one, is woken once, for nothing, when
   the time the last such request's deadline was set for comes.
 - While any connection's timer is set (from that connection's third request that waited until

@@ -45,7 +45,7 @@
 //! **What fails the gate**, for any stream:
 //! 1. Corten's own connection is laxer than hyper's: it answers more requests than hyper does
 //!    (but for the third difference below, and the one answer more of the app's that the second's
-//!    rule takes for the size line of `docs/design.md`), or the app answers a request there that
+//!    rule takes for the size line of `docs/design/078-own-http1.md`), or the app answers a request there that
 //!    hyper refuses or does not answer, other than as the sixth and seventh differences below
 //!    allow.
 //! 2. The two differ in any other way that is not on the list below: a byte of what they send
@@ -83,7 +83,7 @@
 //!    sent next. Hyper 1.13.1 refuses it at the same byte (RFC 9112 sections 2.2 and 7.1.2), so
 //!    the two are compared there as anywhere else; the number is not given to another class.
 //!    Its rule holds a body Corten's connection refuses for a size line outside the grammar
-//!    (`docs/design.md`), which hyper's reads on: the class is of a stream in which Corten's
+//!    (`docs/design/078-own-http1.md`), which hyper's reads on: the class is of a stream in which Corten's
 //!    connection refused a body for that, by its own count of them, closed the connection, and
 //!    sent the same bytes as hyper before the response to the refused request, whether or not
 //!    it answered that request; if a final answer began, its head must be complete and framed as
@@ -134,7 +134,7 @@
 //!    without the half-close, tunnels, the replay is held to own by the fifth class's exact rule
 //!    instead ([`half_close_held_behind_a_refused_connect`]), the two classes together and
 //!    nothing else; where it is a request own refuses by a stricter class's rule (the third
-//!    above, and the size line, empty lines and long method of `docs/design.md`) and
+//!    above, and the size line, empty lines and long method of `docs/design/078-own-http1.md`) and
 //!    hyper, without the half-close, reads, the replay is held to own as that class holds hyper,
 //!    with a long method's 400 only for a head shown malformed in the bytes the replay was sent,
 //!    behind answers walked by their framing ([`half_close_held_behind_a_stricter_refusal`]);
@@ -152,7 +152,7 @@
 //!    pipe did not take it, is walked from those writes; its head must be in own's bytes). The walk
 //!    holds the limits on a body for the last request own answered too, so a last body past one
 //!    that own refused and closed behind is not listed: a known way the class fails closed
-//!    (`docs/design.md`). hyper's answers walk by their framing
+//!    (`docs/design/078-own-http1.md`). hyper's answers walk by their framing
 //!    to where it closed, and its last is the app's, never a refusal of its connection's own; a
 //!    `connection: close` on it is passed over only where hyper added it behind a body the app
 //!    left unread, never one the app's answer asks for; each request walked is framed as the
