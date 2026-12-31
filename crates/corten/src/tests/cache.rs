@@ -12217,37 +12217,28 @@ fn what_an_mcp_call_costs() {
     let checked = case == "checked" || case == "route-checked";
     let forward = std::env::var_os("MCP_FORWARD").is_some();
     let route = match case.as_str() {
-        "checked" => {
-            Tools::new("cost", "1.0")
-                .read_tool("find", "Finds an item", |Caller(McpBearer(caller)): Caller<McpBearer>, item: CostItem| async move {
-                    Ok(CostFound { id: format!("{caller}:{}", item.id) })
-                })
-                .route::<()>()
-                .0
-        }
+        "checked" => Tools::new("cost", "1.0")
+            .read_tool("find", "Finds an item", |Caller(McpBearer(caller)): Caller<McpBearer>, item: CostItem| async move {
+                Ok(CostFound { id: format!("{caller}:{}", item.id) })
+            })
+            .route(),
         // The request is taken whole and dropped, as the endpoint takes it, so the two routes differ
         // by the caller alone.
-        "route" => crate::router::post(|request: Request| async move {
+        "route" => crate::route::post(|request: Request| async move {
             drop(request);
             crate::Media::new("application/json", r#"{"id":"7"}"#.to_string())
         }),
-        "route-checked" => crate::router::post(|Caller(McpBearer(caller)): Caller<McpBearer>, request: Request| async move {
+        "route-checked" => crate::route::post(|Caller(McpBearer(caller)): Caller<McpBearer>, request: Request| async move {
             drop(request);
             crate::Media::new("application/json", format!(r#"{{"id":"{caller}:7"}}"#))
         }),
-        "derived-get" | "derived-list" => {
-            Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Get>().route::<()>().0
-        }
-        "derived-json" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Json>().route::<()>().0,
-        "derived-form" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Form>().route::<()>().0,
-        _ => {
-            Tools::new("cost", "1.0")
-                .read_tool("find", "Finds an item", |(), item: CostItem| async move { Ok(CostFound { id: item.id }) })
-                .route::<()>()
-                .0
-        }
+        "derived-get" | "derived-list" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Get>().route(),
+        "derived-json" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Json>().route(),
+        "derived-form" => Tools::<()>::new("cost", "1.0").from_route::<cost_derived_routes::Form>().route(),
+        _ => Tools::new("cost", "1.0")
+            .read_tool("find", "Finds an item", |(), item: CostItem| async move { Ok(CostFound { id: item.id }) })
+            .route(),
     };
-    let route = crate::Methods::writes(route);
     // A route-derived tool's call reaches its route through the app's routes, so they are mounted.
     let routes = if case.starts_with("derived-") { cost_derived_routes::router() } else { Routes::new() };
     let access = std::env::var("MCP_ACCESS").ok();

@@ -403,10 +403,10 @@ row fails `cargo test`.
     (`.api(prices::api)`, the function `App::api` takes, with the same `Api` settings). Where an
     API is served is in its type, `Api<P, K = App>`: only a `standalone` module's `api` function
     is generic over `K`, and `Router::of` gives an `Api<P, Alone>`, so a module without the word
-    does not compile there, nor a route added by hand (`Api::route`), which nothing has checked,
-    but for an MCP endpoint (`agent::Tools::route`): its handler is Corten's own and takes only the
-    request and a `Caller`. That is held in the type of its `Methods` too (`agent::Endpoint`), which
-    no other handler has and which adding one takes away.
+    does not compile there, nor a route added by hand (`Api::route`), which nothing has checked.
+    An MCP endpoint is taken by a method of its own, `Api::tools`: its handler is Corten's and takes
+    only the request and a `Caller`, and the method takes the tools, not their `Methods`, to which a
+    program could add a handler.
     An API's middleware is not held to the list: it is given the whole request, after the checks.
     `Caller<T>` is on the list: an API that authenticates by token needs it, and `Identify`
     reads the state, not the app. An `App` mounts a `standalone` module as any other. A
@@ -1951,9 +1951,9 @@ Smallest first, each pull request reviewable and readable alone.
    7. With the feature `log`, a server given an `Alone` prints the log where the program set no
       subscriber, as one given an `App` does and one given a bare `Router` does not: the program that
       wrote `Router::of` has nothing else that would show it a failure.
-   8. An MCP endpoint is taken as an app's API takes it (built after the seven above). As designed it was
-      a method of its own, `Api::tools`; with the endpoint's kind in the type of its `Methods` the line
-      is the same in both, so a module moves between them unchanged. Counted on 2026-12-31 under
+   8. An MCP endpoint is `Api::tools::<R, S>(tools, state)` (built after the seven above). A kind of its
+      own in the endpoint's `Methods`, for one line in an app and alone, was built first and is not what
+      this has: a handler added to such a `Methods` keeps the kind. Counted on 2026-12-31 under
       callgrind on x86-64 Linux, a `tools/call` of one closure tool on a kept connection: 26,475
       instructions in an `App` and 26,425 alone.
 

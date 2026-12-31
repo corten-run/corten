@@ -781,7 +781,7 @@ async fn a_router_alone_tells_its_switched_work_of_its_servers_stop() {
     assert_eq!(closed.unwrap(), 0);
 }
 
-/// An MCP endpoint is taken as an app's API takes it, and answers each of a client's requests with
+/// An MCP endpoint is an API's `tools` with no app, and answers each of a client's requests with
 /// the bytes it answers in an app: its tools, one of them a route's, the caller they are called by,
 /// a view, the metadata its `401` names, and what the router refuses before it.
 #[cfg(feature = "agent")]
@@ -839,12 +839,12 @@ async fn a_router_alone_has_an_mcp_endpoint_as_an_app_does() {
                 })
                 .from_route::<lone_mcp::Price>()
                 .ui(Ui::new("who", "<!doctype html><title>Who</title>").shows("whoami"))
-                .route::<Tokens>()
-                .with_state(Tokens("dev"))
         };
+    let tokens = Tokens("dev");
     let policy = || Policy::new().host("cards.example").hsts();
-    let alone = Router::of(policy()).api(|api| lone_mcp::api(api).route::<lone_mcp::LoneMcp>(tools()));
-    let app = crate::App::new(Routes::new()).policy(policy()).api(|api| lone_mcp::api(api).route::<lone_mcp::LoneMcp>(tools()));
+    let alone = Router::of(policy()).api(|api| lone_mcp::api(api).tools::<lone_mcp::LoneMcp, _>(tools(), tokens.clone()));
+    let route = tools().route::<Tokens>().with_state(tokens);
+    let app = crate::App::new(Routes::new()).policy(policy()).api(|api| lone_mcp::api(api).route::<lone_mcp::LoneMcp>(route));
     let Serving { addr: alone, .. } = serving(alone).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let in_app = listener.local_addr().unwrap();

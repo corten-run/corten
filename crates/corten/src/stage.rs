@@ -1263,8 +1263,7 @@ pub trait WithoutSameOrigin {}
 /// ```
 ///
 /// A router with no app takes no module that leaves the word out, though its handlers would pass, and
-/// no route added by hand but an MCP endpoint, which is Corten's own ([`crate::Api::route`]): nothing has
-/// checked another's handlers:
+/// no route added by hand, which nothing has checked:
 ///
 /// ```compile_fail,E0631
 /// use corten::prelude::*;
@@ -1285,7 +1284,7 @@ pub trait WithoutSameOrigin {}
 /// # fn main() { let _ = Router::of(Policy::new()).api(api::api).router(); }
 /// ```
 ///
-/// ```compile_fail,E0277
+/// ```compile_fail,E0599
 /// use corten::prelude::*;
 /// use corten::{security::Policy, Router};
 ///
@@ -1334,17 +1333,6 @@ pub trait Standalone {}
 pub trait AllStandalone {}
 impl AllStandalone for () {}
 
-/// What a route added by hand answers, where a router with no [`crate::App`] takes it
-/// ([`crate::Api::route`]): an MCP endpoint alone. Not a public API.
-#[doc(hidden)]
-#[diagnostic::on_unimplemented(
-    message = "a router served without an App takes no route added by hand but an MCP endpoint",
-    label = "nothing has checked that these handlers work without an App",
-    note = "declare the route and its handler in the API's module, `#[route(\"/api/items\", get = items)]` under `#[corten::routes(api = .., standalone)]`, which checks it; `Tools::route` is taken here"
-)]
-pub trait StandaloneByHand {}
-#[cfg(feature = "agent")]
-impl StandaloneByHand for crate::agent::Endpoint {}
 /// Used by `#[corten::routes]`: an argument a route that goes without the deadline
 /// (`DEADLINE`) or the error pages (`ERROR_PAGES`) may take. Not a public API.
 #[doc(hidden)]
