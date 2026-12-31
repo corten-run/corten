@@ -190,7 +190,8 @@ branch for one patch, not a maintained release branch.
    rename the heading to `## X.Y.Z (YYYY-MM-DD)`, and put a new empty `## Unreleased` above it.
    Also carry `main`'s `SECURITY.md` (the tag's may name an older supported version) and its current
    `.github/workflows/release.yml` and the scripts it runs, including the current
-   `scripts/changelog.mjs` for its pending-notes check. GitHub runs the workflow as the
+   `scripts/changelog.mjs` for its pending-notes check, with `scripts/changelog.test.mjs`, since the
+   tag's own test may expect an older script. GitHub runs the workflow as the
    tagged commit has it, so an older tag's workflow would publish without the attestation and
    checksum gates the [verification](#verify-what-users-received) below expects.
    Keep the tag's own `ci.yml`, which `release.yml` calls: it checks the tree it was written

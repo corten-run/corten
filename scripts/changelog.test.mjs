@@ -153,7 +153,7 @@ test("release rebases an archived section's relative links and leaves its code a
     return ["## 0.2.0 (2026-11-11)", "",
       `- See the [guide](${guide}#links), [0.1.0](${archive}#upgrade) and [policy]( <${security}> ).`,
       `  In [a folder](${folder}), [this file](${own}#unreleased) or ![a mark](${image}?raw=1).`,
-      `  <a class="x" href="${html}">HTML</a> and [a reference][r].`, "", `[r]: ${ref}`, "",
+      `  <a class="x" href="${html}">HTML</a> and [a reference][r].`, "", `[r]: ${ref}`, "", "[^1]: A footnote.", "",
       "- [Web](https://corten.run/docs/x.md), [mail](mailto:a@b.c), [root](/README.md) and [here](#a).",
       "  Code: `[x](docs/a.md)`, `` ` [x](docs/b.md) ``, `split", "  [x](docs/c.md)`, \\[x\\](docs/d.md).",
       "  <!-- [x](docs/e.md) -->", "", "  ```md", "  [x](docs/f.md)", "", "  ``", "  [x](docs/g.md)", "  ```", "",

@@ -18,7 +18,7 @@ with the bytes held from the second time.
 ### Upgrading from 0.8
 
 On an earlier release, first read
-[Upgrading from 0.7](https://github.com/corten-run/corten/blob/main/docs/changelog/0.8.0.md#upgrading-from-07).
+[Upgrading from 0.7](https://github.com/corten-run/corten/blob/v0.9.0/CHANGELOG.0.8.0.md#upgrading-from-07).
 
 Set `version = "0.9"` for `corten-run` and every other Corten crate in `Cargo.toml`, and run
 `cargo update -p corten-run`, naming the others in the same command (`-p corten-ui`). Install the

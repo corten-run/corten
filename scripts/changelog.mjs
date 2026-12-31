@@ -151,7 +151,7 @@ const linkTarget = new RegExp([
   /\\[^\r\n]/,
   /(?<!`)(`+)(?!`)(?:(?!\n[ \t]*\r?\n)[^])*?(?<!`)\2(?!`)/,
   /<!--[^]*?-->/,
-  /(\]\(\s*<?|^ {0,3}\[[^\]\n]+\]:[ \t]*<?|<[a-z][^<>]*?\s(?:href|src)=["'])([^\s)>"']+)/,
+  /(\]\(\s*<?|^ {0,3}\[(?!\^)[^\]\n]+\]:[ \t]*<?|<[a-z][^<>]*?\s(?:href|src)=["'])([^\s)>"']+)/,
 ].map(({ source }) => source).join("|"), "gim");
 
 /** Rewrite the links of a section of CHANGELOG.md, relative to the root, for its archive. */
