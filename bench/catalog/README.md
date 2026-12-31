@@ -491,7 +491,10 @@ and cgroup-v2 identity. Raw samples retain monotonic nanosecond read windows,
 wall milliseconds and cumulative `process.cpuUsage()` microseconds. The nominal
 interval is 500 ms, with no gap above two seconds; a short final interval is
 merged into the preceding interval. Missing windows, counters moving backwards,
-epoch changes and churn fail the run, including across source/app/pass boundaries.
+epoch changes and churn fail the run, including across source/app/pass boundaries. If a phase
+fails after its reset, its saved worker boundary becomes the next phase's continuity baseline;
+the failed phase still makes the run incomplete and unpublished, but does not create cascading
+epoch errors in later phases.
 Portable test identities cannot qualify native evidence.
 
 On attributed API negatives, each worker AND the coordinator must have sampled
