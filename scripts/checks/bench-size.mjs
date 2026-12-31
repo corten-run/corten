@@ -242,16 +242,20 @@ export function directoryIn(root, commit, dir, env = process.env) {
   });
 }
 
+/** Where the list was before scripts/ was grouped, for a revision from before then. */
+const LIST_BEFORE = "scripts/bench-size.allow";
+
 /**
  * The list as committed in `rev`: its text, or null when `rev` has no such file.
  * @param {string} root @param {string} [rev] @param {NodeJS.ProcessEnv} [env] @returns {string | null}
  */
 export function committedList(root, rev = "HEAD", env = process.env) {
-  try {
-    return git(root, ["cat-file", "blob", `${rev}:${LIST}`], env).toString("utf8");
-  } catch {
-    return null;
+  for (const path of [LIST, LIST_BEFORE]) {
+    try {
+      return git(root, ["cat-file", "blob", `${rev}:${path}`], env).toString("utf8");
+    } catch {}
   }
+  return null;
 }
 
 /** The directory of a path and its name. @param {string} path */

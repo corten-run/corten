@@ -260,6 +260,21 @@ test("a pull request cannot list its own archive: the line is not the base's and
   ]);
 });
 
+test("a base from before the list moved into scripts/checks/ still holds it to shrinking", () => {
+  const { d, listed } = history(false);
+  const old = "scripts/bench-size.allow";
+  const base = commit(d, { [old]: `${header}${listed}\n` }, "list where it was");
+  const moved = commit(d, { [old]: null, [LIST]: `${header}${listed}\n` });
+  assert.deepEqual(size.run(d, { head: moved, base, env }).problems, []);
+  // A revision from before the move is read too.
+  assert.deepEqual(size.run(d, { head: base, base, env }).problems, []);
+  const archive = "bench/r2/new.zip";
+  commit(d, { [archive]: "new archive" });
+  const grown = commit(d, { [LIST]: `${header}${listed}\n${id(d, `HEAD:${archive}`)} ${archive}\n` });
+  const { problems } = size.run(d, { head: grown, base, env });
+  assert.ok(problems.some((p) => p.startsWith(`${LIST}:3: ${archive}`) && p.includes("the list only shrinks")), problems.join("\n"));
+});
+
 test("a grandfathered archive moved with its line is refused", () => {
   const { d, base, listed } = history();
   const blobId = listed.split(" ")[0];
