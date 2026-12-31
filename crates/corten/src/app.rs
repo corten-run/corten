@@ -2771,7 +2771,7 @@ impl<M: Middleware> App<M> {
         }
         if let Some(assets) = &assets {
             own.prefixes.push(assets.mount_prefix());
-            routes = routes.merge(assets.app_routes(Plain::<M>::has_middleware(&())));
+            routes = routes.merge(assets.app_routes(Plain::<M, K>::has_middleware(&())));
         }
         // The icon browsers ask for on their own, unless a route of the app's matches the path
         // (a catch-all or a parameter one too, whatever its methods), as the router would pick it.
@@ -3001,10 +3001,10 @@ impl<M: Middleware> App<M> {
         let shared = Arc::new(shared);
         let access = self.access_log.then(|| scopes.clone());
         let router = if plain {
-            let steps = K::steps(Plain(self.middleware));
+            let steps = Plain::<M, K>(self.middleware, std::marker::PhantomData);
             staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps }, base, policies)
         } else {
-            let steps = K::steps(Scoped(self.middleware));
+            let steps = Scoped::<M, K>(self.middleware, std::marker::PhantomData);
             staged(table, self.connect, Layer { shared, bounds, policy, scopes, steps }, base, policies)
         };
         let mut router = router.keep(kept);
@@ -6665,8 +6665,8 @@ impl<'a, S: Steps> Next<'a, S> {
 /// own. Chosen when the router is built, so in an app whose areas and APIs have none a request's
 /// future is the app's middleware around the route, as if areas could have none.
 pub(crate) trait Steps: Send + Sync + 'static {
-    /// Whether its routes may be pages' ([`served::Kind::PAGES`]).
-    const PAGES: bool = true;
+    /// Whether its routes may be pages' ([`ServedBy::PAGES`]).
+    const PAGES: bool;
 
     /// What a request carries to [`Steps::run`]: nothing, or the middleware of its area or API.
     type Scope<'a>: Send;
@@ -6695,80 +6695,30 @@ pub(crate) trait Steps: Send + Sync + 'static {
 /// What serves a scope's routes, an [`App`] or a router with none ([`Alone`]), as its stages are
 /// compiled for it. Sealed, and named by [`Api::middleware`] alone. Not a public API.
 #[doc(hidden)]
-pub trait ServedBy: served::Kind {}
-impl<K: served::Kind> ServedBy for K {}
-
-pub(crate) mod served {
-    use super::{Alone, App, Lone, Steps};
-
-    pub trait Kind: 'static {
-        /// Whether it has pages: with none, what draws one (the error page, the layout's reads, the
-        /// assets, the PWA, `corten dev`'s routes) is not compiled into its router.
-        const PAGES: bool;
-        /// Its stages' steps, which say so to each request's future ([`Steps::PAGES`]).
-        type Of<S: Steps>: Steps;
-
-        fn steps<S: Steps>(steps: S) -> Self::Of<S>;
-    }
-
-    impl Kind for App {
-        const PAGES: bool = true;
-        type Of<S: Steps> = S;
-
-        fn steps<S: Steps>(steps: S) -> S {
-            steps
-        }
-    }
-
-    impl Kind for Alone {
-        const PAGES: bool = false;
-        type Of<S: Steps> = Lone<S>;
-
-        fn steps<S: Steps>(steps: S) -> Lone<S> {
-            Lone(steps)
-        }
-    }
+pub trait ServedBy: served::Sealed {
+    /// Whether it has pages: with none, what draws one (the error page, the layout's reads, the
+    /// assets, the PWA, `corten dev`'s routes) is not compiled into its router.
+    const PAGES: bool;
 }
 
-/// The steps of a router with no app, which has no middleware but its APIs'.
-struct Lone<S>(S);
+impl ServedBy for App {
+    const PAGES: bool = true;
+}
 
-impl<S: Steps> Steps for Lone<S> {
+impl ServedBy for Alone {
     const PAGES: bool = false;
-    type Scope<'a> = S::Scope<'a>;
-
-    #[inline]
-    fn scope<'a>(&'a self, scope: &'a Scope) -> Self::Scope<'a> {
-        self.0.scope(scope)
-    }
-
-    fn has_middleware(scope: &Self::Scope<'_>) -> bool {
-        S::has_middleware(scope)
-    }
-
-    fn names(scope: &Self::Scope<'_>) -> Vec<&'static str> {
-        S::names(scope)
-    }
-
-    #[inline]
-    fn run<'a>(
-        &'a self,
-        req: Request,
-        ends: &'a crate::middleware::Ends<'a>,
-        scope: Self::Scope<'a>,
-    ) -> impl Future<Output = Response> + Send + 'a {
-        self.0.run(req, ends, scope)
-    }
-
-    fn around(around: Around<'_>) -> Option<Arc<dyn crate::router::Stages>> {
-        S::around(around)
-    }
 }
 
+mod served {
+    pub trait Sealed: 'static {}
+    impl Sealed for super::App {}
+    impl Sealed for super::Alone {}
+}
 /// The app's middleware alone: no area or API has any.
-struct Plain<M>(M);
+struct Plain<M, K>(M, std::marker::PhantomData<fn() -> K>);
 
-impl<M: Middleware> Steps for Plain<M> {
+impl<M: Middleware, K: ServedBy> Steps for Plain<M, K> {
+    const PAGES: bool = K::PAGES;
     type Scope<'a> = ();
 
     #[inline]
@@ -6798,9 +6748,10 @@ impl<M: Middleware> Steps for Plain<M> {
 }
 
 /// The app's middleware, then the request's area's or API's ([`Scope`]).
-struct Scoped<M>(M);
+struct Scoped<M, K>(M, std::marker::PhantomData<fn() -> K>);
 
-impl<M: Middleware> Steps for Scoped<M> {
+impl<M: Middleware, K: ServedBy> Steps for Scoped<M, K> {
+    const PAGES: bool = K::PAGES;
     type Scope<'a> = &'a [Arc<dyn crate::middleware::Erased>];
 
     #[inline]
@@ -6809,11 +6760,11 @@ impl<M: Middleware> Steps for Scoped<M> {
     }
 
     fn has_middleware(stack: &Self::Scope<'_>) -> bool {
-        !stack.is_empty() || Plain::<M>::has_middleware(&())
+        !stack.is_empty() || Plain::<M, K>::has_middleware(&())
     }
 
     fn names(stack: &Self::Scope<'_>) -> Vec<&'static str> {
-        let mut names = Plain::<M>::names(&());
+        let mut names = Plain::<M, K>::names(&());
         names.extend(stack.iter().map(|step| step.name()));
         names
     }
@@ -6836,7 +6787,7 @@ impl<M: Middleware> Steps for Scoped<M> {
     /// and the place that knows the scope's type ([`crate::middleware::Erased::around`]) does
     /// not know the app's.
     fn around(around: Around<'_>) -> Option<Arc<dyn crate::router::Stages>> {
-        if Plain::<M>::has_middleware(&()) {
+        if Plain::<M, K>::has_middleware(&()) {
             return None;
         }
         Some(around.scope.middleware.first()?.clone().around(around))
@@ -7374,8 +7325,8 @@ mod tests {
     #[test]
     fn a_stage_value_holds_its_layer_scope_block_and_words() {
         use std::mem::{align_of, size_of};
-        type Ordinary = super::At<super::Plain<()>, false>;
-        type Planned = super::At<super::Plain<()>, true>;
+        type Ordinary = super::At<super::Plain<(), super::App>, false>;
+        type Planned = super::At<super::Plain<(), super::App>, true>;
         let parts = 2 * size_of::<usize>() + size_of::<Option<crate::security::Deferral>>();
         let words = parts + size_of::<crate::stage::Words>();
         let expected = words.div_ceil(align_of::<Ordinary>()) * align_of::<Ordinary>();
