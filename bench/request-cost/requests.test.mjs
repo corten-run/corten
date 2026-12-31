@@ -632,7 +632,6 @@ test("each case is its request, byte for byte, to its configuration", () => {
     "server-app-get": ["server-app", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
     "server-alone-get": ["server-alone", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
     "floor-get": ["server-floor", `GET /pipeline HTTP/1.1\r\n${host}\r\n`],
-    "floor-post": ["server-floor", `POST /pipeline HTTP/1.1\r\n${host}Content-Type: text/plain\r\nContent-Length: 2\r\n\r\n20`],
     "layer-get": ["api-layer", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
     "middleware-get": ["api-middleware", `GET /baseline11?a=1&b=2 HTTP/1.1\r\n${host}\r\n`],
   };

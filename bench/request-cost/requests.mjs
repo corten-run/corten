@@ -583,11 +583,11 @@ const historicalCases = {
   "server-app-get": { configuration: "server-app", request: get("/baseline11?a=1&b=2"), body: "3" },
   // The same routes with no app, `Router::of`; `server-app` again on a commit without it.
   "server-alone-get": { configuration: "server-alone", request: get("/baseline11?a=1&b=2"), body: "3" },
-  // One handler with no router (`corten::service`) and the floor around it (`stage::Floor`): a
-  // read, which has the host check, and a write, which has the same-origin check too. The tower
-  // service of `server-tower` on a commit without them.
+  // One handler with no router (`corten::service`) and the floor around it (`stage::Floor`);
+  // `server-app` on a commit without them, whose `unstaged` route gives the same answer. A read
+  // alone: such a route takes no write, and every other keeps the security headers and the cache
+  // rule, so no such commit answers one the same way.
   "floor-get": { configuration: "server-floor", request: get("/pipeline"), body: "ok" },
-  "floor-post": { configuration: "server-floor", request: post("/pipeline", "text/plain", "20"), body: "ok" },
   // The same app inside a tower layer that does nothing (`App::layer`): what the layer's place
   // around the router costs a request.
   "layer-get": { configuration: "api-layer", request: get("/baseline11?a=1&b=2"), body: "3" },
