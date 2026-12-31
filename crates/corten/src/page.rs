@@ -1653,6 +1653,11 @@ error_page_fn!(T1, T2, T3, T4);
 error_page_fn!(T1, T2, T3, T4, T5);
 error_page_fn!(T1, T2, T3, T4, T5, T6);
 
+/// The error page of a router with no app, which draws none: its failures are JSON.
+pub(crate) fn no_error_page() -> Box<ErrorPage> {
+    Box::new(|failure, _| Box::pin(std::future::ready(failure.status().into_response())))
+}
+
 pub(crate) fn error_page_fn<H, T, S>(page: H, state: S) -> Box<ErrorPage>
 where
     H: ErrorPageFn<T, S>,
@@ -4929,7 +4934,7 @@ pub(crate) fn render_errors<'s, 'n, 'g, 'm, 'r, 'p, S: crate::app::Steps, const 
     let req = pending.get();
     let (mode, _) = page.mode;
     let mut late = false;
-    if !errors {
+    if !S::PAGES || !errors {
         // No page is drawn for this route's answer, so no layout read is filled late.
     } else if next.has_middleware() {
         // Middleware may change what is asked for or make the page itself, even on a patch-only
@@ -5043,7 +5048,8 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
     // nothing worked out from it is held as well.
     use crate::stage::Words;
     let (mode, _) = page.mode;
-    let json = api.is_some() || mode == Mode::Data;
+    // A router with no app has no page: a failure at a path Corten adds beside an API's is JSON too.
+    let json = !S::PAGES || api.is_some() || mode == Mode::Data;
     if late && !json {
         // Keep the late poller's state in this box, not in a second box or the ordinary future.
         let _release = ReleasesEarlyHeads(signal);
@@ -5068,8 +5074,9 @@ async fn errors_rendered<S: crate::app::Steps, const PLANNED: bool>(
             // word outside an API only, so `json` here is a request for data.) Outside an API, JSON
             // in a request for data's failure's place is what a browser gets the page (or the
             // failure as made) for, so it varies as the page does, unless its route answers JSON
-            // to both ([`vary_as_the_page`]).
-            let varied = api.is_none() && mode == Mode::Data && res.extensions().get::<crate::answer::Answered>().is_none();
+            // to both ([`vary_as_the_page`]) or no app is there to draw the page.
+            let varied =
+                S::PAGES && api.is_none() && mode == Mode::Data && res.extensions().get::<crate::answer::Answered>().is_none();
             crate::api::render_json_failure(res, shared.dev, api.and_then(|mount| mount.errors.as_ref()), varied)
         } else {
             without_the_page(res)

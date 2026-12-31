@@ -403,6 +403,11 @@ async fn a_router_alone_has_none_of_an_apps_own_paths() {
         for accept in ["", "\r\naccept: text/html", "\r\ncorten: nav"] {
             let none = get_of(addr, path, accept).await;
             assert!(is_problem(&none, 404), "{path}{accept}: {none}");
+            // A refusal is an API's there too, whoever asks: a router alone has no page to draw.
+            let write =
+                format!("POST {path} HTTP/1.1\r\nhost: localhost\r\nsec-fetch-site: cross-site{accept}\r\ncontent-length: 0");
+            let refused = answer(addr, &write, "").await;
+            assert!(is_problem(&refused, 403), "{path}{accept}: {refused}");
         }
     }
     let unknown = answer(addr, "PURGE /none HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0", "").await;
@@ -890,6 +895,16 @@ async fn a_router_alone_has_an_mcp_endpoint_as_an_app_does() {
     let metadata = "/.well-known/oauth-protected-resource/agents";
     let said = same(get(metadata, "cards.example"), String::new()).await;
     assert!(is(&said, 200) && said.contains("https://auth.example"), "{said}");
+    // No page there either, whoever asks: it fails as the API does, where an app draws its error page.
+    for more in ["", "\r\naccept: text/html", "\r\ncorten: nav", "\r\naccept: application/json"] {
+        for (site, status) in [("same-origin", 405), ("cross-site", 403)] {
+            let write =
+                format!("POST {metadata} HTTP/1.1\r\nhost: cards.example\r\nsec-fetch-site: {site}{more}\r\ncontent-length: 0");
+            let failed = answer(alone, &write, "").await;
+            assert!(is_problem(&failed, status), "{write}: {failed}");
+            assert!(line(&failed, "vary").is_none_or(|vary| !vary.contains("corten")), "{write}: {failed}");
+        }
+    }
     for (path, host, status) in [
         (metadata, "rebound.example", 421),
         ("/agents", "rebound.example", 421),

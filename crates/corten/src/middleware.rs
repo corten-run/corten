@@ -236,9 +236,27 @@ pub(crate) trait Erased: Send + Sync + 'static {
     fn around(self: Arc<Self>, around: crate::app::Around<'_>) -> Arc<dyn crate::router::Stages>;
 }
 
-impl<M: Middleware> Erased for M {
+/// A middleware of a scope that `K` serves, whose stages are compiled with an app's pages or without
+/// them ([`crate::app::ServedBy`]).
+pub(crate) struct Within<M, K>(M, std::marker::PhantomData<fn() -> K>);
+
+impl<M: Middleware, K: crate::app::ServedBy> Within<M, K> {
+    pub(crate) fn erased(middleware: M) -> Arc<dyn Erased> {
+        Arc::new(Self(middleware, std::marker::PhantomData))
+    }
+}
+
+impl<M, K> std::ops::Deref for Within<M, K> {
+    type Target = M;
+
+    fn deref(&self) -> &M {
+        &self.0
+    }
+}
+
+impl<M: Middleware, K: crate::app::ServedBy> Erased for Within<M, K> {
     fn call_boxed<'a>(&'a self, req: Request, next: Rest<'a>) -> Pin<Box<dyn Future<Output = Response> + Send + 'a>> {
-        Box::pin(self.call(req, next))
+        Box::pin(self.0.call(req, next))
     }
 
     fn name(&self) -> &'static str {
