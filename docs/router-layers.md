@@ -1951,13 +1951,19 @@ Smallest first, each pull request reviewable and readable alone.
    7. With the feature `log`, a server given an `Alone` prints the log where the program set no
       subscriber, as one given an `App` does and one given a bare `Router` does not: the program that
       wrote `Router::of` has nothing else that would show it a failure.
+   8. An MCP endpoint is taken as an app's API takes it (built after the seven above). As designed it was
+      a method of its own, `Api::tools`; with the endpoint's kind in the type of its `Methods` the line
+      is the same in both, so a module moves between them unchanged. Counted on 2026-12-31 under
+      callgrind on x86-64 Linux, a `tools/call` of one closure tool on a kept connection: 26,475
+      instructions in an `App` and 26,425 alone.
 
    Tests: in `tests::alone`, over a socket through `Server`, the floor (421, 400, a cross-site
    write, a panic, a cookie, `Strict-Transport-Security`), the default deadline and body limit, the
    two readers above, missing context, the paths it has not, an API's middleware, a tower layer, a
    kept `Public` answer and a graceful stop; in `tests/alone.rs`, one list of requests answered byte for byte as in an `App`, the
    router alone in an environment made to open what reads it, and the startup line and its absence;
-   the `Served alone` column in `tests::words`; and the doctests in `corten::stage::Standalone`. The
+   the `Served alone` column in `tests::words`; an MCP endpoint's answers byte for byte as in an `App`,
+   in `tests::alone`; and the doctests in `corten::stage::Standalone`. The
    HTTP/1 differential suite is not run again through an `Alone`: a `Server` serves it by the code
    that serves an `App`. Reading: counted: a route served alone costs no more than the same stack in
    an `App`, within the budget. Counted at `15114391e6` under callgrind, in process, the same module in
