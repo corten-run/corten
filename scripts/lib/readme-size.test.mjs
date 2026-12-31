@@ -70,8 +70,8 @@ test("build-js writes the site size and checks it without writing", (t) => {
   mkdirSync(target, { recursive: true });
   const dir = mkdtempSync(join(target, "site-runtime-size-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  for (const path of ["scripts", "examples/corten-site/src", "docs/guide", "skills/corten/references"]) mkdirSync(join(dir, path), { recursive: true });
-  for (const file of ["build-js.mjs", "readme-size.mjs", "module-sizes.mjs"]) cpSync(join(root, "scripts", file), join(dir, "scripts", file));
+  for (const path of ["scripts/lib", "examples/corten-site/src", "docs/guide", "skills/corten/references"]) mkdirSync(join(dir, path), { recursive: true });
+  for (const file of ["build-js.mjs", "lib/readme-size.mjs", "lib/module-sizes.mjs"]) cpSync(join(root, "scripts", file), join(dir, "scripts", file));
   // The command wiring is under test, not minifier performance. Build tiny modules once.
   const js = "crates/corten/js";
   mkdirSync(join(dir, js, "dist"), { recursive: true });

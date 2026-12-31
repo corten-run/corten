@@ -368,7 +368,7 @@ test("a lock file over 256 KiB a pull request adds or updates at a path in LOCKS
   const removed = commit(d2, { "bench/review-results/Cargo.lock": null });
   const { problems } = size.run(d2, { head: removed, base: base2, env });
   assert.equal(problems.length, 1, problems.join("\n"));
-  assert.match(problems[0], new RegExp(`^bench/review-results/Cargo\\.lock: 256\\.0 KiB \\(262146 bytes\\), over the 256 KiB limit \\(a lock file over the limit passes only at a path in LOCKS in scripts/bench-size\\.mjs, beside its manifest: add its path there, for review\\), at blob [0-9a-f]+ from commit ${result}, `));
+  assert.match(problems[0], new RegExp(`^bench/review-results/Cargo\\.lock: 256\\.0 KiB \\(262146 bytes\\), over the 256 KiB limit \\(a lock file over the limit passes only at a path in LOCKS in scripts/checks/bench-size\\.mjs, beside its manifest: add its path there, for review\\), at blob [0-9a-f]+ from commit ${result}, `));
 });
 
 /** A row of `git mktree -z`'s input. @param {string} mode @param {string} object @param {Buffer | string} name */
