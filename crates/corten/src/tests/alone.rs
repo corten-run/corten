@@ -403,6 +403,11 @@ async fn a_router_alone_has_none_of_an_apps_own_paths() {
         for accept in ["", "\r\naccept: text/html", "\r\ncorten: nav"] {
             let none = get_of(addr, path, accept).await;
             assert!(is_problem(&none, 404), "{path}{accept}: {none}");
+            // A refusal is an API's there too, whoever asks: a router alone has no page to draw.
+            let write =
+                format!("POST {path} HTTP/1.1\r\nhost: localhost\r\nsec-fetch-site: cross-site{accept}\r\ncontent-length: 0");
+            let refused = answer(addr, &write, "").await;
+            assert!(is_problem(&refused, 403), "{path}{accept}: {refused}");
         }
     }
     let unknown = answer(addr, "PURGE /none HTTP/1.1\r\nhost: localhost\r\ncontent-length: 0", "").await;

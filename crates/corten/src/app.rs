@@ -6714,6 +6714,7 @@ mod served {
     impl Sealed for super::App {}
     impl Sealed for super::Alone {}
 }
+
 /// The app's middleware alone: no area or API has any.
 struct Plain<M, K>(M, std::marker::PhantomData<fn() -> K>);
 
