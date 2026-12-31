@@ -3123,6 +3123,91 @@ async fn per_core_sockets_copy_the_listeners_bound_device() {
     }
 }
 
+/// The guide's accept loop of the program's own: a task that accepts, turns some away and hands the
+/// others over a channel, whose receiver is the listener. The server's cap, the client's address and
+/// the stop, which ends the loop and closes its port, are what they are on a socket.
+#[tokio::test]
+async fn an_accept_loop_of_the_programs_own_hands_its_connections_over() {
+    use std::net::SocketAddr;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+        sync::mpsc,
+    };
+    struct Handed(mpsc::Receiver<(TcpStream, SocketAddr)>, SocketAddr);
+    impl crate::Listener for Handed {
+        type Io = TcpStream;
+        type Addr = SocketAddr;
+
+        async fn accept(&mut self) -> (TcpStream, SocketAddr) {
+            match self.0.recv().await {
+                Some(next) => next,
+                None => std::future::pending().await,
+            }
+        }
+
+        fn local_addr(&self) -> std::io::Result<SocketAddr> {
+            Ok(self.1)
+        }
+    }
+    const ASK: &[u8] = b"GET / HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
+    async fn rest(client: &mut TcpStream) -> String {
+        let mut answer = String::new();
+        // A connection turned away with a request unread may be reset.
+        let _ = tokio::time::timeout(Duration::from_secs(10), client.read_to_string(&mut answer)).await.expect("it ends");
+        answer
+    }
+
+    let mut listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (hand, handed) = mpsc::channel(1);
+    let accepting = tokio::spawn(async move {
+        let mut seen = 0;
+        while let Ok(room) = hand.reserve().await {
+            tokio::select! {
+                (stream, addr) = crate::Listener::accept(&mut listener) => {
+                    seen += 1;
+                    // The program's own rule: the second connection is turned away.
+                    if seen != 2 {
+                        room.send((stream, addr));
+                    }
+                }
+                () = hand.closed() => break,
+            }
+        }
+        seen
+    });
+    let routes = Table::new().route("/", get(|crate::ClientIp(ip): crate::ClientIp| async move { ip.to_string() }));
+    let app = App::new(Routes::from(routes)).max_connections(1);
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = app.server();
+    let serving = tokio::spawn(async move {
+        let stop = async {
+            let _ = stopped.await;
+        };
+        server.serve_on(vec![Handed(handed, addr)], app, stop).await
+    });
+
+    // The first holds the server's one place without asking anything.
+    let mut first = TcpStream::connect(addr).await.unwrap();
+    let mut turned_away = TcpStream::connect(addr).await.unwrap();
+    assert_eq!(rest(&mut turned_away).await, "");
+    let mut third = TcpStream::connect(addr).await.unwrap();
+    third.write_all(ASK).await.unwrap();
+    let waits = tokio::time::timeout(Duration::from_millis(100), third.read_u8()).await;
+    assert!(waits.is_err(), "the cap holds for a connection handed over");
+    first.write_all(ASK).await.unwrap();
+    for client in [&mut first, &mut third] {
+        let answer = rest(client).await;
+        assert!(answer.starts_with("HTTP/1.1 200 ") && answer.ends_with("\r\n\r\n127.0.0.1"), "{answer}");
+    }
+    stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), serving).await.expect("the server stops").unwrap().unwrap();
+    let seen = tokio::time::timeout(Duration::from_secs(10), accepting).await.expect("the loop ends with the server").unwrap();
+    assert_eq!(seen, 3);
+    assert!(TcpStream::connect(addr).await.is_err(), "its port is closed");
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn per_core_custom_listeners_keep_pending_accepts_when_another_address_wins() {
