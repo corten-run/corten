@@ -3161,6 +3161,7 @@ async fn an_accept_loop_of_the_programs_own_hands_its_connections_over() {
     let mut listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let (hand, handed) = mpsc::channel(1);
+    let (tell, mut told) = tokio::sync::watch::channel(0);
     let accepting = tokio::spawn(async move {
         let mut seen = 0;
         while let Ok(room) = hand.reserve().await {
@@ -3171,6 +3172,7 @@ async fn an_accept_loop_of_the_programs_own_hands_its_connections_over() {
                     if seen != 2 {
                         room.send((stream, addr));
                     }
+                    tell.send_replace(seen);
                 }
                 () = hand.closed() => break,
             }
@@ -3194,6 +3196,7 @@ async fn an_accept_loop_of_the_programs_own_hands_its_connections_over() {
     assert_eq!(rest(&mut turned_away).await, "");
     let mut third = TcpStream::connect(addr).await.unwrap();
     third.write_all(ASK).await.unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(10), told.wait_for(|seen| *seen == 3)).await.expect("it is handed over");
     let waits = tokio::time::timeout(Duration::from_millis(100), third.read_u8()).await;
     assert!(waits.is_err(), "the cap holds for a connection handed over");
     first.write_all(ASK).await.unwrap();
@@ -3204,6 +3207,7 @@ async fn an_accept_loop_of_the_programs_own_hands_its_connections_over() {
     // One is in the server's place and one in the channel at the stop: neither is left open.
     let (mut held, mut queued) = (TcpStream::connect(addr).await.unwrap(), TcpStream::connect(addr).await.unwrap());
     queued.write_all(ASK).await.unwrap();
+    let _ = tokio::time::timeout(Duration::from_secs(10), told.wait_for(|seen| *seen == 5)).await.expect("it is handed over");
     let waits = tokio::time::timeout(Duration::from_millis(100), queued.read_u8()).await;
     assert!(waits.is_err(), "it waits for the place");
     stop.send(()).unwrap();
