@@ -1,0 +1,318 @@
+answers: same
+turns: text: handoff sha256 eb9e755eda7b00d22bdd846b8432a012793d74d9bccd338f58c7821f5af1e92e
+text: done, /root/first/results/aa-text/p032/counts-text.csv
+answers: same
+turns: text: handoff sha256 9cf628619cc0ba1cdc360658f8f5af95a97cbb49ac0ecb6c0dc378a5fb808dd6
+text: done, /root/first/results/change-text/p032/counts-text.csv
+answers: same
+turns: text: handoff sha256 49884b63f51c7c7b8a045c8216c5860d3fb9647c933ab81881bfd6c561bebf45
+text: done, /root/first/results/change-text/p041/counts-text.csv
+answers: same
+turns: text: handoff sha256 40ffed5beb911a1664ed5fa838c8b83f8af8f43e31ed24e280dca70c8e26380d
+text: done, /root/first/results/aa-text/p041/counts-text.csv
+answers: same
+turns: text: handoff sha256 c31d079a0acc78c465450b43636a397f31f821567d12f1814c504fdeb31ab7c9
+text: done, /root/first/results/aa-text/p020/counts-text.csv
+answers: same
+turns: text: handoff sha256 08c37a31a99c6c5c1da79640b376690d03a67a353386dbdb4ff1e68004556e9f
+text: done, /root/first/results/change-text/p020/counts-text.csv
+answers: same
+turns: text: handoff sha256 70efa712605a217453190d60b6e1b0a5d1b50d0a5c13b40746f424200f19a7ee
+text: done, /root/first/results/change-text/p049/counts-text.csv
+answers: same
+turns: text: handoff sha256 0bf02e5e52beb39ee95f233ad74aa94a969378026c75e329f5efaea61d5c219d
+text: done, /root/first/results/aa-text/p049/counts-text.csv
+answers: same
+turns: text: handoff sha256 16a0e8dc935bc8a7999f4e6f4ef4210eb1c07cd4d44478b20e848fbb4e8b1cee
+text: done, /root/first/results/aa-text/p022/counts-text.csv
+answers: same
+turns: text: handoff sha256 d02026b80235df74858d9ecdf99b9b6e342b00616d63b8d593afed192f63e4b9
+text: done, /root/first/results/change-text/p022/counts-text.csv
+answers: same
+turns: text: handoff sha256 01e91a2e7b2bdab773d7b4ea0fcc751ada4edb1be5d0f9d850b7224d90970e2c
+text: done, /root/first/results/change-text/p002/counts-text.csv
+answers: same
+turns: text: handoff sha256 6af8edbaeabb41e36beddeb94d6fa0cdba805db6579d3ee8b7b83558c8273b49
+text: done, /root/first/results/aa-text/p002/counts-text.csv
+answers: same
+turns: text: handoff sha256 4982778ad5d2dff5ec86eb54609e7ca4277a69806dbe3aaa6fac6670f1bed18d
+text: done, /root/first/results/aa-text/p007/counts-text.csv
+answers: same
+turns: text: handoff sha256 06ebf50cb73facf42972f6db764d603218848d206c50fb87a0437da6102ab666
+text: done, /root/first/results/change-text/p007/counts-text.csv
+answers: same
+turns: text: handoff sha256 dc4564df085dcac5d6302a296fe535a80c4406979690a3b910a573f16bc5d30f
+text: done, /root/first/results/change-text/p006/counts-text.csv
+answers: same
+turns: text: handoff sha256 8b07b482321e30708294c94da530269cada224ab92c55761fccecde8fb47fde1
+text: done, /root/first/results/aa-text/p006/counts-text.csv
+answers: same
+turns: text: handoff sha256 fff6950c4c560275ac1481547474c3ee45c6328eb115f3e7e574d698ebf1eecd
+text: done, /root/first/results/aa-text/p012/counts-text.csv
+answers: same
+turns: text: handoff sha256 46e74090a5d9711f04bb1834a307cbcae87e99b146cf50ecaec47560a6edf9be
+text: done, /root/first/results/change-text/p012/counts-text.csv
+answers: same
+turns: text: handoff sha256 e110055eac1d9b409573588346fc4c8d1617274e3041a3a6f1dd94af9f0ba099
+text: done, /root/first/results/change-text/p013/counts-text.csv
+answers: same
+turns: text: handoff sha256 e2fe3d03456494f9568175b98a2f27df6100847798eef4731b6011f4b19d5291
+text: done, /root/first/results/aa-text/p013/counts-text.csv
+answers: same
+turns: text: handoff sha256 5077f6aa489e203b6180a29c5aa8dc3d13544dad8eeac13d77699e51b8f7ebeb
+text: done, /root/first/results/aa-text/p033/counts-text.csv
+answers: same
+turns: text: handoff sha256 422cd780e5aff16413f9c522de3431971417a70a256c4058deb7986ec0a6f267
+text: done, /root/first/results/change-text/p033/counts-text.csv
+answers: same
+turns: text: handoff sha256 893015f2f16cd5245368548cf146e721e8bc35f79f82c09e5b47caf2d2d476b8
+text: done, /root/first/results/change-text/p045/counts-text.csv
+answers: same
+turns: text: handoff sha256 f8f1040c400a0f041c777509256a9becf1561454bb85689bd99313dffb9143e1
+text: done, /root/first/results/aa-text/p045/counts-text.csv
+answers: same
+turns: text: handoff sha256 4e0bd75606c98747a00200aec2f76d1782e7d058e26a8e1e462f312a9f41628a
+text: done, /root/first/results/aa-text/p024/counts-text.csv
+answers: same
+turns: text: handoff sha256 dea8e948740765fcbfd6086a1ad168d409f22c90aca867b381b795100a5ff62a
+text: done, /root/first/results/change-text/p024/counts-text.csv
+answers: same
+turns: text: handoff sha256 5ee823142cdd22f3beb5bbb2e7c3671157c3901ee6d31ee523994d00eafa7ff2
+text: done, /root/first/results/change-text/p047/counts-text.csv
+answers: same
+turns: text: handoff sha256 609933350698e808480f0ce1f865bc5406f5ff176f4680dc40202b6accdb93e4
+text: done, /root/first/results/aa-text/p047/counts-text.csv
+answers: same
+turns: text: handoff sha256 fb483440cd8166fe72ebf77a97d16cf1ae15ea3eff73b72df3d1192ce4d525ac
+text: done, /root/first/results/aa-text/p038/counts-text.csv
+answers: same
+turns: text: handoff sha256 915bc3bf9d0ba65f829a3cb028541591bb440a2f22b5111fd8ba52b4cd36f235
+text: done, /root/first/results/change-text/p038/counts-text.csv
+answers: same
+turns: text: handoff sha256 4086eb579e90d3609b95ecc68a05d7b36c1ac9dfa4d8ada28825217c201a78d6
+text: done, /root/first/results/change-text/p051/counts-text.csv
+answers: same
+turns: text: handoff sha256 6af4ec8a857db2500647a91adb60c8833a80e9ac4255b07643becba76c858e85
+text: done, /root/first/results/aa-text/p051/counts-text.csv
+answers: same
+turns: text: handoff sha256 4730bde52911d0745888613f39407f778ab1103e744d5887e4032485724aa15f
+text: done, /root/first/results/aa-text/p027/counts-text.csv
+answers: same
+turns: text: handoff sha256 eaef7838318def300335133cc4e1ef72cfa9ca33fd48511bb14d5ea0933bbdda
+text: done, /root/first/results/change-text/p027/counts-text.csv
+answers: same
+turns: text: handoff sha256 b0250d205e811afe10e1fcf8e2b5f74b7084b558c61116f71a3607a26ba45669
+text: done, /root/first/results/change-text/p014/counts-text.csv
+answers: same
+turns: text: handoff sha256 031be2d370289a171de3851a861308e6724a868759c936db570a6eddbfc7b2b1
+text: done, /root/first/results/aa-text/p014/counts-text.csv
+answers: same
+turns: text: handoff sha256 3386ec4006c433f98b76056ed4c4010a2044d37ece200f3ec4533b9eb7a5a945
+text: done, /root/first/results/aa-text/p018/counts-text.csv
+answers: same
+turns: text: handoff sha256 6225192fbff3aaf07ce01821f9ac952f67dc3d13b9bef5e93d01fb3115df2405
+text: done, /root/first/results/change-text/p018/counts-text.csv
+answers: same
+turns: text: handoff sha256 40979a6dae347163aa8a44f3ef8a8c36dc96383a02bf03266319a5a8a9fefacc
+text: done, /root/first/results/change-text/p001/counts-text.csv
+answers: same
+turns: text: handoff sha256 46d0cc9864693ab1faa97e0503261b3e15fef6232fbec5bdcfd70835e16dc495
+text: done, /root/first/results/aa-text/p001/counts-text.csv
+answers: same
+turns: text: handoff sha256 82ddb5cd521b42c45cea38e9cf86788f4783efbbe79163440b30819a020e2550
+text: done, /root/first/results/aa-text/p035/counts-text.csv
+answers: same
+turns: text: handoff sha256 73c949b0c69f639b6c72c5b035896011258dbdea11400c73e5614b1d1d6e5344
+text: done, /root/first/results/change-text/p035/counts-text.csv
+answers: same
+turns: text: handoff sha256 6bf749c1676947a01d082c38b07cea3cce82e8f7e2b7084dbc42d781b7e9923d
+text: done, /root/first/results/change-text/p025/counts-text.csv
+answers: same
+turns: text: handoff sha256 c5f4cd785a2116146e97a7785f3a9568262093400a2c543c465c0ed452633fe7
+text: done, /root/first/results/aa-text/p025/counts-text.csv
+answers: same
+turns: text: handoff sha256 73c470f92cc72e5d62a8e584b02d4f91f2d184d9b5cc9369e38f29c8a64ade2e
+text: done, /root/first/results/aa-text/p003/counts-text.csv
+answers: same
+turns: text: handoff sha256 3f7a7d2335faf8282a87158ca865818a03dad966c70178c65ad17c6c8f21621a
+text: done, /root/first/results/change-text/p003/counts-text.csv
+answers: same
+turns: text: handoff sha256 97b6630226dce2801ccdd8a7ee92942e85e1b7ccc3ba5b99c4ac72accac1838b
+text: done, /root/first/results/change-text/p046/counts-text.csv
+answers: same
+turns: text: handoff sha256 4fc43393f8fba6aaeacc4a4d255622b2833cbcc426b033f873d8ea456e7f98d5
+text: done, /root/first/results/aa-text/p046/counts-text.csv
+answers: same
+turns: text: handoff sha256 ad63e27a1b80a1c7f9d8ebd369b37b0f897bddbfa2ad3697f6e6c5526c06c535
+text: done, /root/first/results/aa-text/p023/counts-text.csv
+answers: same
+turns: text: handoff sha256 c59e9f1a5ce59e82c29dd179c4d2c33d23a69f39fa041ee700bc46a732f4146f
+text: done, /root/first/results/change-text/p023/counts-text.csv
+answers: same
+turns: text: handoff sha256 88a03addf145bcb6472e4cfa0e0ad1634ac1030cc5da2d24daf1125c39f850e0
+text: done, /root/first/results/change-text/p017/counts-text.csv
+answers: same
+turns: text: handoff sha256 5fd04056bd93a9a6bd38493294d834ebcfd15201e7dda22af468e3a723669687
+text: done, /root/first/results/aa-text/p017/counts-text.csv
+answers: same
+turns: text: handoff sha256 63a6a3c0996365c95299c962dfaec0788f5e01ab61d195aedffec9f43997dcd5
+text: done, /root/first/results/aa-text/p016/counts-text.csv
+answers: same
+turns: text: handoff sha256 0fd0fe856b806d2c05d400a7e40893b5c24a7cded11e7f30fde2859e3267ce95
+text: done, /root/first/results/change-text/p016/counts-text.csv
+answers: same
+turns: text: handoff sha256 27c5c06fc63905537c90c91a28116500f1e5deb3504a068af054836b88a6cd03
+text: done, /root/first/results/change-text/p053/counts-text.csv
+answers: same
+turns: text: handoff sha256 6a459da62f4f9d73b645b670c3886db23d5b76381d9351c144c6c9672556f529
+text: done, /root/first/results/aa-text/p053/counts-text.csv
+answers: same
+turns: text: handoff sha256 3e3fa55981264f9c35eb749671c1ed2b8b22a61817a4b5d7253e4728bd60c844
+text: done, /root/first/results/aa-text/p011/counts-text.csv
+answers: same
+turns: text: handoff sha256 249e9f60975b7a2c53453a4016fae941d5f79dcd4f22c2621fa7877c5b74d039
+text: done, /root/first/results/change-text/p011/counts-text.csv
+answers: same
+turns: text: handoff sha256 db07b0aa6ee168abe3b3e12d3a88cf7f9cb28d31819bd1c6c024142911b82abf
+text: done, /root/first/results/change-text/p009/counts-text.csv
+answers: same
+turns: text: handoff sha256 76c268ccffd46b4c61f7ced4ce6374f6189f4e798ab9735eff3439d84a94731e
+text: done, /root/first/results/aa-text/p009/counts-text.csv
+answers: same
+turns: text: handoff sha256 6663957b88e9ff770e82754c87e9acba483d11c18661df23355ebc850a0c689d
+text: done, /root/first/results/aa-text/p048/counts-text.csv
+answers: same
+turns: text: handoff sha256 fcd5a3ee5a9f5c60665f79137bbd62fc3960ee7191a83fb97eeb557ce4f41b20
+text: done, /root/first/results/change-text/p048/counts-text.csv
+answers: same
+turns: text: handoff sha256 33915b74c6ee76e171821db4f142764501b0f49f04b9e2e242b40e74632bcce8
+text: done, /root/first/results/change-text/p010/counts-text.csv
+answers: same
+turns: text: handoff sha256 37937de4771ef2d2d37b841486380b7a0c38c329fa62ea07e522427ce5994efb
+text: done, /root/first/results/aa-text/p010/counts-text.csv
+answers: same
+turns: text: handoff sha256 8d188e8ad34e828253632baf3dfab34fe72b8fe6b0ca1f00010fce4b8300ecef
+text: done, /root/first/results/aa-text/p031/counts-text.csv
+answers: same
+turns: text: handoff sha256 ceaefea4840831c3ee377d96d2c2b45b5a68c3aaad9da05e630c8bba20490f62
+text: done, /root/first/results/change-text/p031/counts-text.csv
+answers: same
+turns: text: handoff sha256 98339855afbb82801dd5c2aa12fc0eedb7cfd1d8702f0adc7b4c3fce39954bb4
+text: done, /root/first/results/change-text/p008/counts-text.csv
+answers: same
+turns: text: handoff sha256 4e6cd1bfd7cea9de8e1041b4d1c257ab962a797190fee42e52390a360aaa51e6
+text: done, /root/first/results/aa-text/p008/counts-text.csv
+answers: same
+turns: text: handoff sha256 1170e386fb7b2d92334ed1977330dbe364a4b72c4c575d5b9be70a9dfeff424d
+text: done, /root/first/results/aa-text/p005/counts-text.csv
+answers: same
+turns: text: handoff sha256 9b878d011d5a7168da8b1afefd1c8e1405f0d00de949504efb3e30aadfb9d963
+text: done, /root/first/results/change-text/p005/counts-text.csv
+answers: same
+turns: text: handoff sha256 8247857e831b9bbbcabfe5e88084a102c48e472c6f0ddb02bf93e4de6ef93d7a
+text: done, /root/first/results/change-text/p050/counts-text.csv
+answers: same
+turns: text: handoff sha256 fb830bd3738d205587684f1085ed1a1ee734db893aa2b12a80ca2a4500ee01dc
+text: done, /root/first/results/aa-text/p050/counts-text.csv
+answers: same
+turns: text: handoff sha256 1087b77952c143b737a4c4894eee322f40161fc9efb779f013b7817d15bbf446
+text: done, /root/first/results/aa-text/p030/counts-text.csv
+answers: same
+turns: text: handoff sha256 4e80c20bb1d6b1d0be86754aaef7124bb01a06b7fc196dc84bf6da378c255640
+text: done, /root/first/results/change-text/p030/counts-text.csv
+answers: same
+turns: text: handoff sha256 90da84dcdf63a764576a714c8b2e1dfebf3c16acaaea18883d33bc822ff71e18
+text: done, /root/first/results/change-text/p004/counts-text.csv
+answers: same
+turns: text: handoff sha256 325261db77456d368d3b123287abf4e6292ad6f909ea173970b0a583180f808e
+text: done, /root/first/results/aa-text/p004/counts-text.csv
+answers: same
+turns: text: handoff sha256 562ea55da3627d3bfad8029f1002a9a14c89cc1820c071567aaf9266645d4e92
+text: done, /root/first/results/aa-text/p019/counts-text.csv
+answers: same
+turns: text: handoff sha256 65e06c81f0f7fbaf08a1d6078f0eedd61f0698a8c07aa1c55b6bfa62004b2944
+text: done, /root/first/results/change-text/p019/counts-text.csv
+answers: same
+turns: text: handoff sha256 2a96bc800ba34f03db93621ff94a92367aab39a32cdacf8afb453738e3a93c88
+text: done, /root/first/results/change-text/p043/counts-text.csv
+answers: same
+turns: text: handoff sha256 49e320be022b0a83b20ca5e9dfef8f35c5bfcda8d10624b99dfe006d104dceec
+text: done, /root/first/results/aa-text/p043/counts-text.csv
+answers: same
+turns: text: handoff sha256 a7dbff182e018bb5be70d9c221107023a234bb45be45657c825eb314e0c0a5cc
+text: done, /root/first/results/aa-text/p029/counts-text.csv
+answers: same
+turns: text: handoff sha256 0df89ebbb2a13ae6b222f916dd02cba8f9b9396f7cfda5d8e9f145d493352c2a
+text: done, /root/first/results/change-text/p029/counts-text.csv
+answers: same
+turns: text: handoff sha256 f41c9f93d488f7bc9ce4e1c80e76f9f82185ccb8f2fe66abdefa2b509af57c7f
+text: done, /root/first/results/change-text/p021/counts-text.csv
+answers: same
+turns: text: handoff sha256 e084787f7e1561588a314636844c757cfbebec95aee843a1a69ac63f7419906b
+text: done, /root/first/results/aa-text/p021/counts-text.csv
+answers: same
+turns: text: handoff sha256 ea27e643219a0195f5f953639c5bd8feedfc896f96ef56ce3f4b4f24ff2ce30f
+text: done, /root/first/results/aa-text/p039/counts-text.csv
+answers: same
+turns: text: handoff sha256 04d8a8174e5a11bc13aacec62f1c75e3da0a3abf078c09ceca7566c29f3c2bdb
+text: done, /root/first/results/change-text/p039/counts-text.csv
+answers: same
+turns: text: handoff sha256 4b8cfe4643cb54d3363834335f351a300aac9381215603d6529487a24bb96de6
+text: done, /root/first/results/change-text/p042/counts-text.csv
+answers: same
+turns: text: handoff sha256 7fa6be0cfb7f0a81f1df217196e98c9286dc155c12af5f60071838203c3edc24
+text: done, /root/first/results/aa-text/p042/counts-text.csv
+answers: same
+turns: text: handoff sha256 b592672b2fd3fdad114954edb6985142cadd087c466db60c2b901db12a57af31
+text: done, /root/first/results/aa-text/p037/counts-text.csv
+answers: same
+turns: text: handoff sha256 49756199e444a722c7e54412071ba4dcfe09e6167bd61c22484cd464fe4e149b
+text: done, /root/first/results/change-text/p037/counts-text.csv
+answers: same
+turns: text: handoff sha256 98469947a5291444d903a82cf4a00c2d44ed68142e521ea56c88a2ed0f6f359f
+text: done, /root/first/results/change-text/p040/counts-text.csv
+answers: same
+turns: text: handoff sha256 a3f893c26c6143419a12538df08db923bef0b7d9e1be2bc96ef3e9b9ac0a3f0c
+text: done, /root/first/results/aa-text/p040/counts-text.csv
+answers: same
+turns: text: handoff sha256 93621726149d933327d4d7ce3c730ef78a0caa789857af6a4dbcdac218c9c4b8
+text: done, /root/first/results/aa-text/p036/counts-text.csv
+answers: same
+turns: text: handoff sha256 db3cc4981532357621aa2355258b7072529337669fb68dc8a67affd8d4adeb3c
+text: done, /root/first/results/change-text/p036/counts-text.csv
+answers: same
+turns: text: handoff sha256 dc9f0ffcb713a3827ad0c3c300a5650b852b5fc721757fbc7fb8873039f27702
+text: done, /root/first/results/change-text/p028/counts-text.csv
+answers: same
+turns: text: handoff sha256 d8668f602f54ab0f8dca5aaff2cddac35ea1017c3dc0b081a4dca56126cf9877
+text: done, /root/first/results/aa-text/p028/counts-text.csv
+answers: same
+turns: text: handoff sha256 2a477905d75459010953d959cd5697ad3ee6169f08d85afb902e10bdccd1fe38
+text: done, /root/first/results/aa-text/p044/counts-text.csv
+answers: same
+turns: text: handoff sha256 9fc062a78cae95072ebd3219b69123de4a0d65293f9f1ab98cc09fe5119bf9e2
+text: done, /root/first/results/change-text/p044/counts-text.csv
+answers: same
+turns: text: handoff sha256 e97fe1e11b5fc399ddb670caf2c216af0a388ec372d5d1c5949f97f8be92a2d3
+text: done, /root/first/results/change-text/p026/counts-text.csv
+answers: same
+turns: text: handoff sha256 eeb5afb2d6991e293b6d75806507e46f991869d6a95838d7a1bf7d250aaa1650
+text: done, /root/first/results/aa-text/p026/counts-text.csv
+answers: same
+turns: text: handoff sha256 67adfb25b2497d8e7565d368521879f297fb73adc9baf27f9c1ee0dcf9b837a6
+text: done, /root/first/results/aa-text/p034/counts-text.csv
+answers: same
+turns: text: handoff sha256 68b87081400f3ec5085101c2fb7c14a7252c947b163ad9323ea22eb8f3e77270
+text: done, /root/first/results/change-text/p034/counts-text.csv
+answers: same
+turns: text: handoff sha256 73457f284fbea7f2179c5bdec9407d7c4b648d42c1ff1908728708a288677969
+text: done, /root/first/results/change-text/p015/counts-text.csv
+answers: same
+turns: text: handoff sha256 555b8500d4161ec1bfecd3513e5816614592691550301bd1e660b7ba5207f063
+text: done, /root/first/results/aa-text/p015/counts-text.csv
+answers: same
+turns: text: handoff sha256 f6cd27925c85f28268310325c7f482b095db78fc90d75bf8f54214d125059b40
+text: done, /root/first/results/aa-text/p052/counts-text.csv
+answers: same
+turns: text: handoff sha256 44ca8904cef4e43c02b539d6f8fdd0cd71dfa9c4729a40e4f05fd42104ee54e1
+text: done, /root/first/results/change-text/p052/counts-text.csv
