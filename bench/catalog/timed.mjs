@@ -24,6 +24,13 @@ export const phaseEnvironment = (name, target, phase, seconds, rate) => ({
   RATE: String(rate), VUS: String(phase === "sat256" ? 256 : phase === "warmup" ? 32 : 64), CATALOG_TIMED_EVIDENCE: "1",
 });
 
+export function failedPhaseState(readJson, phase) {
+  const boundary = readJson(`${phase}-boundary.json`), workerEvidence = readJson(`${phase}-workers.json`);
+  if (!Number.isSafeInteger(boundary.observedAt) || workerEvidence.schema !== "catalog-worker-observations/v1"
+    || !workerEvidence.after || !Array.isArray(workerEvidence.processes)) return null;
+  return { finishedAt: boundary.observedAt, workerEvidence };
+}
+
 export function timedContainerEvidence(info) {
   return { id: info.Id, name: info.Name, image: info.Image, restarts: info.RestartCount, path: info.Path, args: info.Args,
     state: Object.fromEntries(["Status", "Running", "OOMKilled", "Dead", "Paused", "Restarting", "ExitCode", "Error", "StartedAt", "FinishedAt"].map((k) => [k, info.State[k]])),

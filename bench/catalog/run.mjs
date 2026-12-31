@@ -10,7 +10,7 @@ import { sampleStats } from "./stats.mjs";
 import { commandRunner, containerSetupTimeoutMs, failureReceipt, ownedContainer, pullChecker } from "./output.mjs";
 import { readFailedCheck } from "./check-result.mjs";
 import { describeK6, k6Image } from "../load-tool.mjs";
-import { collectTimedPhase, verifyTimedContinuity, workerControlTimeoutMs } from "./timed.mjs";
+import { collectTimedPhase, failedPhaseState, verifyTimedContinuity, workerControlTimeoutMs } from "./timed.mjs";
 import { apparatus, verifyControl, workerCommand } from "./apparatus.mjs";
 import { admission, preflightCases } from "./preflight.mjs";
 import { observeRuntime } from "./runtime-version.mjs";
@@ -365,18 +365,26 @@ async function cpu(containers) {
 const timedIds = new Set(), participants = [];
 let previous = {}, lastCheck;
 async function load(subject, raw) {
-  const observed = await collectTimedPhase({ summary, raw, docker, owned, inspect, remove, cpu, sampleStats, cpus, mount,
-    k6Image, upstreamControl, previous }, subject);
-  assert.equal(observed.upstreamId, lastCheck.upstream.Id, "upstream replaced after checks");
-  if (!previous.workerEvidence) {
-    assert.deepEqual(verifyControl(lastCheck.workerAfter), verifyControl(observed.workerEvidence.before), "worker identity changed after correctness");
-    assert.equal(observed.workerEvidence.before.epoch, lastCheck.workerAfter.epoch + 1, "preflight reset epoch missing");
+  try {
+    const observed = await collectTimedPhase({ summary, raw, docker, owned, inspect, remove, cpu, sampleStats, cpus, mount,
+      k6Image, upstreamControl, previous }, subject);
+    assert.equal(observed.upstreamId, lastCheck.upstream.Id, "upstream replaced after checks");
+    if (!previous.workerEvidence) {
+      assert.deepEqual(verifyControl(lastCheck.workerAfter), verifyControl(observed.workerEvidence.before), "worker identity changed after correctness");
+      assert.equal(observed.workerEvidence.before.epoch, lastCheck.workerAfter.epoch + 1, "preflight reset epoch missing");
+    }
+    assert.ok(!timedIds.has(observed.loadId), "load container reused");
+    timedIds.add(observed.loadId);
+    participants.push(...observed.participants);
+    previous = observed;
+    return observed;
+  } catch (error) {
+    try {
+      const failed = failedPhaseState((key) => JSON.parse(readFileSync(join(raw, key), "utf8")), subject.phase);
+      if (failed) previous = failed;
+    } catch { /* A failure before the boundary is saved has no continuity state. */ }
+    throw error;
   }
-  assert.ok(!timedIds.has(observed.loadId), "load container reused");
-  timedIds.add(observed.loadId);
-  participants.push(...observed.participants);
-  previous = observed;
-  return observed;
 }
 
 let suiteStage = "suite";

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { workerRound } from "./workers-fixture.mjs";
-import { verifyTimedPhase } from "./timed.mjs";
+import { failedPhaseState, verifyTimedPhase } from "./timed.mjs";
 import { loggedReceipt, verifyCheckBoundary } from "./raw.mjs";
 import { stdoutReceipt } from "./check.mjs";
 import { summarizeSamples } from "./stats.mjs";
@@ -176,6 +176,14 @@ test("internally consistent per-phase worker replacements, counter resets and ep
     assert.equal(phase(f).metrics.outcome, "passed", "the negative is cross-phase, not malformed within one phase");
     assert.throws(() => phase(f, "sat256", phase(f, "sat64")), expected);
   }
+});
+
+test("a failed phase becomes the continuity baseline for the next phase", () => {
+  const f = workerRound({ app: "fastapi", source: "api", pass: 1, phase: "fixed", timeouts: 1 });
+  assert.equal(phase(f, "fixed").metrics.outcome, "failed");
+  const previous = failedPhaseState((key) => f.reader.readJson(`${prefix}/${key}`), "fixed");
+  assert.equal(previous.finishedAt, f.reader.readJson(`${prefix}/fixed-boundary.json`).observedAt);
+  assert.equal(phase(f, "sat64", previous).metrics.outcome, "passed");
 });
 
 test("first-host admission checks healthy requests for worker and generator saturation", () => {
