@@ -5,10 +5,8 @@
 //! deeper than 100, a value past the bounds on nesting, a number it does not parse itself) it gives
 //! up, and [`from_str`] runs serde_json on the same text. So the value, and every error, is
 //! serde_json's, read within the same bounds ([`super::nest`]). A value it skips
-//! is validated as serde_json validates one, so it never accepts text serde_json rejects. A whole
-//! `serde_json::Value` (alone, or in an `Option` or `Box`) is not walked: serde_json reads the
-//! rest of the text at once, to its own recursion limit, so one 101 to 127 levels deep is taken
-//! there and not given up on.
+//! is validated as serde_json validates one, so it never accepts text serde_json rejects. A
+//! `serde_json::Value` is read by the same reader (`any`), escaped keys decoded.
 //!
 //! An escaped key is left to serde_json on purpose: decoding it here made reading the item API's
 //! compact responses 2.4% dearer (callgrind, `read_cost` in `examples/card-market`) for keys a
@@ -1432,7 +1430,11 @@ mod tests {
             // Lone surrogates, leading and trailing, and a pair.
             r#"["\ud800"]"#.into(),
             r#"{"a":"\udc00"}"#.into(),
-            r#"{"a":"\ud83d\ude00"}"#.into(),
+            r#"{"a":"\ud83d\ude00\u00e9\u004aB\\u00e9\ud83d\ude00"}"#.into(),
+            r#"["\u12g4"]"#.into(),
+            r#"["\ud83d\ud83d"]"#.into(),
+            r#"["\ud83dx"]"#.into(),
+            r#"["\u12"#.into(),
             // Keys with an escape, and an escape after plain text.
             r#"{"\u00e9\n":{"a\\b":"plain text and then \u00e9 and more\t"}}"#.into(),
             // Every kind of number, at and past the ends of the integers.
@@ -1455,7 +1457,8 @@ mod tests {
         texts.extend([99, 100, 101, 127, 128, 129, 300].map(deep));
         for text in &texts {
             // Past the reader's own depth, serde_json reads what it accepts.
-            let takes = serde_json::from_str::<Value>(text).is_ok() && !(101..128).contains(&text.find(']').unwrap_or(0));
+            let levels = text.bytes().take_while(|b| *b == b'[').count();
+            let takes = serde_json::from_str::<Value>(text).is_ok() && levels <= 100;
             assert_eq!(same::<Value>(text), takes, "{text:.40}");
             assert_eq!(same::<Option<Value>>(text), takes, "{text:.40}");
             assert_eq!(same::<Box<Value>>(text), takes, "{text:.40}");
