@@ -8,8 +8,8 @@ publish = false
 
 [dependencies]
 axum = "=0.8.9"
-proa = { version = "=0.4.7", default-features = false }
-proa_framework_axum = "=0.4.7"
+proa = { version = "=0.4.8", default-features = false }
+proa_framework_axum = "=0.4.8"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
 tower-http = { version = "0.7", features = ["fs"] }
 reqwest = { version = "=0.13.6", default-features = false, features = ["json"] }
