@@ -2570,7 +2570,8 @@ only implements `Display` implements `std::error::Error` to be one.
 `Media::stream_sized(type, length, chunks)` sends a `Content-Length` so the browser shows progress; the stream must make exactly that many bytes, or
 the connection ends there as for a failure. A text type is compressed a chunk at a time (zstd,
 else gzip, never brotli, ended when the stream ends; uncompressed for a client that takes neither
-zstd nor gzip), so make chunks of some kilobytes, a few hundred rows, not a row each. No `ETag`
+zstd nor gzip, and for a range, an answer with a `Content-Range`, whose positions count the bytes
+of the whole file as sent), so make chunks of some kilobytes, a few hundred rows, not a row each. No `ETag`
 is made for a stream, and the request's deadline bounds the handler, not the download:
 `App::send_timeout` bounds a stalled write (and a quiet wait after a FIN),
 but a client that keeps its sending side open can still wait on a source that has stopped making

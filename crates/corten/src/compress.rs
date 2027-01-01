@@ -921,13 +921,13 @@ pub(crate) fn negotiate_lines<'a>(lines: impl Iterator<Item = &'a [u8]>) -> Acce
     Accepts(q)
 }
 
-/// Whether a scope's default lines leave buffered coding up to the response's own type.
+/// What in a scope's default lines keeps a buffered answer uncoded, if anything.
 #[derive(Clone, Copy)]
-pub(crate) struct BesideCoding(bool);
+pub(crate) struct BesideCoding(Option<Blocker>);
 
 impl BesideCoding {
     pub(crate) fn of(lines: &HeaderMap) -> Self {
-        Self(!blocks_buffered_coding(lines))
+        Self(coding_blocker(lines))
     }
 }
 
@@ -953,13 +953,19 @@ pub(crate) fn finish(
     let headers = res.headers();
     let essence = crate::response::content_type(headers).map_or("", response_type);
     if essence == "text/event-stream" {
+        if let Some(blocker) = coding_blocker(headers) {
+            return finish_blocked(res, blocker, pending.as_deref());
+        }
         return stream(res, accepts.streamed(), pending.as_deref());
     }
     // A `Media::stream`: a chunk at a time as it comes, never collected, when its type is worth
     // it. Only a body of no stated size can be one, so a buffered answer pays one size check.
     if http_body::Body::size_hint(res.body()).exact().is_none() && res.extensions().get::<crate::answer::Streamed>().is_some() {
-        if !varies_as(essence, headers) || headers.contains_key(header::CONTENT_ENCODING) {
+        if !compressible(essence) {
             return finish_unencoded(res, pending.as_deref());
+        }
+        if let Some(blocker) = coding_blocker(headers) {
+            return finish_blocked(res, blocker, pending.as_deref());
         }
         // One whose length is too small to be worth it keeps it, as a buffered body does.
         let length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
@@ -969,11 +975,11 @@ pub(crate) fn finish(
         }
         return stream(res, accepts.streamed(), pending.as_deref());
     }
-    if !compressible(essence)
-        || given.map_or_else(|| blocks_buffered_coding(headers), |given| !given.0)
-        || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
-    {
+    if !compressible(essence) || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED) {
         return finish_unencoded(res, pending.as_deref());
+    }
+    if let Some(blocker) = given.map_or_else(|| coding_blocker(headers), |given| given.0) {
+        return finish_blocked(res, blocker, pending.as_deref());
     }
     // An answer given its scope's lines whose map holds its type at most has them in a settled
     // block, or has none (a policy that gives an answer no line). The block takes the `Vary` too.
@@ -1040,6 +1046,14 @@ fn trailer_has_digest(headers: &HeaderMap) -> bool {
     })
 }
 
+/// [`finish_unencoded`] for an answer of a type worth coding that a line of its own keeps as it is.
+fn finish_blocked(mut res: Response, blocker: Blocker, pending: Option<&PendingMatch>) -> Response {
+    if blocker.owes_vary {
+        vary(res.headers_mut());
+    }
+    finish_unencoded(res, pending)
+}
+
 fn finish_unencoded(mut res: Response, pending: Option<&PendingMatch>) -> Response {
     if let Some(pending) = pending {
         crate::assets::finish_match(pending, &mut res, false);
@@ -1094,11 +1108,8 @@ fn encode_buffered(
 /// streamed `Media`, one chunk at a time. Each is flushed, so the client can use it at once, and
 /// a body that ends ends its coding too (zstd's frame, gzip's trailer), so a decoder that checks
 /// for the end takes it as whole; one that fails is cut where it failed, without that end.
+/// The caller has asked [`coding_blocker`].
 fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMatch>) -> Response {
-    let headers = res.headers();
-    if headers.contains_key(header::CONTENT_ENCODING) || forbids_transform(headers) {
-        return finish_unencoded(res, pending);
-    }
     vary(res.headers_mut());
     // A body of stated size Corten does not hold (an app's own `Body::new`, or what the tag stage
     // read from one) goes out as a buffered one does: uncoded, with its length and its trailer
@@ -1113,8 +1124,6 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
     // Budget refusal leaves the stream unencoded. Once a coder is available, settle the
     // condition with that selection before wrapping or pulling the body.
     if pending.is_some_and(|pending| crate::assets::finish_match(pending, &mut res, true)) {
-        // Unlike buffered coding, the stream path did not reject a middleware-added range.
-        res.headers_mut().remove(header::CONTENT_RANGE);
         return res;
     }
     let (mut parts, body) = res.into_parts();
@@ -1300,26 +1309,48 @@ pub(crate) fn supports(content_type: &str) -> bool {
     compressible(crate::api::media_type(content_type))
 }
 
-/// [`varies`], for a media type already read from its `Content-Type`.
-fn varies_as(essence: &str, headers: &HeaderMap) -> bool {
-    compressible(essence) && !forbids_transform(headers)
-}
-
 fn forbids_transform(headers: &HeaderMap) -> bool {
     crate::cache::no_transform(headers.get_all(header::CACHE_CONTROL).iter())
 }
 
-fn blocks_buffered_coding(headers: &HeaderMap) -> bool {
+/// What keeps an answer of a type worth coding as it is ([`coding_blocker`]).
+#[derive(Clone, Copy)]
+struct Blocker {
+    /// It is a range alone. Its whole is coded for a client that takes it, so the part names that
+    /// in its `Vary` too (RFC 9110 §15.3.7), and may not yet: [`vary`] reads what it says. An
+    /// answer coded already, or that forbids a transform, never varies so.
+    owes_vary: bool,
+}
+
+/// The line of an answer that keeps it as it is, held or streamed: it is coded already, forbids a
+/// transform, or is a range, whose positions count the bytes of the whole as it would be sent
+/// (RFC 9110 §14.4), so coding a part of it alone would make them wrong.
+fn coding_blocker(headers: &HeaderMap) -> Option<Blocker> {
     // In a small response with one line per field there's no quoted directive
     // continuing on a later line. Find the three possible blockers in one pass.
     if headers.keys_len() <= crate::response::APP_HEADERS && headers.len() == headers.keys_len() {
-        return headers.iter().any(|(name, line)| match *name {
-            header::CONTENT_ENCODING | header::CONTENT_RANGE => true,
-            header::CACHE_CONTROL => crate::cache::no_transform(std::iter::once(line)),
-            _ => false,
-        });
+        let mut lines = headers.iter();
+        while let Some((name, line)) = lines.next() {
+            match *name {
+                header::CONTENT_ENCODING => return Some(Blocker { owes_vary: false }),
+                header::CACHE_CONTROL if crate::cache::no_transform(std::iter::once(line)) => {
+                    return Some(Blocker { owes_vary: false });
+                }
+                header::CONTENT_RANGE => {
+                    // A static file's range names the coding in its next line, so it is read no further.
+                    let named = lines.any(|(name, line)| *name == header::VARY && line.as_bytes() == b"accept-encoding");
+                    let alone = !named && !headers.contains_key(header::CONTENT_ENCODING) && !forbids_transform(headers);
+                    return Some(Blocker { owes_vary: alone });
+                }
+                _ => {}
+            }
+        }
+        return None;
     }
-    forbids_transform(headers) || headers.contains_key(header::CONTENT_ENCODING) || headers.contains_key(header::CONTENT_RANGE)
+    if forbids_transform(headers) || headers.contains_key(header::CONTENT_ENCODING) {
+        return Some(Blocker { owes_vary: false });
+    }
+    headers.contains_key(header::CONTENT_RANGE).then_some(Blocker { owes_vary: true })
 }
 
 /// Adds `accept-encoding` to `Vary`, so a cache keeps one copy per coding. Extend a lone
@@ -1848,7 +1879,7 @@ mod tests {
             assert_eq!(ordered(&fast.headers), ordered(&searched.headers), "{case}: headers");
             let body = fast_body.collect().await.unwrap().to_bytes();
             assert_eq!(body, searched_body.collect().await.unwrap().to_bytes(), "{case}: body");
-            assert_eq!(!given.0, blocked, "{case}: scope proof");
+            assert_eq!(given.0.is_some(), blocked, "{case}: scope proof");
             if blocked {
                 assert_eq!(body, original, "{case}: unencoded body");
             } else {
@@ -1870,23 +1901,23 @@ mod tests {
             }
             finish(res, accepts, None, given, 0)
         };
-        let blocked = finish_with(false, Some(BesideCoding(false)));
+        let blocked = finish_with(false, Some(BesideCoding(Some(Blocker { owes_vary: false }))));
         assert!(!blocked.headers().contains_key(header::CONTENT_ENCODING), "a blocked answer given is kept");
-        let allowed = finish_with(true, Some(BesideCoding(true)));
+        let allowed = finish_with(true, Some(BesideCoding(None)));
         assert_eq!(allowed.headers()[header::CONTENT_ENCODING], "gzip", "an allowed answer given is not searched again");
         let searched = finish_with(true, None);
         assert!(!searched.headers().contains_key(header::CONTENT_ENCODING), "without one, the final headers decide");
         let mut transferred = Response::new(Body::from(Bytes::from_static(&[b'x'; 2048])));
         transferred.headers_mut().insert(HTML.0, HeaderValue::from_static(HTML.1));
         transferred.headers_mut().insert(header::TRANSFER_ENCODING, HeaderValue::from_static("gzip, chunked"));
-        let transferred = finish(transferred, accepts, None, Some(BesideCoding(true)), 0);
+        let transferred = finish(transferred, accepts, None, Some(BesideCoding(None)), 0);
         assert_eq!(transferred.headers()[header::TRANSFER_ENCODING], "gzip, chunked");
         assert!(!transferred.headers().contains_key(header::CONTENT_ENCODING));
         // Bare `chunked` is framing, not a transformation: the body is compressed inside it.
         let mut chunked = Response::new(Body::from(Bytes::from_static(&[b'x'; 2048])));
         chunked.headers_mut().insert(HTML.0, HeaderValue::from_static(HTML.1));
         chunked.headers_mut().insert(header::TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
-        let chunked = finish(chunked, accepts, None, Some(BesideCoding(true)), 0);
+        let chunked = finish(chunked, accepts, None, Some(BesideCoding(None)), 0);
         assert_eq!(chunked.headers()[header::TRANSFER_ENCODING], "chunked");
         assert_eq!(chunked.headers()[header::CONTENT_ENCODING], "gzip");
     }
@@ -2277,9 +2308,45 @@ mod tests {
             for cookie in ["a=1", "b=2"] {
                 headers.append(header::SET_COOKIE, HeaderValue::from_static(cookie));
             }
-            assert!(!blocks_buffered_coding(&headers));
+            assert!(coding_blocker(&headers).is_none());
             headers.insert(&name, HeaderValue::from_static(value));
-            assert!(blocks_buffered_coding(&headers), "{name}");
+            assert!(coding_blocker(&headers).is_some(), "{name}");
+        }
+    }
+
+    /// A range names the coding its whole varies by once, whatever its `Vary` said before. One that
+    /// is coded already or forbids a transform names nothing, since its whole would not either.
+    #[test]
+    fn a_range_varies_as_its_whole_does() {
+        let range = (header::CONTENT_RANGE, "bytes 0-3/9");
+        let sent = |lines: &[(header::HeaderName, &'static str)], repeated: bool| {
+            let mut res = Response::new(Body::from("part"));
+            res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+            for cookie in ["a=1", "b=2"].into_iter().filter(|_| repeated) {
+                res.headers_mut().append(header::SET_COOKIE, HeaderValue::from_static(cookie));
+            }
+            for (name, line) in lines {
+                res.headers_mut().insert(name, HeaderValue::from_static(line));
+            }
+            let res = finish(res, negotiate(&accept("gzip")), None, None, 0);
+            res.headers().get_all(header::VARY).iter().map(|line| line.to_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        for repeated in [false, true] {
+            for (had, varies) in [
+                ("accept-encoding", &["accept-encoding"][..]),
+                ("Accept-Encoding", &["Accept-Encoding"]),
+                ("cookie", &["cookie, accept-encoding"]),
+                ("origin", &["origin", "accept-encoding"]),
+                ("*", &["*"]),
+            ] {
+                let had = (header::VARY, had);
+                assert_eq!(sent(&[range.clone(), had.clone()], repeated), varies, "{had:?}, {repeated}");
+                assert_eq!(sent(&[had.clone(), range.clone()], repeated), varies, "{had:?} first, {repeated}");
+            }
+            for other in [(header::CONTENT_ENCODING, "br"), (header::CACHE_CONTROL, "public, no-transform")] {
+                assert!(sent(&[range.clone(), other.clone()], repeated).is_empty(), "{other:?}, {repeated}");
+                assert!(sent(&[other.clone(), range.clone()], repeated).is_empty(), "{other:?} first, {repeated}");
+            }
         }
     }
 
@@ -2587,6 +2654,46 @@ mod tests {
                 assert_eq!(res.status(), StatusCode::NOT_MODIFIED, "{kind}, {lines:?}");
                 assert_eq!(res.headers().get(header::VARY), full.headers().get(header::VARY), "304: {kind}, {lines:?}");
                 assert_eq!(res.headers().contains_key(header::VARY), compress, "304: {kind}, {lines:?}");
+            }
+        }
+    }
+
+    /// A range's positions count the bytes of the whole answer as it is sent, and a client joins the
+    /// part to bytes it has, so a part goes out as it is, streamed or held (#3874).
+    #[tokio::test]
+    async fn a_range_is_not_compressed_streamed_or_held() {
+        use crate::{response::IntoResponse, Media};
+        let part = Bytes::from("sku,price\n".repeat(400));
+        let offers = if cfg!(feature = "compress") { &["gzip", "zstd", "gzip, deflate, br, zstd"][..] } else { &["gzip"] };
+        for (offer, kind) in offers.iter().flat_map(|offer| ["text/csv", "text/event-stream"].map(|kind| (*offer, kind))) {
+            let chunks = || futures_util::stream::iter([part.slice(..1_500), part.slice(1_500..)].map(Ok::<_, std::io::Error>));
+            for how in ["stream", "stream_sized", "held"] {
+                for (status, range) in [
+                    (StatusCode::PARTIAL_CONTENT, Some("bytes 0-3999/5600")),
+                    (StatusCode::RANGE_NOT_SATISFIABLE, Some("bytes */5600")),
+                    (StatusCode::OK, None),
+                ] {
+                    let case = format!("{how} {kind}, {status}, for {offer}");
+                    let mut res = match how {
+                        "stream" => Media::stream(kind, chunks()).into_response(),
+                        "stream_sized" => Media::stream_sized(kind, part.len() as u64, chunks()).into_response(),
+                        _ => Media::new(kind, part.clone()).into_response(),
+                    };
+                    *res.status_mut() = status;
+                    if let Some(range) = range {
+                        res.headers_mut().insert(header::CONTENT_RANGE, HeaderValue::from_static(range));
+                    }
+                    let res = finish(res, negotiate(&accept(offer)), None, None, 0);
+                    assert_eq!(res.headers().contains_key(header::CONTENT_ENCODING), range.is_none(), "{case}");
+                    assert_eq!(res.headers().get(header::CONTENT_RANGE).map(|line| line.to_str().unwrap()), range, "{case}");
+                    // What the whole varies by, its part names too (RFC 9110 §15.3.7).
+                    assert_eq!(res.headers()[header::VARY], "accept-encoding", "{case}");
+                    if range.is_some() {
+                        let length = res.headers().get(header::CONTENT_LENGTH).map(|line| line.to_str().unwrap());
+                        assert_eq!(length, (how == "stream_sized").then_some("4000"), "{case}");
+                        assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), part, "{case}");
+                    }
+                }
             }
         }
     }

@@ -8,7 +8,9 @@ flushed after each event or chunk with the context kept, so the client decodes e
 and a redraw costs about what changed. An app response with a `Content-Digest` or
 `Repr-Digest` header, or one that names either in `Trailer`, is not recoded, for the same
 reason as a held response
-([Limit 21](../design.md#limit-etag)). Playwright's WebKit (27.2, on Windows) dispatches a
+([Limit 21](../design.md#limit-etag)). Nor is one with a `Content-Range`, held or streamed: its
+positions count the bytes of the whole as sent, so coding the part would corrupt what a client
+joins it to ([#3874 A streamed Media answer that carries Content-Range is gzip- or zstd-coded and keeps its range, so a resumed download gets compressed bytes labelled as a slice of the file](https://github.com/corten-run/corten/issues/3874)). Playwright's WebKit (27.2, on Windows) dispatches a
 flushed brotli event that decodes to more than 16 KiB only once more of the body arrives, so the
 last change before a quiet spell showed one event late: an event of 16,385 bytes showed only
 when the next chunk came, with Corten's encoder and with Node's at quality 4 and 11, and with

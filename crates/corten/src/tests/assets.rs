@@ -1026,6 +1026,7 @@ async fn streamed_static_revalidation_uses_the_whole_response_tag_without_pollin
     struct Wrap {
         polls: Arc<AtomicUsize>,
         no_transform: bool,
+        range: bool,
     }
     impl crate::Middleware for Wrap {
         async fn call(&self, req: crate::http::Request, next: impl crate::Next) -> Response {
@@ -1039,7 +1040,7 @@ async fn streamed_static_revalidation_uses_the_whole_response_tag_without_pollin
                 let (parts, body) = crate::Media::stream("text/vtt", data).into_response().into_parts();
                 res.extensions_mut().extend(parts.extensions);
                 *res.body_mut() = body;
-                if conditional {
+                if conditional && self.range {
                     res.headers_mut().insert(header::CONTENT_RANGE, "bytes 0-2047/2048".parse().unwrap());
                 }
                 if self.no_transform {
@@ -1050,9 +1051,12 @@ async fn streamed_static_revalidation_uses_the_whole_response_tag_without_pollin
         }
     }
 
-    for (offer, no_transform, encoded) in [("zstd", true, false), ("zstd", false, true), ("identity", false, false)] {
+    for (offer, no_transform, encoded, range) in
+        [("zstd", true, false, true), ("zstd", false, true, true), ("zstd", false, true, false), ("identity", false, false, true)]
+    {
         let polls = Arc::new(AtomicUsize::new(0));
-        let app = App::new(Routes::new()).assets(Captions).middleware(Wrap { polls: Arc::clone(&polls), no_transform }).router();
+        let app =
+            App::new(Routes::new()).assets(Captions).middleware(Wrap { polls: Arc::clone(&polls), no_transform, range }).router();
         let request = || Request::get(CAPTIONS_URL).header(header::ACCEPT_ENCODING, offer);
         let whole = app.clone().oneshot(request().body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(whole.status(), StatusCode::OK);
@@ -1070,7 +1074,9 @@ async fn streamed_static_revalidation_uses_the_whole_response_tag_without_pollin
         }
         let res = app.oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
         assert_eq!(res.status(), StatusCode::NOT_MODIFIED);
-        assert_eq!(res.headers()[header::ETAG], tag);
+        // A range line keeps this answer uncoded, so its tag is the file's strong one.
+        let strong = tag.as_bytes().strip_prefix(b"W/").unwrap_or(tag.as_bytes());
+        assert_eq!(res.headers()[header::ETAG].as_bytes(), if range { strong } else { tag.as_bytes() });
         assert!(!res.headers().contains_key(header::CONTENT_ENCODING));
         assert!(!res.headers().contains_key(header::CONTENT_RANGE));
         assert!(res.into_body().collect().await.unwrap().to_bytes().is_empty());

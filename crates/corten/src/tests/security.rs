@@ -3745,7 +3745,9 @@ async fn buffered_coding_preserves_vary_with_or_without_scope_defaults() {
 
     for kind in ["png", "empty-text", "relayed-bare", "no-transform", "ranged", "encoded"] {
         let answer = lines_sent(&app, "GET", &format!("/closed/{kind}"), &coded).await;
-        assert!(values(&answer, "vary").is_empty(), "{kind}");
+        // A part names what its whole varies by, which would be coded (RFC 9110 §15.3.7).
+        let vary: &[&[u8]] = if kind == "ranged" { &[b"accept-encoding"] } else { &[] };
+        assert_eq!(values(&answer, "vary"), vary, "{kind}");
         if kind == "encoded" {
             assert_eq!(values(&answer, "content-encoding"), [b"gzip"]);
         } else {

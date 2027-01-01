@@ -1906,9 +1906,10 @@ impl Media {
     /// unless [`Public`]. A text type is compressed a chunk at a time as it comes (zstd, else
     /// gzip, as an event stream is, each ended when the stream ends; never brotli, which
     /// Playwright's WebKit on Windows holds back), so a chunk of some kilobytes (a few hundred
-    /// rows) compresses far better than a row each. It goes out uncompressed in two cases: to a
-    /// client that takes neither zstd nor gzip, and while the server's compressed streams already
-    /// hold their memory budget. No `ETag` is made for it, since that would need the whole body.
+    /// rows) compresses far better than a row each. It goes out uncompressed to a client that takes
+    /// neither zstd nor gzip, when it has a `Content-Range`, a digest or `Cache-Control:
+    /// no-transform`, and while the server's compressed streams already hold their memory budget.
+    /// No `ETag` is made for it, since that would need the whole body.
     ///
     /// What can fail before anything is sent (a query that does not run, a file that is not
     /// there) is the handler's to try first, returning its error as any handler does: once the
@@ -1937,9 +1938,9 @@ impl Media {
     /// [`Media::stream`] of `length` bytes, sent as its `Content-Length`, so the client shows
     /// how much is left. The stream must make exactly that many: one that makes more, or ends
     /// with fewer, ends the connection there and is logged, as a failed chunk is. A compressed
-    /// one is sent without the length, which is the uncompressed size (one under a kilobyte is
-    /// not compressed, and keeps it); a `HEAD` gets the headers without the body, and the
-    /// stream is never pulled.
+    /// one is sent without the length, which is the uncompressed size; one under a kilobyte, or
+    /// one with a `Content-Range`, is not compressed, and keeps it. A `HEAD` gets the headers
+    /// without the body, and the stream is never pulled.
     pub fn stream_sized<S, E>(media_type: &'static str, length: u64, chunks: S) -> Self
     where
         S: futures_util::Stream<Item = Result<bytes::Bytes, E>> + Send + 'static,
