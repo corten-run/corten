@@ -72,7 +72,9 @@ Choice in the same pull request.
    locally, and cover applicable checks that hosted CI does not run. Link passing hosted checks
    for the current candidate instead of repeating them locally. Remove local test containers.
 2. Measure a change to rendering, the runtime or the request path with the number that can see
-   it, as [CONTRIBUTING.md](CONTRIBUTING.md#pull-requests) (item 2) describes.
+   it, as [CONTRIBUTING.md](CONTRIBUTING.md#pull-requests) (item 2) describes. Before a change
+   made for speed, read [Experiments not taken](docs/experiments.md): the idea may have been
+   measured already. Add a row there when you drop one.
 3. Update the guide that describes a changed behavior. Add a short, linked app-author note in
    `changelog.d/` following the [pull request rules](CONTRIBUTING.md#pull-requests), not a line
    under Unreleased in `CHANGELOG.md`.
