@@ -24,7 +24,8 @@ examples/seller-desk/ A seller's inventory desk: a client-heavy screen built wit
 examples/listings-feed/ A seller's listings kept live by a feed on corten-cluster, served by several instances, and the failover benchmark; smoke.mjs tests the page
 examples/ui-gallery/ corten-ui and every UI kit component; smoke.mjs tests them in a browser
 examples/corten-site/ Corten's own site, a page that demonstrates itself, with the files that deploy it; smoke.mjs tests it
-docs/              Guides (docs/guide), Choice index, rules and limits (design.md), surfaces (architecture.md)
+docs/              Guides (docs/guide), Choice index, rules and limits (design.md), surfaces (architecture.md),
+                   ideas measured and left out (experiments.md)
   design/          One file per Choice (NNN-short-name.md). Add it to the index in docs/design.md.
 skills/corten/     The agent skill for building apps on Corten
 scripts/           Commands people type, and two files whose paths main's CI reads (benchmark-scope.mjs, benchmark-evidence-git.sh)
@@ -856,7 +857,9 @@ establish a general ranking.
    `scripts/checks/typecheck-fixture.js` for a typing guarantee, and a browser smoke check for anything
    the runtime does.
 2. A change to rendering, the runtime or the request path is measured before and after, with
-   the number that can see the change:
+   the number that can see the change. Before a change made for speed, read
+   [Experiments not taken](docs/experiments.md); one dropped for its measurement gets a row there.
+   The numbers:
    1. Work done in process (rendering, serialization, a handler's own code): instructions per
       request under callgrind (`valgrind --tool=callgrind`). Count a test that sends 1,200
       requests through the router in process with `oneshot` and one that

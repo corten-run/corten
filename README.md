@@ -362,6 +362,7 @@ build. Each is one small app with its test. The guides below cover each subject 
 | [Surfaces](docs/architecture.md) | one server for web, native apps and agents |
 | [Design decisions and limits](docs/design.md) | index of the [Choices](docs/design/), rules and limits |
 | [Performance](docs/performance.md) | every benchmark table, its method and its limits |
+| [Experiments not taken](docs/experiments.md) | performance and composability ideas that were measured and left out, and what would reopen each |
 
 API reference: [docs.rs/corten-run](https://docs.rs/corten-run) for the latest release, or
 `cargo doc --open -p corten-run` for a checkout. Building an app with an AI agent? The
