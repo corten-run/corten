@@ -921,7 +921,7 @@ pub(crate) fn negotiate_lines<'a>(lines: impl Iterator<Item = &'a [u8]>) -> Acce
     Accepts(q)
 }
 
-/// Whether a scope's default lines leave buffered coding up to the response's own type.
+/// What in a scope's default lines keeps a buffered answer uncoded, if anything.
 #[derive(Clone, Copy)]
 pub(crate) struct BesideCoding(Option<Blocker>);
 
@@ -1339,8 +1339,8 @@ fn coding_blocker(headers: &HeaderMap) -> Option<Blocker> {
                 header::CONTENT_RANGE => {
                     // A static file's range names the coding in its next line, so it is read no further.
                     let named = lines.any(|(name, line)| *name == header::VARY && line.as_bytes() == b"accept-encoding");
-                    let coded = || headers.contains_key(header::CONTENT_ENCODING);
-                    return Some(Blocker { owes_vary: !named && !coded() && !forbids_transform(headers) });
+                    let alone = !named && !headers.contains_key(header::CONTENT_ENCODING) && !forbids_transform(headers);
+                    return Some(Blocker { owes_vary: alone });
                 }
                 _ => {}
             }
