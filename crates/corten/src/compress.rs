@@ -923,11 +923,11 @@ pub(crate) fn negotiate_lines<'a>(lines: impl Iterator<Item = &'a [u8]>) -> Acce
 
 /// Whether a scope's default lines leave buffered coding up to the response's own type.
 #[derive(Clone, Copy)]
-pub(crate) struct BesideCoding(bool);
+pub(crate) struct BesideCoding(Option<Blocker>);
 
 impl BesideCoding {
     pub(crate) fn of(lines: &HeaderMap) -> Self {
-        Self(!blocks_coding(lines))
+        Self(coding_blocker(lines))
     }
 }
 
@@ -953,8 +953,8 @@ pub(crate) fn finish(
     let headers = res.headers();
     let essence = crate::response::content_type(headers).map_or("", response_type);
     if essence == "text/event-stream" {
-        if blocks_coding(headers) {
-            return finish_blocked(res, pending.as_deref());
+        if let Some(blocker) = coding_blocker(headers) {
+            return finish_blocked(res, blocker, pending.as_deref());
         }
         return stream(res, accepts.streamed(), pending.as_deref());
     }
@@ -964,8 +964,8 @@ pub(crate) fn finish(
         if !compressible(essence) {
             return finish_unencoded(res, pending.as_deref());
         }
-        if blocks_coding(headers) {
-            return finish_blocked(res, pending.as_deref());
+        if let Some(blocker) = coding_blocker(headers) {
+            return finish_blocked(res, blocker, pending.as_deref());
         }
         // One whose length is too small to be worth it keeps it, as a buffered body does.
         let length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
@@ -978,8 +978,8 @@ pub(crate) fn finish(
     if !compressible(essence) || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED) {
         return finish_unencoded(res, pending.as_deref());
     }
-    if given.map_or_else(|| blocks_coding(headers), |given| !given.0) {
-        return finish_blocked(res, pending.as_deref());
+    if let Some(blocker) = given.map_or_else(|| coding_blocker(headers), |given| given.0) {
+        return finish_blocked(res, blocker, pending.as_deref());
     }
     // An answer given its scope's lines whose map holds its type at most has them in a settled
     // block, or has none (a policy that gives an answer no line). The block takes the `Vary` too.
@@ -1046,18 +1046,9 @@ fn trailer_has_digest(headers: &HeaderMap) -> bool {
     })
 }
 
-/// [`finish_unencoded`] for an answer of a type worth coding that [`blocks_coding`] keeps as it is.
-/// The whole of a range is coded for a client that takes it, so the part names that in its `Vary`
-/// too (RFC 9110 §15.3.7). One coded already, or that forbids a transform, never varies so.
-fn finish_blocked(mut res: Response, pending: Option<&PendingMatch>) -> Response {
-    let headers = res.headers();
-    // A static file's own line says it, so a range of one is read no further.
-    let named = headers.iter().any(|(name, line)| matches!(*name, header::VARY) && line.as_bytes() == b"accept-encoding");
-    if !named
-        && headers.contains_key(header::CONTENT_RANGE)
-        && !headers.contains_key(header::CONTENT_ENCODING)
-        && !forbids_transform(headers)
-    {
+/// [`finish_unencoded`] for an answer of a type worth coding that a line of its own keeps as it is.
+fn finish_blocked(mut res: Response, blocker: Blocker, pending: Option<&PendingMatch>) -> Response {
+    if blocker.owes_vary {
         vary(res.headers_mut());
     }
     finish_unencoded(res, pending)
@@ -1117,7 +1108,7 @@ fn encode_buffered(
 /// streamed `Media`, one chunk at a time. Each is flushed, so the client can use it at once, and
 /// a body that ends ends its coding too (zstd's frame, gzip's trailer), so a decoder that checks
 /// for the end takes it as whole; one that fails is cut where it failed, without that end.
-/// The caller has asked [`blocks_coding`].
+/// The caller has asked [`coding_blocker`].
 fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMatch>) -> Response {
     vary(res.headers_mut());
     // A body of stated size Corten does not hold (an app's own `Body::new`, or what the tag stage
@@ -1322,20 +1313,46 @@ fn forbids_transform(headers: &HeaderMap) -> bool {
     crate::cache::no_transform(headers.get_all(header::CACHE_CONTROL).iter())
 }
 
-/// Whether a line of an answer keeps it as it is, held or streamed: it is coded already, forbids a
+/// What keeps an answer of a type worth coding as it is ([`coding_blocker`]).
+#[derive(Clone, Copy)]
+struct Blocker {
+    /// It is a range alone. Its whole is coded for a client that takes it, so the part names that
+    /// in its `Vary` too (RFC 9110 §15.3.7), and may not yet: [`vary`] reads what it says. An
+    /// answer coded already, or that forbids a transform, never varies so.
+    owes_vary: bool,
+}
+
+/// The line of an answer that keeps it as it is, held or streamed: it is coded already, forbids a
 /// transform, or is a range, whose positions count the bytes of the whole as it would be sent
 /// (RFC 9110 §14.4), so coding a part of it alone would make them wrong.
-fn blocks_coding(headers: &HeaderMap) -> bool {
+fn coding_blocker(headers: &HeaderMap) -> Option<Blocker> {
+    let range = || Blocker { owes_vary: !headers.contains_key(header::CONTENT_ENCODING) && !forbids_transform(headers) };
     // In a small response with one line per field there's no quoted directive
     // continuing on a later line. Find the three possible blockers in one pass.
     if headers.keys_len() <= crate::response::APP_HEADERS && headers.len() == headers.keys_len() {
-        return headers.iter().any(|(name, line)| match *name {
-            header::CONTENT_ENCODING | header::CONTENT_RANGE => true,
-            header::CACHE_CONTROL => crate::cache::no_transform(std::iter::once(line)),
-            _ => false,
-        });
+        let mut lines = headers.iter();
+        while let Some((name, line)) = lines.next() {
+            match *name {
+                header::CONTENT_ENCODING => return Some(Blocker { owes_vary: false }),
+                header::CACHE_CONTROL if crate::cache::no_transform(std::iter::once(line)) => {
+                    return Some(Blocker { owes_vary: false });
+                }
+                // A static file's range says what it varies by in the line after this one.
+                header::CONTENT_RANGE => {
+                    let named = |(name, line): (&header::HeaderName, &HeaderValue)| {
+                        *name == header::VARY && line.as_bytes() == b"accept-encoding"
+                    };
+                    return Some(if lines.any(named) { Blocker { owes_vary: false } } else { range() });
+                }
+                _ => {}
+            }
+        }
+        return None;
     }
-    forbids_transform(headers) || headers.contains_key(header::CONTENT_ENCODING) || headers.contains_key(header::CONTENT_RANGE)
+    if forbids_transform(headers) || headers.contains_key(header::CONTENT_ENCODING) {
+        return Some(Blocker { owes_vary: false });
+    }
+    headers.contains_key(header::CONTENT_RANGE).then_some(Blocker { owes_vary: true })
 }
 
 /// Adds `accept-encoding` to `Vary`, so a cache keeps one copy per coding. Extend a lone
@@ -1864,7 +1881,7 @@ mod tests {
             assert_eq!(ordered(&fast.headers), ordered(&searched.headers), "{case}: headers");
             let body = fast_body.collect().await.unwrap().to_bytes();
             assert_eq!(body, searched_body.collect().await.unwrap().to_bytes(), "{case}: body");
-            assert_eq!(!given.0, blocked, "{case}: scope proof");
+            assert_eq!(given.0.is_some(), blocked, "{case}: scope proof");
             if blocked {
                 assert_eq!(body, original, "{case}: unencoded body");
             } else {
@@ -1886,23 +1903,23 @@ mod tests {
             }
             finish(res, accepts, None, given, 0)
         };
-        let blocked = finish_with(false, Some(BesideCoding(false)));
+        let blocked = finish_with(false, Some(BesideCoding(Some(Blocker { owes_vary: false }))));
         assert!(!blocked.headers().contains_key(header::CONTENT_ENCODING), "a blocked answer given is kept");
-        let allowed = finish_with(true, Some(BesideCoding(true)));
+        let allowed = finish_with(true, Some(BesideCoding(None)));
         assert_eq!(allowed.headers()[header::CONTENT_ENCODING], "gzip", "an allowed answer given is not searched again");
         let searched = finish_with(true, None);
         assert!(!searched.headers().contains_key(header::CONTENT_ENCODING), "without one, the final headers decide");
         let mut transferred = Response::new(Body::from(Bytes::from_static(&[b'x'; 2048])));
         transferred.headers_mut().insert(HTML.0, HeaderValue::from_static(HTML.1));
         transferred.headers_mut().insert(header::TRANSFER_ENCODING, HeaderValue::from_static("gzip, chunked"));
-        let transferred = finish(transferred, accepts, None, Some(BesideCoding(true)), 0);
+        let transferred = finish(transferred, accepts, None, Some(BesideCoding(None)), 0);
         assert_eq!(transferred.headers()[header::TRANSFER_ENCODING], "gzip, chunked");
         assert!(!transferred.headers().contains_key(header::CONTENT_ENCODING));
         // Bare `chunked` is framing, not a transformation: the body is compressed inside it.
         let mut chunked = Response::new(Body::from(Bytes::from_static(&[b'x'; 2048])));
         chunked.headers_mut().insert(HTML.0, HeaderValue::from_static(HTML.1));
         chunked.headers_mut().insert(header::TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
-        let chunked = finish(chunked, accepts, None, Some(BesideCoding(true)), 0);
+        let chunked = finish(chunked, accepts, None, Some(BesideCoding(None)), 0);
         assert_eq!(chunked.headers()[header::TRANSFER_ENCODING], "chunked");
         assert_eq!(chunked.headers()[header::CONTENT_ENCODING], "gzip");
     }
@@ -2293,9 +2310,9 @@ mod tests {
             for cookie in ["a=1", "b=2"] {
                 headers.append(header::SET_COOKIE, HeaderValue::from_static(cookie));
             }
-            assert!(!blocks_coding(&headers));
+            assert!(coding_blocker(&headers).is_none());
             headers.insert(&name, HeaderValue::from_static(value));
-            assert!(blocks_coding(&headers), "{name}");
+            assert!(coding_blocker(&headers).is_some(), "{name}");
         }
     }
 
