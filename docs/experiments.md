@@ -22,7 +22,9 @@ estimated.
 
 The commit in a row is the build that was measured, and "against" names the build it was compared
 with. A row with a pull request and no commit takes its figures from there, where the builds are
-named. Some older runs did not record theirs, and their rows say so; a new row names its commit.
+named. A few rows from before this page have neither, and say where their figures are from or that
+the build was not recorded. A new row always names its commit, under a tag when `main` does not
+have it.
 
 ## The kernel and the event loop
 
@@ -57,8 +59,8 @@ taking on another cut of this size.
 | Tried | Result | Why not | Look again when |
 |---|---|---|---|
 | Three ways to make middleware, cancellation and error handling cheaper (on `adfa0f177a`, 2026-12-10; the prototypes' commits were not recorded) | 205 instructions and one allocation fewer; CPU -0.23%, lower in 5 of 8 pairs | Too small to tell from chance | A change there is needed for another reason |
-| Keeping a request's boxed state and header map for the thread's next request (`79a2ffe058`, 2026-12-10) | 12 allocations to 6 and 808 instructions fewer; CPU 0.5% to 2.0% *more* at 24 workers, in 5 of 6 pairs, and 3,996 bytes more for each idle connection | Slower, and holds memory | The allocator is much dearer than jemalloc |
-| The header map part of that alone (2026-12-10, commit not recorded) | 2 allocations fewer; CPU +0.94% at one worker and -0.26% at 24, where the same program twice differed by 0.43% | No gain shown. A bounded spare for each thread shipped later, as part of `fe2383bbe8`. | Not needed now |
+| Keeping a request's boxed state and header map for the connection's next request (`79a2ffe058`, 2026-12-10) | 12 allocations to 6 and 808 instructions fewer; CPU 0.5% to 2.0% *more* at 24 workers, in 5 of 6 pairs, and 3,996 bytes more for each idle connection | Slower, and holds memory | The allocator is much dearer than jemalloc |
+| The header map part of that alone (`673a9e3e9a`, 2026-12-10) | 2 allocations fewer; CPU +0.94% at one worker and -0.26% at 24, where the same program twice differed by 0.43% | No gain shown. A bounded spare for each thread shipped later, as part of `fe2383bbe8`. | Not needed now |
 | Moving `FIELDS`, the header fields a planned answer adds, out of its thread-local (a patch on `65e919f03a`, 2026-12-21) | 28 to 123 instructions *more* in the two forms tried | Costs more than it saves | A form that does not add a copy |
 | Passing the request on with fewer moves (a patch on `65e919f03a`, 2026-12-21) | 16 instructions fewer; none of the 13 copies went away | The compiler keeps the copies | A stage is being rewritten anyway |
 | Passing the stop signal and the matched route beside the request, not boxed in its extensions (a patch on `65e919f03a`, 2026-12-21) | `get` -216 instructions (-1.7%), with a stale `Signal` in the prototype | It changes what middleware can read, and a mistake drops a privacy mark without a word | The public request type changes for another reason |
@@ -107,8 +109,8 @@ is in [Choice 83](design/083-compress-rust.md).
 ## Composability
 
 [#3030 Corten's defaults are not built from public primitives: no HTTP server without an App, stages all or nothing per route, fixed policy worked out per request](https://github.com/corten-run/corten/issues/3030)
-has the whole list with its counts. What ships is in [Choice 25](design/025-axum-router.md) and
-[Choice 28](design/028-fixed-stages.md).
+has the whole list with its counts, and the rows here without a commit take theirs from it. What
+ships is in [Choice 25](design/025-axum-router.md) and [Choice 28](design/028-fixed-stages.md).
 
 | Tried | Result | Why not | Look again when |
 |---|---|---|---|
@@ -117,7 +119,7 @@ has the whole list with its counts. What ships is in [Choice 25](design/025-axum
 | The page layer behind a crate feature (`4dc8040c7f`) | A program of one JSON API went from 3,379 to 2,514 kB, one bare route by 904 bytes | One crate in a build could switch another app's answers. A program with no `App` leaves the pages out by itself ([#3847 Leave an app's pages out of a program that serves an API with no App](https://github.com/corten-run/corten/pull/3847)). | Not needed now |
 | `Server::drive`, for an accept loop of the program's own | 14,094 instructions a connection from Tokio's listener, 14,211 with a `Listener` around it, 15,958 through a channel | A `Listener` does it with what is public | A loop that cannot be a `Listener` |
 | Writing the lines of `stage::Floor` from a compiled block | At most 765 of 8,199 instructions | The block lives in a router's table, which a service alone does not have | A service alone needs it |
-| Holding a one-line offer to switch protocols without a `Vec` | 316 to 319 instructions and one allocation fewer for an offer nobody takes, with a larger struct. Reading the offer only when a handler asks was not built; it could save about 1,400 to 1,700 more (estimated). | Only requests that carry such an offer gain | An app's clients send offers it does not take |
+| Holding a one-line offer to switch protocols, other than to WebSocket, without a `Vec` (`1d310708a0` against `f3cc3c8fba`) | 316 to 319 instructions and one allocation fewer for an offer nobody takes, with a larger struct. Reading the offer only when a handler asks was not built; it could save about 1,400 to 1,700 more (estimated). | Only requests that carry such an offer gain | An app's clients send offers it does not take |
 
 ## Lessons
 
