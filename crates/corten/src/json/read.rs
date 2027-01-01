@@ -237,6 +237,18 @@ fn number_end(b: &[u8], mut i: usize) -> R<usize> {
     Ok(i)
 }
 
+/// The value of each hex digit, and 255 for every other byte.
+const HEX: [u8; 256] = {
+    let mut values = [255; 256];
+    let mut i = 0;
+    while i < 16 {
+        values[b"0123456789abcdef"[i] as usize] = i as u8;
+        values[b"0123456789ABCDEF"[i] as usize] = i as u8;
+        i += 1;
+    }
+    values
+};
+
 /// Nesting the reader follows before it gives up (serde_json's limit is 128).
 const MAX_DEPTH: u32 = 100;
 
@@ -434,27 +446,24 @@ impl<'a> Reader<'a> {
     }
 
     fn hex4(&mut self) -> R<u16> {
-        let digits = self.b.get(self.i..self.i + 4).ok_or(Fallback)?;
-        let mut n = 0u16;
-        for &d in digits {
-            let v = match d {
-                b'0'..=b'9' => d - b'0',
-                b'a'..=b'f' => d - b'a' + 10,
-                b'A'..=b'F' => d - b'A' + 10,
-                _ => return Err(Fallback),
-            };
-            n = n << 4 | v as u16;
+        let Some(&[a, b, c, d]) = self.b.get(self.i..self.i + 4) else { return Err(Fallback) };
+        let [a, b, c, d] = [a, b, c, d].map(|digit| HEX[digit as usize]);
+        if a | b | c | d > 15 {
+            return Err(Fallback);
         }
         self.i += 4;
-        Ok(n)
+        Ok((a as u16) << 12 | (b as u16) << 8 | (c as u16) << 4 | d as u16)
     }
 
     /// A string after its opening quote, decoded into `out`. A lone surrogate gives up.
     fn string_body(&mut self, out: &mut String) -> R<()> {
         loop {
-            let start = self.i;
-            let end = self.plain_run();
-            out.push_str(&self.s[start..end]);
+            // Text outside ASCII is often escape after escape.
+            if self.peek() != b'\\' {
+                let start = self.i;
+                let end = self.plain_run();
+                out.push_str(&self.s[start..end]);
+            }
             match self.peek() {
                 b'"' => {
                     self.i += 1;
@@ -960,21 +969,47 @@ fn any_array(r: &mut Reader<'_>, slot: &mut Value) -> R<()> {
     Ok(())
 }
 
-/// A number as serde_json holds it: digits alone (at most 18, which any of its integers has room for)
-/// are read in one pass, and any other number goes through serde_json's own parser.
+/// Ten to each power a fraction of 15 digits can have.
+const TENS: [f64; 16] = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15];
+
+/// Whether serde_json keeps a `Number` as the text it was written as (its feature
+/// `arbitrary_precision`), which makes it a `String` and nothing else.
+const KEEPS_TEXT: bool = size_of::<Number>() == size_of::<String>();
+
+/// A number as serde_json holds it. Read in one pass: an integer of at most 18 digits, which fits
+/// either of its integers, and a fraction of at most 15 digits without an exponent, whose digits and
+/// power of ten are both exact in an `f64`, so that one division rounds it correctly. Any other number
+/// goes through serde_json's own parser.
 #[inline(always)]
 fn any_number(r: &mut Reader<'_>) -> R<Number> {
+    let digits = |mut i: usize, mut n: u64| {
+        while let Some(digit) = r.b.get(i).map(|b| b.wrapping_sub(b'0')).filter(|digit| *digit < 10) {
+            n = n.wrapping_mul(10).wrapping_add(digit as u64);
+            i += 1;
+        }
+        (i, n)
+    };
     let negative = r.peek() == b'-';
     let first = r.i + negative as usize;
-    let (mut n, mut i) = (0u64, first);
-    while let Some(digit) = r.b.get(i).map(|b| b.wrapping_sub(b'0')).filter(|digit| *digit < 10) {
-        n = n.wrapping_mul(10).wrapping_add(digit as u64);
-        i += 1;
-    }
-    let plain = matches!(i - first, 1..=18) && !matches!(r.b.get(i), Some(b'.' | b'e' | b'E'));
-    if plain && (r.b[first] != b'0' || (i - first == 1 && !negative)) {
-        r.i = i;
-        return Ok(if negative { Number::from(-(n as i64)) } else { Number::from(n) });
+    let (whole, n) = digits(first, 0);
+    let well_formed = whole - first == 1 || (whole > first && r.b[first] != b'0');
+    match r.b.get(whole) {
+        Some(b'.') if well_formed && !KEEPS_TEXT => {
+            let (end, n) = digits(whole + 1, n);
+            let places = end - whole - 1;
+            if places > 0 && end - first <= 16 && !matches!(r.b.get(end), Some(b'e' | b'E')) {
+                r.i = end;
+                let n = n as f64 / TENS[places];
+                return Number::from_f64(if negative { -n } else { n }).ok_or(Fallback);
+            }
+        }
+        Some(b'.' | b'e' | b'E') => {}
+        // `-0` is a float to serde_json.
+        _ if well_formed && whole - first <= 18 && !(negative && n == 0) => {
+            r.i = whole;
+            return Ok(if negative { Number::from(-(n as i64)) } else { Number::from(n) });
+        }
+        _ => {}
     }
     r.number()?.parse().map_err(|_| Fallback)
 }
@@ -1403,6 +1438,15 @@ mod tests {
             // Every kind of number, at and past the ends of the integers.
             "[0,-0,-1,7,18446744073709551615,18446744073709551616,-9223372036854775808,-9223372036854775809]".into(),
             "[0.0,-0.0,1.5,-2.5e3,1e16,1E-7,0.1,5e-324,1.7976931348623157e308,123456789012345678901234567890]".into(),
+            // Fractions around the digits one division reads, and what is no number.
+            "[0.5,-12.25,123456789012345.6,12345678901234.5,0.123456789012345,0.1234567890123456,9007199254740993.5]".into(),
+            "[0.3,2.675,1.005,4.35,-0.000001,100.00,0.30000000000000004,1.5e3,1.5E-3,-0.0e0]".into(),
+            "[1.]".into(),
+            "[.5]".into(),
+            "[-.5]".into(),
+            "[00.5]".into(),
+            "[-01]".into(),
+            "[1.5e]".into(),
             "[1e400]".into(),
             "[01]".into(),
             "[-]".into(),
@@ -1462,6 +1506,31 @@ mod tests {
     }
 
     const LINE: &str = r#"{"id":"l\u00e9 \ud83c\udfb4 \"1\"","qty":3,"price":2.5,"note":null,"extra":{"a":[1,2.50,-0,1e3,"x",true,null]},"type":"sealed-box","unknown":[{"x":"\u0041"}]}"#;
+
+    /// Decimals of every length are the float serde_json reads, to the bit.
+    #[test]
+    fn a_fraction_is_the_float_serde_json_reads() {
+        let mut state = 7u64;
+        for _ in 0..20_000 {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let digits = (state >> 8) % 10u64.pow((state % 18) as u32 + 1);
+            let text = digits.to_string();
+            let point = (state >> 40) as usize % (text.len() + 3);
+            let text = match point {
+                0 => format!("0.{text}"),
+                _ if point < text.len() => format!("{}.{}", &text[..point], &text[point..]),
+                _ => format!("-0.{}{text}", "0".repeat(point - text.len())),
+            };
+            let bits = |value: Option<Value>| value.and_then(|v| v.as_f64()).map(f64::to_bits);
+            assert_eq!(bits(fast(&text)), bits(serde_json::from_str(&text).ok()), "{text}");
+        }
+    }
+
+    /// Whether a `Number` is its text is known from its size.
+    #[test]
+    fn a_number_s_size_tells_whether_it_keeps_its_text() {
+        assert_eq!(KEEPS_TEXT, "0.10".parse::<Number>().unwrap().to_string() == "0.10");
+    }
 
     /// An object whose first key serde_json keeps for its own features is serde_json's to read: with
     /// `raw_value` (feature `types`) it reads one as the JSON text its member holds.
