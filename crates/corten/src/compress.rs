@@ -927,7 +927,7 @@ pub(crate) struct BesideCoding(bool);
 
 impl BesideCoding {
     pub(crate) fn of(lines: &HeaderMap) -> Self {
-        Self(!blocks_buffered_coding(lines))
+        Self(!blocks_coding(lines))
     }
 }
 
@@ -953,12 +953,15 @@ pub(crate) fn finish(
     let headers = res.headers();
     let essence = crate::response::content_type(headers).map_or("", response_type);
     if essence == "text/event-stream" {
+        if blocks_coding(headers) {
+            return finish_unencoded(res, pending.as_deref());
+        }
         return stream(res, accepts.streamed(), pending.as_deref());
     }
     // A `Media::stream`: a chunk at a time as it comes, never collected, when its type is worth
     // it. Only a body of no stated size can be one, so a buffered answer pays one size check.
     if http_body::Body::size_hint(res.body()).exact().is_none() && res.extensions().get::<crate::answer::Streamed>().is_some() {
-        if !varies_as(essence, headers) || headers.contains_key(header::CONTENT_ENCODING) {
+        if !compressible(essence) || blocks_coding(headers) {
             return finish_unencoded(res, pending.as_deref());
         }
         // One whose length is too small to be worth it keeps it, as a buffered body does.
@@ -970,7 +973,7 @@ pub(crate) fn finish(
         return stream(res, accepts.streamed(), pending.as_deref());
     }
     if !compressible(essence)
-        || given.map_or_else(|| blocks_buffered_coding(headers), |given| !given.0)
+        || given.map_or_else(|| blocks_coding(headers), |given| !given.0)
         || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
     {
         return finish_unencoded(res, pending.as_deref());
@@ -1094,11 +1097,8 @@ fn encode_buffered(
 /// streamed `Media`, one chunk at a time. Each is flushed, so the client can use it at once, and
 /// a body that ends ends its coding too (zstd's frame, gzip's trailer), so a decoder that checks
 /// for the end takes it as whole; one that fails is cut where it failed, without that end.
+/// The caller has asked [`blocks_coding`].
 fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMatch>) -> Response {
-    let headers = res.headers();
-    if headers.contains_key(header::CONTENT_ENCODING) || forbids_transform(headers) {
-        return finish_unencoded(res, pending);
-    }
     vary(res.headers_mut());
     // A body of stated size Corten does not hold (an app's own `Body::new`, or what the tag stage
     // read from one) goes out as a buffered one does: uncoded, with its length and its trailer
@@ -1113,8 +1113,6 @@ fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMat
     // Budget refusal leaves the stream unencoded. Once a coder is available, settle the
     // condition with that selection before wrapping or pulling the body.
     if pending.is_some_and(|pending| crate::assets::finish_match(pending, &mut res, true)) {
-        // Unlike buffered coding, the stream path did not reject a middleware-added range.
-        res.headers_mut().remove(header::CONTENT_RANGE);
         return res;
     }
     let (mut parts, body) = res.into_parts();
@@ -1300,16 +1298,14 @@ pub(crate) fn supports(content_type: &str) -> bool {
     compressible(crate::api::media_type(content_type))
 }
 
-/// [`varies`], for a media type already read from its `Content-Type`.
-fn varies_as(essence: &str, headers: &HeaderMap) -> bool {
-    compressible(essence) && !forbids_transform(headers)
-}
-
 fn forbids_transform(headers: &HeaderMap) -> bool {
     crate::cache::no_transform(headers.get_all(header::CACHE_CONTROL).iter())
 }
 
-fn blocks_buffered_coding(headers: &HeaderMap) -> bool {
+/// Whether a line of an answer keeps it as it is, held or streamed: it is coded already, forbids a
+/// transform, or is a range, whose positions count the bytes of the whole as it would be sent
+/// (RFC 9110 §14.4), so coding a part of it alone would make them wrong.
+fn blocks_coding(headers: &HeaderMap) -> bool {
     // In a small response with one line per field there's no quoted directive
     // continuing on a later line. Find the three possible blockers in one pass.
     if headers.keys_len() <= crate::response::APP_HEADERS && headers.len() == headers.keys_len() {
@@ -2277,9 +2273,9 @@ mod tests {
             for cookie in ["a=1", "b=2"] {
                 headers.append(header::SET_COOKIE, HeaderValue::from_static(cookie));
             }
-            assert!(!blocks_buffered_coding(&headers));
+            assert!(!blocks_coding(&headers));
             headers.insert(&name, HeaderValue::from_static(value));
-            assert!(blocks_buffered_coding(&headers), "{name}");
+            assert!(blocks_coding(&headers), "{name}");
         }
     }
 
@@ -2587,6 +2583,44 @@ mod tests {
                 assert_eq!(res.status(), StatusCode::NOT_MODIFIED, "{kind}, {lines:?}");
                 assert_eq!(res.headers().get(header::VARY), full.headers().get(header::VARY), "304: {kind}, {lines:?}");
                 assert_eq!(res.headers().contains_key(header::VARY), compress, "304: {kind}, {lines:?}");
+            }
+        }
+    }
+
+    /// A range's positions count the bytes of the whole answer as it is sent, and a client joins the
+    /// part to bytes it has, so a part goes out as it is, streamed or held (#3874).
+    #[tokio::test]
+    async fn a_range_is_not_compressed_streamed_or_held() {
+        use crate::{response::IntoResponse, Media};
+        let part = Bytes::from("sku,price\n".repeat(400));
+        let offers = if cfg!(feature = "compress") { &["gzip", "zstd", "gzip, deflate, br, zstd"][..] } else { &["gzip"] };
+        for (offer, kind) in offers.iter().flat_map(|offer| ["text/csv", "text/event-stream"].map(|kind| (*offer, kind))) {
+            let chunks = || futures_util::stream::iter([part.slice(..1_500), part.slice(1_500..)].map(Ok::<_, std::io::Error>));
+            for how in ["stream", "stream_sized", "held"] {
+                for (status, range) in [
+                    (StatusCode::PARTIAL_CONTENT, Some("bytes 0-3999/5600")),
+                    (StatusCode::RANGE_NOT_SATISFIABLE, Some("bytes */5600")),
+                    (StatusCode::OK, None),
+                ] {
+                    let case = format!("{how} {kind}, {status}, for {offer}");
+                    let mut res = match how {
+                        "stream" => Media::stream(kind, chunks()).into_response(),
+                        "stream_sized" => Media::stream_sized(kind, part.len() as u64, chunks()).into_response(),
+                        _ => Media::new(kind, part.clone()).into_response(),
+                    };
+                    *res.status_mut() = status;
+                    if let Some(range) = range {
+                        res.headers_mut().insert(header::CONTENT_RANGE, HeaderValue::from_static(range));
+                    }
+                    let res = finish(res, negotiate(&accept(offer)), None, None, 0);
+                    assert_eq!(res.headers().contains_key(header::CONTENT_ENCODING), range.is_none(), "{case}");
+                    assert_eq!(res.headers().get(header::CONTENT_RANGE).map(|line| line.to_str().unwrap()), range, "{case}");
+                    if range.is_some() {
+                        let length = res.headers().get(header::CONTENT_LENGTH).map(|line| line.to_str().unwrap());
+                        assert_eq!(length, (how == "stream_sized").then_some("4000"), "{case}");
+                        assert_eq!(res.into_body().collect().await.unwrap().to_bytes(), part, "{case}");
+                    }
+                }
             }
         }
     }

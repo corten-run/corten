@@ -1937,9 +1937,9 @@ impl Media {
     /// [`Media::stream`] of `length` bytes, sent as its `Content-Length`, so the client shows
     /// how much is left. The stream must make exactly that many: one that makes more, or ends
     /// with fewer, ends the connection there and is logged, as a failed chunk is. A compressed
-    /// one is sent without the length, which is the uncompressed size (one under a kilobyte is
-    /// not compressed, and keeps it); a `HEAD` gets the headers without the body, and the
-    /// stream is never pulled.
+    /// one is sent without the length, which is the uncompressed size; one under a kilobyte, or
+    /// one with a `Content-Range`, is not compressed, and keeps it. A `HEAD` gets the headers
+    /// without the body, and the stream is never pulled.
     pub fn stream_sized<S, E>(media_type: &'static str, length: u64, chunks: S) -> Self
     where
         S: futures_util::Stream<Item = Result<bytes::Bytes, E>> + Send + 'static,
