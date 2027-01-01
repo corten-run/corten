@@ -360,8 +360,8 @@ jobs:
       && needs.scope.outputs.bench_only != 'true'
     runs-on: ubuntu-26.04
     env:
-      # With four jobs and cached dependencies, one codegen unit for the corten test harness passed
-      # the runner's 16 GB (measured 17.2 GB, OOM-killed); 32 peaked at 12.3 GB. Opt-level and LTO stay.
+      # One codegen unit for the corten test harness takes several GB more than 32 (measured 17.2
+      # against 12.3 when the harness was smaller). Opt-level and LTO stay.
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "32"
     steps:
       - uses: actions/checkout@v7
@@ -371,6 +371,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The build fills the runner's memory and 2,897 MiB of swap (measured with rustc 1.101.0). The
+      # image comes with 3,071, and running out shuts the runner down. Most of it is one compiler
+      # process, the corten library's test harness, so neither fewer jobs nor LTO off makes it fit.
+      - name: Add swap for the corten test harness
+        run: |
+          sudo fallocate -l 8G /swap-rust-release
+          sudo chmod 600 /swap-rust-release
+          sudo mkswap /swap-rust-release
+          sudo swapon /swap-rust-release
+          free -m
       # Every test program. The doc tests run in rust-checks alone: thin LTO links each of them on
       # its own, which took eight minutes here.
       - run: cargo test --locked --release --workspace --all-features --all-targets
