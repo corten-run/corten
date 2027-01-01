@@ -5,6 +5,56 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Proa, FastAPI, Astro, Vue, bootsnap and Rust locks, 2027-01-01
+
+These [comparison apps](../../CONTRIBUTING.md#comparison-apps) take the releases available on
+January 1 without the three-day wait. All times below are UTC.
+
+- **Proa** 0.4.7 to [0.4.8](https://github.com/proa-labs/proa/releases/tag/proa-v0.4.8), including
+  its Axum adapter, core, macros, stream and framework core, with rsjs and rsjs_macros 0.4.3
+  (January 1, 03:00 to 03:04). Proa can now stream independent sections in order for clients
+  without JavaScript. Catalog uses ordinary Axum routes and `RouteResponse::ssr` with a synchronous
+  template, not Proa's `.page()` routes or Suspense.
+- **FastAPI** 0.170.8 to [0.170.9](https://github.com/fastapi/fastapi/releases/tag/0.170.9)
+  (December 31, 15:00): dependency caches no longer keep overrides and apps alive. The server
+  uses one app without dependency overrides. The release declares the same dependencies.
+- **Astro** 7.5.5 to [7.5.8](https://github.com/withastro/astro/releases/tag/astro%407.5.8),
+  with @astrojs/internal-helpers 0.14.2, @astrojs/vite-plugin-astro 0.1.10 and @astrojs/runtime
+  0.1.9 (December 31, 15:43 to 22:34). The intervening patches fix middleware rewrites for
+  actions and endpoints, and how Astro removes slot wrappers. The app calls `next()` without
+  rewriting the URL and renders Astro templates without a UI framework integration.
+- **Vue** 3.5.48 to [3.5.49](https://github.com/vuejs/core/blob/v3.5.49/CHANGELOG.md) in Nuxt,
+  with the matching compiler, reactivity, runtime, server renderer and shared packages
+  (January 1, 01:38 to 01:41). This includes fixes to resolving type imports with TypeScript
+  7.1, which the app uses, and to hydration of selects and reactive styles. Nuxt stays at 4.7.1.
+- **bootsnap** 1.27.1 to [1.27.2](https://github.com/rails/bootsnap/releases/tag/v1.27.2) in both
+  Rails locks (December 31, 12:48). It fixes cache reads, including YAML and paths through
+  symlinks. Fullstack precompiles the cache and loads bootsnap at startup. Live installs the
+  gem with `require: false` and does not load its setup.
+
+The seven Rust comparison locks move only versions, checksums and references to those versions:
+
+- All seven take smallvec 1.16.8, syn 3.0.15 and ryu 1.0.24 (December 31, 14:37, 18:52 and
+  20:24). All but axum + Maud take thiserror and thiserror-impl 2.0.30 (January 1, 00:15).
+- axum + Maud, Fullstack Leptos and both Topcoat apps take async-compression 0.4.59 and
+  compression-codecs 0.4.53 (January 1, 09:19). Those four and ntex take adler32furious 0.1.3
+  (December 31, 14:58).
+- Both Leptos apps take async-trait 0.1.96 and anyhow 1.0.106 (January 1, 00:30 and 04:25).
+  Proa takes jiff and jiff-static 1.2.0 and jiff-core 1.1.2 (December 31, 23:58 to 23:59).
+
+Still held:
+
+- leptos_axum 0.8.10 requires tower-http 0.6 in both Leptos apps. Axum 0.8.9 and Topcoat
+  0.12.1 require tokio-tungstenite 0.29. Live Topcoat still asks for base64 0.22, like topcoat-core.
+- Axum 0.8.9 pins matchit 0.8.4 in axum + Maud, both Leptos apps and Proa. crypto-common 0.1.7
+  pins generic-array 0.14.7 in both Leptos and both Topcoat apps. Proa's oxc_allocator 0.160.0
+  pins allocator-api2 0.2.21.
+- Nuxt's build still uses glob 14 through @vercel/nft, tar 7 through @mapbox/node-pre-gyp and
+  minimatch 10 through readdir-glob. The Vue update changes none of those requirements.
+
+No lock adds a package or install script. These inputs apply to future builds only. Saved results
+keep their measured versions; no performance difference was measured.
+
 ## Proa, SvelteKit, nitro, FastAPI and Rust locks, 2026-12-31
 
 Comparison apps take new releases without the 72-hour wait
