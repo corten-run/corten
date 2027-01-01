@@ -2447,6 +2447,47 @@ mod tests {
         assert_eq!(to_vec(&small).capacity(), 128);
     }
 
+    /// A `Value` is written as serde_json writes it: every kind, text with every byte JSON escapes at
+    /// each place in a word, and numbers at the ends of their kinds.
+    #[test]
+    fn a_serde_json_value_writes_what_serde_json_writes() {
+        use serde_json::{Map, Number, Value, json};
+        let same = |value: &Value| {
+            assert_eq!(value.to_json(), serde(value), "{value:?}");
+            assert_eq!(json!([value, { "k": value }]).to_json(), serde(&json!([value, { "k": value }])), "{value:?}");
+            if let Value::Object(members) = value {
+                assert_eq!(members.to_json(), serde(members));
+            }
+        };
+        for value in [json!(null), json!(true), json!(false), json!([]), json!({}), json!([[], {}, [{}]]), json!("")] {
+            same(&value);
+        }
+        for n in [0, 9, 10, 99, 100, 12_345, i64::MAX as u64, u64::MAX] {
+            same(&json!(n));
+        }
+        for n in [-1, -9, -10, -100, i64::MIN] {
+            same(&json!(n));
+        }
+        for n in [0.0, -0.0, 1.5, -2.5e-7, 2.0, 1e16, 5e-324, f64::MAX, f64::NAN] {
+            same(&json!(n));
+        }
+        for text in ["0", "-0", "-0.0", "1e5", "18446744073709551616", "-9223372036854775809", "0.1000"] {
+            let number: Number = text.parse().unwrap();
+            assert_eq!(number.to_json(), serde(&number), "{text}");
+            same(&Value::Number(number));
+        }
+        for b in (0..0x80u8).chain([0xe9]) {
+            for at in 0..18 {
+                let mut text = "a".repeat(at);
+                text.push(b as char);
+                text.push_str("tail");
+                same(&json!({ (text.as_str()): text }));
+            }
+        }
+        let members: Map<String, Value> = [("z", json!(1)), ("a", json!([1, "é"])), ("", json!(null))].map(|(k, v)| (k.to_owned(), v)).into_iter().collect();
+        same(&Value::Object(members));
+    }
+
     /// Two 10 MB values in a row do not start the next value past the ceiling, as two of a derived
     /// type would: other routes write `Value` too. A steady large value grows from the ceiling.
     #[test]
@@ -2550,8 +2591,8 @@ mod tests {
         problem_body(rejection.unwrap_err()).await
     }
 
-    /// Every limit `Json<Value>` holds a body to, a whole `Value` (which serde_json reads once)
-    /// and a `Value` field (which the reader finds the end of first) alike, through the stages'
+    /// Every limit `Json<Value>` holds a body to, a whole `Value` and
+    /// a `Value` field alike, through the stages'
     /// reader and the planned write's: nesting to 127 levels (serde_json's recursion limit), the
     /// body limit, the content type, trailing text, text that does not parse, and the 100 levels
     /// the reader follows before it gives the text to serde_json. Each answer, value or refusal, is
@@ -2626,12 +2667,12 @@ mod tests {
                 }
             }
         }
-        // The reader takes a whole `Value` serde_json accepts, and leaves one it refuses (too deep, or
-        // with trailing text) to the fallback. These hold with the walk or without it; the Request
-        // Cost `json-value` row counts that the value is read once.
+        // The reader takes a whole `Value`, and leaves one too deep for it or with trailing text to
+        // serde_json.
         let body = r#"{"a":[1,{"b":"c"}]}"#;
         assert!(super::read::fast::<serde_json::Value>(body).is_some());
-        assert!(super::read::fast::<serde_json::Value>(&deep(129)).is_none());
+        assert!(super::read::fast::<serde_json::Value>(&deep(100)).is_some());
+        assert!(super::read::fast::<serde_json::Value>(&deep(101)).is_none());
         assert!(super::read::fast::<serde_json::Value>(r#"{"a":1} x"#).is_none());
     }
 

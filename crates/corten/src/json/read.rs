@@ -922,7 +922,7 @@ impl FromJson for serde_json::Map<String, Value> {
 
 /// A `Value`'s object. One whose first key is a name serde_json keeps for itself gives up: with its
 /// feature `raw_value` or `arbitrary_precision`, it reads such an object as something else.
-fn any_object(r: &mut Reader<'_>) -> R<Value> {
+fn any_object(r: &mut Reader<'_>, slot: &mut Value) -> R<()> {
     r.level()?;
     let mut out = serde_json::Map::new();
     if r.object()? {
@@ -932,14 +932,76 @@ fn any_object(r: &mut Reader<'_>) -> R<Value> {
         }
         loop {
             r.eat(b':')?;
-            out.insert(key, Value::__read(r)?);
+            any(r, out.entry(key).or_insert(Value::Null))?;
             if !r.more()? {
                 break;
             }
             key = r.string()?;
         }
     }
-    Ok(Value::Object(out))
+    *slot = Value::Object(out);
+    Ok(())
+}
+
+/// A `Value`'s array.
+fn any_array(r: &mut Reader<'_>, slot: &mut Value) -> R<()> {
+    r.level()?;
+    let mut out = Vec::new();
+    if r.array()? {
+        loop {
+            out.push(Value::Null);
+            any(r, out.last_mut().expect("just pushed"))?;
+            if !r.more_items()? {
+                break;
+            }
+        }
+    }
+    *slot = Value::Array(out);
+    Ok(())
+}
+
+/// A number as serde_json holds it: digits alone (at most 18, which any of its integers has room for)
+/// are read in one pass, and any other number goes through serde_json's own parser.
+#[inline(always)]
+fn any_number(r: &mut Reader<'_>) -> R<Number> {
+    let negative = r.peek() == b'-';
+    let first = r.i + negative as usize;
+    let (mut n, mut i) = (0u64, first);
+    while let Some(digit) = r.b.get(i).map(|b| b.wrapping_sub(b'0')).filter(|digit| *digit < 10) {
+        n = n.wrapping_mul(10).wrapping_add(digit as u64);
+        i += 1;
+    }
+    let plain = matches!(i - first, 1..=18) && !matches!(r.b.get(i), Some(b'.' | b'e' | b'E'));
+    if plain && (r.b[first] != b'0' || (i - first == 1 && !negative)) {
+        r.i = i;
+        return Ok(if negative { Number::from(-(n as i64)) } else { Number::from(n) });
+    }
+    r.number()?.parse().map_err(|_| Fallback)
+}
+
+/// Any value, made where it is kept: one returned and then moved there is written a field at a time and
+/// read back at once as a whole, which the processor waits for.
+fn any(r: &mut Reader<'_>, slot: &mut Value) -> R<()> {
+    r.ws();
+    match r.peek() {
+        b'"' => *slot = Value::String(r.string()?),
+        b'{' => return any_object(r, slot),
+        b'[' => return any_array(r, slot),
+        b'n' => {
+            r.word(b"null")?;
+            *slot = Value::Null;
+        }
+        b't' => {
+            r.word(b"true")?;
+            *slot = Value::Bool(true);
+        }
+        b'f' => {
+            r.word(b"false")?;
+            *slot = Value::Bool(false);
+        }
+        _ => *slot = Value::Number(any_number(r)?),
+    }
+    Ok(())
 }
 
 macro_rules! by_serde {
@@ -1013,34 +1075,9 @@ impl FromJson for Value {
 
     /// As serde_json reads one, by the readers a derived type's fields use.
     fn __read(r: &mut Reader<'_>) -> R<Self> {
-        r.ws();
-        Ok(match r.peek() {
-            b'"' => Value::String(r.string()?),
-            b'n' => {
-                r.word(b"null")?;
-                Value::Null
-            }
-            b't' => {
-                r.word(b"true")?;
-                Value::Bool(true)
-            }
-            b'f' => {
-                r.word(b"false")?;
-                Value::Bool(false)
-            }
-            b'[' => Value::Array(Vec::__read(r)?),
-            b'{' => any_object(r)?,
-            _ => {
-                let text = r.number()?;
-                // Plain digits that fit are serde_json's unsigned integer; any other number goes
-                // through serde_json's own parser, so the Number is the one it would make.
-                Value::Number(if text.len() <= 19 && text.bytes().all(|b| b.is_ascii_digit()) {
-                    text.parse::<u64>().map(Number::from).map_err(|_| Fallback)?
-                } else {
-                    text.parse::<Number>().map_err(|_| Fallback)?
-                })
-            }
-        })
+        let mut out = Value::Null;
+        any(r, &mut out)?;
+        Ok(out)
     }
 }
 
@@ -1361,13 +1398,23 @@ mod tests {
             r#"["\ud800"]"#.into(),
             r#"{"a":"\udc00"}"#.into(),
             r#"{"a":"\ud83d\ude00"}"#.into(),
+            // Keys with an escape, and an escape after plain text.
+            r#"{"\u00e9\n":{"a\\b":"plain text and then \u00e9 and more\t"}}"#.into(),
+            // Every kind of number, at and past the ends of the integers.
+            "[0,-0,-1,7,18446744073709551615,18446744073709551616,-9223372036854775808,-9223372036854775809]".into(),
+            "[0.0,-0.0,1.5,-2.5e3,1e16,1E-7,0.1,5e-324,1.7976931348623157e308,123456789012345678901234567890]".into(),
+            "[1e400]".into(),
+            "[01]".into(),
+            "[-]".into(),
+            "[nul]".into(),
         ];
         texts.extend([99, 100, 101, 127, 128, 129, 300].map(deep));
         for text in &texts {
-            let rejected = serde_json::from_str::<Value>(text).is_err();
-            assert_eq!(same::<Value>(text), !rejected, "taken whole by serde_json: {text:.40}");
-            assert_eq!(same::<Option<Value>>(text), !rejected, "{text:.40}");
-            assert_eq!(same::<Box<Value>>(text), !rejected, "{text:.40}");
+            // Past the reader's own depth, serde_json reads what it accepts.
+            let takes = serde_json::from_str::<Value>(text).is_ok() && !(101..128).contains(&text.find(']').unwrap_or(0));
+            assert_eq!(same::<Value>(text), takes, "{text:.40}");
+            assert_eq!(same::<Option<Value>>(text), takes, "{text:.40}");
+            assert_eq!(same::<Box<Value>>(text), takes, "{text:.40}");
             same::<Vec<Value>>(&format!("[{text}]"));
             same::<BTreeMap<String, Value>>(&format!(r#"{{"v":{text}}}"#));
         }
@@ -1415,6 +1462,36 @@ mod tests {
     }
 
     const LINE: &str = r#"{"id":"l\u00e9 \ud83c\udfb4 \"1\"","qty":3,"price":2.5,"note":null,"extra":{"a":[1,2.50,-0,1e3,"x",true,null]},"type":"sealed-box","unknown":[{"x":"\u0041"}]}"#;
+
+    /// An object whose first key serde_json keeps for its own features is serde_json's to read: with
+    /// `raw_value` (feature `types`) it reads one as the JSON text its member holds.
+    #[test]
+    fn a_key_serde_json_keeps_for_itself_is_read_by_serde_json() {
+        for name in ["RawValue", "Number", "other"] {
+            for member in [r#""[1]""#, r#""1e5""#, "1", "{}"] {
+                let text = format!(r#"{{"$serde_json::private::{name}":{member}}}"#);
+                assert!(!same::<Value>(&text), "{text}");
+                assert!(!same::<Value>(&format!("[{text}]")), "{text}");
+                same::<Value>(&format!(r#"{{"a":1,"$serde_json::private::{name}":{member}}}"#));
+            }
+        }
+    }
+
+    /// Every byte of a document deleted, or replaced by one that matters to JSON: a `Value` of it is
+    /// serde_json's, or the error is.
+    #[test]
+    fn a_broken_document_gets_serde_json_s_answer() {
+        let text = r#"{"a":[1,-2.5e3,true,null],"b\n":{"c":"d\u00e9\"","e":{}},"f":[[],"g"]}"#;
+        let (mut taken, mut cases) = (0, 0);
+        for at in 0..text.len() {
+            let (before, after) = (&text[..at], &text[at + 1..]);
+            for c in ["", "\"", "\\", ",", ":", "{", "}", "[", "]", "0", "-", ".", "e", "+", " ", "x", "n", "\u{1}", "é"] {
+                cases += 1;
+                taken += same::<Value>(&format!("{before}{c}{after}")) as usize;
+            }
+        }
+        assert!(cases > 1000 && taken > 100, "{cases} cases, {taken} read by the reader");
+    }
 
     #[test]
     fn values_are_serde_json_s() {
