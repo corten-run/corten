@@ -1,3 +1,4 @@
-- A streamed answer with a `Content-Range`, such as an app's own `206` from `Media::stream`, is sent
-  uncompressed, as a held one is. It was compressed, so a resumed download could be corrupt
+- A streamed answer with a `Content-Range`, such as an app's own `206` from `Media::stream`, is no
+  longer compressed, which could corrupt a resumed download. A held range of a compressible type
+  now sends `Vary: accept-encoding`
   ([#3874 A streamed Media answer that carries Content-Range is gzip- or zstd-coded and keeps its range, so a resumed download gets compressed bytes labelled as a slice of the file](https://github.com/corten-run/corten/issues/3874)).
