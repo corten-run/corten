@@ -59,14 +59,14 @@ passes, and commit both with the reports.
 
 | Group | What it measures | Measured commit | Date (UTC) | Result |
 |---|---|---|---|---|
-| catalog-page | Lean HTML rendering from memory and an HTTP upstream | `cf73f7e97ea5` | 2026-12-24 | [Report](catalog-page/report.md) |
-| localized-marketplace | Localized HTML and neutral JSON under production load | `60b9ea013ff8` | 2026-12-30 | [Report](localized-marketplace/report.md) |
+| catalog-page | Lean HTML rendering from memory and an HTTP upstream | `c996d50ee7c0` | 2027-01-01 | [Report](catalog-page/report.md) |
+| localized-marketplace | Localized HTML and neutral JSON under production load | `c996d50ee7c0` | 2027-01-01 | [Report](localized-marketplace/report.md) |
 | hardening | Bounded HTTP resilience, directly and through a deployed edge | `2c95a9b3685a` | 2026-12-20 | [Report](hardening/report.md) |
-| json-api | JSON API throughput, request latency, and server cost | `60b9ea013ff8` | 2026-12-30 | [Report](json-api/report.md) |
+| json-api | JSON API throughput, request latency, and server cost | `c996d50ee7c0` | 2027-01-01 | [Report](json-api/report.md) |
 | mixed-production | Mixed production journeys and steady operation rates | `2c95a9b3685a` | 2026-12-20 | [Report](mixed-production/report.md) |
 | fullstack-browser | Native Marketplace journeys across browser profiles | `12de6b2574ff` | 2026-12-13 | [Report](fullstack-browser/report.md) |
-| client-heavy | Mounting and updating interactive browser screens | `28736569ef79` | 2026-12-31 | [Report](client-heavy/report.md) |
-| live-delivery | Updates to 1,000 and 10,000 clients, and every client reconnecting at once | `60b9ea013ff8` | 2026-12-30 | [Report](live-delivery/report.md) |
+| client-heavy | Mounting and updating interactive browser screens | `c996d50ee7c0` | 2027-01-01 | [Report](client-heavy/report.md) |
+| live-delivery | Updates to 1,000 and 10,000 clients, and every client reconnecting at once | `c996d50ee7c0` | 2027-01-01 | [Report](live-delivery/report.md) |
 | recoverable-live | Missed updates, expired history and slow readers in a browser, pass or fail | `ba28a7d6c1c4` | 2026-12-22 | [Report](recoverable-live/report.md) |
 
 <!-- End group index -->

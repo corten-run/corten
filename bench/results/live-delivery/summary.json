@@ -2,10 +2,10 @@
   "schema": "benchmark-publication/v1",
   "run": {
     "group": "live-delivery",
-    "commit": "60b9ea013ff8eb736268950fcb4b6776ce5aeced",
+    "commit": "c996d50ee7c0e63e1b0500f2c9967fac0bd16b9d",
     "size": "c-8",
     "region": "sfo2",
-    "startedAt": "2026-12-30T05:03:08Z",
+    "startedAt": "2027-01-01T05:08:39Z",
     "exitCode": 0,
     "cpuModel": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
     "architecture": "x86_64"
@@ -27,42 +27,42 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.565752236203,
+                "deliveredPerSecond": 9998.30201036585,
                 "delayMs": {
-                  "p50": 8.502333641052246,
-                  "p99": 18.157943725585938
+                  "p50": 8.663028717041016,
+                  "p99": 17.840675354003906
                 },
-                "cpuPercent": 15.730523529546666,
-                "cpuUsPerDelivery": 15.732779999999998,
-                "memory": 10739712,
+                "cpuPercent": 16.07635978718534,
+                "cpuUsPerDelivery": 16.07909,
+                "memory": 14077952,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.06176063511520124
+                "clientThreadBusy": 0.06261134252216655
               },
               {
                 "clients": 10000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 99842.51703781723,
+                "deliveredPerSecond": 100021.49926785273,
                 "delayMs": {
-                  "p50": 92.46621704101562,
-                  "p99": 237.0848846435547
+                  "p50": 89.48472595214844,
+                  "p99": 214.50230407714844
                 },
-                "cpuPercent": 99.95497299760626,
-                "cpuUsPerDelivery": 10.011263333810628,
-                "memory": 95653888,
+                "cpuPercent": 99.9836731742599,
+                "cpuUsPerDelivery": 9.996218203699234,
+                "memory": 120258560,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.3183454642598185
+                "clientThreadBusy": 0.27181438139988223
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 1059.723876953125,
-              "allMs": 1933.5960693359375,
+              "halfMs": 1067.239013671875,
+              "allMs": 1974.250732421875,
               "missed": 0
             }
           },
@@ -72,42 +72,42 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.412276126703,
+                "deliveredPerSecond": 9998.65594017384,
                 "delayMs": {
-                  "p50": 8.39245319366455,
-                  "p99": 18.155437469482422
+                  "p50": 8.555087089538574,
+                  "p99": 17.807979583740234
                 },
-                "cpuPercent": 15.481711541363277,
-                "cpuUsPerDelivery": 15.48417,
-                "memory": 10620928,
+                "cpuPercent": 15.873306245887337,
+                "cpuUsPerDelivery": 15.875439999999998,
+                "memory": 14032896,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.06354687932973808
+                "clientThreadBusy": 0.06248296146611717
               },
               {
                 "clients": 10000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 99808.23471995773,
+                "deliveredPerSecond": 99858.04918788698,
                 "delayMs": {
-                  "p50": 113.85833740234375,
-                  "p99": 246.5210723876953
+                  "p50": 111.3847427368164,
+                  "p99": 236.9899139404297
                 },
-                "cpuPercent": 99.94835097336336,
-                "cpuUsPerDelivery": 10.014038546398378,
-                "memory": 95526912,
+                "cpuPercent": 99.99139054442351,
+                "cpuUsPerDelivery": 10.013353090474022,
+                "memory": 119627776,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.22099774283247334
+                "clientThreadBusy": 0.21576841015083864
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 1174.6771240234375,
-              "allMs": 2050.35107421875,
+              "halfMs": 1065.786865234375,
+              "allMs": 1954.0281982421875,
               "missed": 0
             }
           },
@@ -117,42 +117,42 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.655005925331,
+                "deliveredPerSecond": 9998.421032353088,
                 "delayMs": {
-                  "p50": 9.047751426696777,
-                  "p99": 18.085065841674805
+                  "p50": 8.621956825256348,
+                  "p99": 18.017744064331055
                 },
-                "cpuPercent": 16.70480291167448,
-                "cpuUsPerDelivery": 16.70705,
-                "memory": 10620928,
+                "cpuPercent": 15.993469284141485,
+                "cpuUsPerDelivery": 15.995994999999997,
+                "memory": 13541376,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.06466361006674523
+                "clientThreadBusy": 0.06197403053272572
               },
               {
                 "clients": 10000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 99918.99970984642,
+                "deliveredPerSecond": 99826.18968908662,
                 "delayMs": {
-                  "p50": 94.18656158447266,
-                  "p99": 241.8552703857422
+                  "p50": 94.62825775146484,
+                  "p99": 232.29376220703125
                 },
-                "cpuPercent": 99.97667998267407,
-                "cpuUsPerDelivery": 10.005772703189098,
-                "memory": 95535104,
+                "cpuPercent": 99.99619629221598,
+                "cpuUsPerDelivery": 10.01703026066194,
+                "memory": 119738368,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.28902017188144036
+                "clientThreadBusy": 0.2915246492798696
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 1117.230712890625,
-              "allMs": 2063.940185546875,
+              "halfMs": 1125.3328857421875,
+              "allMs": 2047.7144775390625,
               "missed": 0
             }
           },
@@ -162,42 +162,42 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.10252111096,
+                "deliveredPerSecond": 9998.243838464366,
                 "delayMs": {
-                  "p50": 9.44968032836914,
-                  "p99": 18.518470764160156
+                  "p50": 8.49957275390625,
+                  "p99": 17.880020141601562
                 },
-                "cpuPercent": 17.44601902646971,
-                "cpuUsPerDelivery": 17.44933,
-                "memory": 10616832,
+                "cpuPercent": 15.710465503865429,
+                "cpuUsPerDelivery": 15.713225000000003,
+                "memory": 13975552,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.06218818964813686
+                "clientThreadBusy": 0.06504457322018696
               },
               {
                 "clients": 10000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 99704.65662438987,
+                "deliveredPerSecond": 100052.80757587268,
                 "delayMs": {
-                  "p50": 102.6705322265625,
-                  "p99": 247.2798614501953
+                  "p50": 100.87098693847656,
+                  "p99": 234.4425811767578
                 },
-                "cpuPercent": 99.96663161092198,
-                "cpuUsPerDelivery": 10.026275100421742,
-                "memory": 95531008,
+                "cpuPercent": 99.99186859539235,
+                "cpuUsPerDelivery": 9.993909318293328,
+                "memory": 119574528,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.2855994864763397
+                "clientThreadBusy": 0.22221522063680504
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 1062.897705078125,
-              "allMs": 1945.46630859375,
+              "halfMs": 1155.2706298828125,
+              "allMs": 2061.011962890625,
               "missed": 0
             }
           },
@@ -207,42 +207,42 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.242881800723,
+                "deliveredPerSecond": 9998.65627808301,
                 "delayMs": {
-                  "p50": 8.346074104309082,
-                  "p99": 18.268407821655273
+                  "p50": 8.010252952575684,
+                  "p99": 17.751441955566406
                 },
-                "cpuPercent": 15.397394020401931,
-                "cpuUsPerDelivery": 15.400100000000002,
-                "memory": 10620928,
+                "cpuPercent": 14.704628841253701,
+                "cpuUsPerDelivery": 14.706605,
+                "memory": 13885440,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.06687285213313869
+                "clientThreadBusy": 0.06287666348528774
               },
               {
                 "clients": 10000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 99932.47944228465,
+                "deliveredPerSecond": 99799.63300605232,
                 "delayMs": {
-                  "p50": 91.62599182128906,
-                  "p99": 239.61404418945312
+                  "p50": 97.12561798095703,
+                  "p99": 238.69598388671875
                 },
-                "cpuPercent": 99.97900588934185,
-                "cpuUsPerDelivery": 10.00465578831996,
-                "memory": 95543296,
+                "cpuPercent": 99.98103880505093,
+                "cpuUsPerDelivery": 10.01817700060957,
+                "memory": 120012800,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.28508674072230245
+                "clientThreadBusy": 0.2721050486672879
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 1242.932373046875,
-              "allMs": 2154.24267578125,
+              "halfMs": 1248.915771484375,
+              "allMs": 2228.3740234375,
               "missed": 0
             }
           }
@@ -257,43 +257,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.257861057731,
+                "deliveredPerSecond": 9998.32345012906,
                 "delayMs": {
-                  "p50": 13.557296752929688,
-                  "p99": 32.31156921386719
+                  "p50": 15.854146003723145,
+                  "p99": 36.6100959777832
                 },
-                "cpuPercent": 26.34667424350654,
-                "cpuUsPerDelivery": 26.351265,
-                "memory": 79200256,
+                "cpuPercent": 29.816420290214772,
+                "cpuUsPerDelivery": 29.82142,
+                "memory": 82497536,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.05750128013473409
+                "clientThreadBusy": 0.0579672003451577
               },
               {
                 "clients": 10000,
                 "published": 98,
                 "publishErrors": 0,
-                "deliveredPerSecond": 49068.45733743166,
+                "deliveredPerSecond": 48808.665220762596,
                 "delayMs": {
-                  "p50": 5898.8466796875,
-                  "p99": 10333.84765625
+                  "p50": 5220.53857421875,
+                  "p99": 10406.984375
                 },
-                "cpuPercent": 99.9424316984786,
-                "cpuUsPerDelivery": 20.36795879095998,
-                "memory": 303165440,
+                "cpuPercent": 99.92722165103203,
+                "cpuUsPerDelivery": 20.47325432872609,
+                "memory": 329883648,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.15750279063184885
+                "clientThreadBusy": 0.16636915671972693
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 4134.505859375,
-              "allMs": 5149.3857421875,
-              "missed": 58911
+              "halfMs": 4090.14013671875,
+              "allMs": 4473.64306640625,
+              "missed": 27369
             }
           },
           {
@@ -302,43 +302,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.477439354416,
+                "deliveredPerSecond": 9998.642522299595,
                 "delayMs": {
-                  "p50": 14.012619018554688,
-                  "p99": 31.77838706970215
+                  "p50": 15.088550567626953,
+                  "p99": 34.86979293823242
                 },
-                "cpuPercent": 26.861049619509785,
-                "cpuUsPerDelivery": 26.86514,
-                "memory": 79114240,
+                "cpuPercent": 28.14834340637944,
+                "cpuUsPerDelivery": 28.152165000000004,
+                "memory": 82141184,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.05361627510351601
+                "clientThreadBusy": 0.0633022487315111
               },
               {
                 "clients": 10000,
-                "published": 100,
+                "published": 96,
                 "publishErrors": 0,
-                "deliveredPerSecond": 49617.65531917996,
+                "deliveredPerSecond": 47685.9035390405,
                 "delayMs": {
-                  "p50": 4709.0986328125,
-                  "p99": 10152.9306640625
+                  "p50": 5553.55517578125,
+                  "p99": 10662.568359375
                 },
-                "cpuPercent": 99.94789206390382,
-                "cpuUsPerDelivery": 20.143614489834317,
-                "memory": 303308800,
+                "cpuPercent": 99.94119136681293,
+                "cpuUsPerDelivery": 20.958225376812035,
+                "memory": 329543680,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.16459927476430672
+                "clientThreadBusy": 0.16364182976456887
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 4854.02734375,
-              "allMs": 5889.0634765625,
-              "missed": 69649
+              "halfMs": 4389.23876953125,
+              "allMs": 5423.408203125,
+              "missed": 31039
             }
           },
           {
@@ -347,43 +347,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.249534466546,
+                "deliveredPerSecond": 9998.713035648974,
                 "delayMs": {
-                  "p50": 18.33719825744629,
-                  "p99": 36.97091293334961
+                  "p50": 14.243060111999512,
+                  "p99": 32.46628189086914
                 },
-                "cpuPercent": 32.1790411835707,
-                "cpuUsPerDelivery": 32.184675,
-                "memory": 79245312,
+                "cpuPercent": 27.603017132855584,
+                "cpuUsPerDelivery": 27.606569999999994,
+                "memory": 82755584,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.058986923557823985
+                "clientThreadBusy": 0.06147551141900959
               },
               {
                 "clients": 10000,
-                "published": 97,
+                "published": 94,
                 "publishErrors": 0,
-                "deliveredPerSecond": 47931.41256419259,
+                "deliveredPerSecond": 47212.562401302144,
                 "delayMs": {
-                  "p50": 5848.3408203125,
-                  "p99": 10715.53125
+                  "p50": 5556.3916015625,
+                  "p99": 10715.5205078125
                 },
-                "cpuPercent": 99.92577387626444,
-                "cpuUsPerDelivery": 20.8476588797457,
-                "memory": 303476736,
+                "cpuPercent": 99.91489457194731,
+                "cpuUsPerDelivery": 21.162777339361615,
+                "memory": 328138752,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.158797249467477
+                "clientThreadBusy": 0.16395554733798887
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 3434.75146484375,
-              "allMs": 5987.0048828125,
-              "missed": 61286
+              "halfMs": 4464.3251953125,
+              "allMs": 5771.04248046875,
+              "missed": 34053
             }
           },
           {
@@ -392,43 +392,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.216055302526,
+                "deliveredPerSecond": 9998.47997758197,
                 "delayMs": {
-                  "p50": 14.370521545410156,
-                  "p99": 37.779029846191406
+                  "p50": 13.742939949035645,
+                  "p99": 34.06318283081055
                 },
-                "cpuPercent": 28.180891787747253,
-                "cpuUsPerDelivery": 28.185919999999996,
-                "memory": 79265792,
+                "cpuPercent": 27.037614597177782,
+                "cpuUsPerDelivery": 27.041725,
+                "memory": 82423808,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.06461725667185599
+                "clientThreadBusy": 0.056692122737958546
               },
               {
                 "clients": 10000,
-                "published": 100,
+                "published": 90,
                 "publishErrors": 0,
-                "deliveredPerSecond": 49429.695297175516,
+                "deliveredPerSecond": 44835.86390446744,
                 "delayMs": {
-                  "p50": 4982.748046875,
-                  "p99": 10195.4755859375
+                  "p50": 5559.86962890625,
+                  "p99": 11114.4169921875
                 },
-                "cpuPercent": 99.9342981694297,
-                "cpuUsPerDelivery": 20.217461905968918,
-                "memory": 303439872,
+                "cpuPercent": 99.802795320199,
+                "cpuUsPerDelivery": 22.259590120277498,
+                "memory": 329314304,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.15808928999854238
+                "clientThreadBusy": 0.15405756869142073
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 4643.4443359375,
-              "allMs": 5081.0810546875,
-              "missed": 22336
+              "halfMs": 4478.27978515625,
+              "allMs": 5807.708984375,
+              "missed": 39375
             }
           },
           {
@@ -437,43 +437,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.503840383037,
+                "deliveredPerSecond": 9998.329531093226,
                 "delayMs": {
-                  "p50": 14.838695526123047,
-                  "p99": 32.518306732177734
+                  "p50": 13.50505256652832,
+                  "p99": 31.47450828552246
                 },
-                "cpuPercent": 28.591016687438593,
-                "cpuUsPerDelivery": 28.595295000000004,
-                "memory": 79204352,
+                "cpuPercent": 26.16475852820176,
+                "cpuUsPerDelivery": 26.169129999999996,
+                "memory": 82563072,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.059360906678075566
+                "clientThreadBusy": 0.056240637658738886
               },
               {
                 "clients": 10000,
-                "published": 95,
+                "published": 101,
                 "publishErrors": 0,
-                "deliveredPerSecond": 46650.88426311284,
+                "deliveredPerSecond": 50282.95009647522,
                 "delayMs": {
-                  "p50": 5956.88330078125,
-                  "p99": 10803.7666015625
+                  "p50": 5316.46728515625,
+                  "p99": 10176.7939453125
                 },
-                "cpuPercent": 99.93147444449382,
-                "cpuUsPerDelivery": 21.421131886991965,
-                "memory": 304099328,
+                "cpuPercent": 99.9440257097778,
+                "cpuUsPerDelivery": 19.876324980539234,
+                "memory": 329273344,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.15209808140764924
+                "clientThreadBusy": 0.15735007572345225
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 4433.64697265625,
-              "allMs": 5390.6201171875,
-              "missed": 28731
+              "halfMs": 4280.46240234375,
+              "allMs": 4735.17138671875,
+              "missed": 26806
             }
           }
         ]
@@ -487,43 +487,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.048150046254,
+                "deliveredPerSecond": 9998.639374655339,
                 "delayMs": {
-                  "p50": 13.08333969116211,
-                  "p99": 31.956157684326172
+                  "p50": 12.950532913208008,
+                  "p99": 31.11661720275879
                 },
-                "cpuPercent": 26.74841809090035,
-                "cpuUsPerDelivery": 26.753640000000004,
-                "memory": 237158400,
+                "cpuPercent": 26.566649782402664,
+                "cpuUsPerDelivery": 26.570265000000006,
+                "memory": 239235072,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.05933962595827958
+                "clientThreadBusy": 0.06464325051416449
               },
               {
                 "clients": 10000,
-                "published": 68,
+                "published": 64,
                 "publishErrors": 0,
-                "deliveredPerSecond": 33970.66756848429,
+                "deliveredPerSecond": 31723.25499969291,
                 "delayMs": {
-                  "p50": 6262.068359375,
-                  "p99": 13107.6376953125
+                  "p50": 7341.173828125,
+                  "p99": 13656.69140625
                 },
-                "cpuPercent": 99.87903310050335,
-                "cpuUsPerDelivery": 29.401551470588235,
-                "memory": 721997824,
+                "cpuPercent": 99.93508366237481,
+                "cpuUsPerDelivery": 31.502153125000007,
+                "memory": 736948224,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.12518347685454836
+                "clientThreadBusy": 0.1309717636556368
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 13459.8916015625,
-              "allMs": 23989.763671875,
-              "missed": 214566
+              "halfMs": 19079.890625,
+              "allMs": 30700.677734375,
+              "missed": 1246242
             }
           },
           {
@@ -532,43 +532,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.538625592666,
+                "deliveredPerSecond": 9998.159170927545,
                 "delayMs": {
-                  "p50": 11.732498168945312,
-                  "p99": 29.745283126831055
+                  "p50": 14.273791313171387,
+                  "p99": 32.378482818603516
                 },
-                "cpuPercent": 24.492810160258195,
-                "cpuUsPerDelivery": 24.49639,
-                "memory": 236093440,
+                "cpuPercent": 29.58605770972983,
+                "cpuUsPerDelivery": 29.591505,
+                "memory": 239828992,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.06408188613787803
+                "clientThreadBusy": 0.07091935582863451
               },
               {
                 "clients": 10000,
-                "published": 63,
+                "published": 69,
                 "publishErrors": 0,
-                "deliveredPerSecond": 31253.013998193248,
+                "deliveredPerSecond": 34006.35852892699,
                 "delayMs": {
-                  "p50": 7015.17529296875,
-                  "p99": 13765.0888671875
+                  "p50": 6731.19677734375,
+                  "p99": 13286.0166015625
                 },
-                "cpuPercent": 99.84475786100062,
-                "cpuUsPerDelivery": 31.94724126984127,
-                "memory": 715751424,
+                "cpuPercent": 99.94709280390222,
+                "cpuUsPerDelivery": 29.390707246376806,
+                "memory": 746704896,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.1252245777207089
+                "clientThreadBusy": 0.12898200043310473
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 15306.8828125,
-              "allMs": 31618.744140625,
-              "missed": 504158
+              "halfMs": 18468.3046875,
+              "allMs": 30546,
+              "missed": 854008
             }
           },
           {
@@ -577,133 +577,133 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.487419824512,
+                "deliveredPerSecond": 9998.476746065586,
                 "delayMs": {
-                  "p50": 13.405954360961914,
-                  "p99": 31.532106399536133
+                  "p50": 13.222477912902832,
+                  "p99": 32.09344482421875
                 },
-                "cpuPercent": 27.527225656528238,
-                "cpuUsPerDelivery": 27.53139,
-                "memory": 235094016,
+                "cpuPercent": 27.041395281286796,
+                "cpuUsPerDelivery": 27.045515,
+                "memory": 238776320,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.06579502783578053
-              },
-              {
-                "clients": 10000,
-                "published": 60,
-                "publishErrors": 0,
-                "deliveredPerSecond": 29679.058991430928,
-                "delayMs": {
-                  "p50": 6783.80322265625,
-                  "p99": 14136.451171875
-                },
-                "cpuPercent": 99.8400378705444,
-                "cpuUsPerDelivery": 33.63989333333333,
-                "memory": 709857280,
-                "missed": 0,
-                "repeated": 0,
-                "dropped": 0,
-                "clientThreadBusy": 0.12995678083648313
-              }
-            ],
-            "reconnect": {
-              "clients": 10000,
-              "back": 10000,
-              "halfMs": 16719.783203125,
-              "allMs": 35659.99609375,
-              "missed": 408561
-            }
-          },
-          {
-            "levels": [
-              {
-                "clients": 1000,
-                "published": 200,
-                "publishErrors": 0,
-                "deliveredPerSecond": 9998.66786298266,
-                "delayMs": {
-                  "p50": 13.762404441833496,
-                  "p99": 31.572513580322266
-                },
-                "cpuPercent": 28.425427839032462,
-                "cpuUsPerDelivery": 28.429215000000006,
-                "memory": 235663360,
-                "missed": 0,
-                "repeated": 0,
-                "dropped": 0,
-                "clientThreadBusy": 0.0632137104459319
-              },
-              {
-                "clients": 10000,
-                "published": 68,
-                "publishErrors": 0,
-                "deliveredPerSecond": 33920.41191677618,
-                "delayMs": {
-                  "p50": 6466.24267578125,
-                  "p99": 13145.6630859375
-                },
-                "cpuPercent": 99.8776452531817,
-                "cpuUsPerDelivery": 29.444702941176466,
-                "memory": 709611520,
-                "missed": 0,
-                "repeated": 0,
-                "dropped": 0,
-                "clientThreadBusy": 0.13373070510515275
-              }
-            ],
-            "reconnect": {
-              "clients": 10000,
-              "back": 10000,
-              "halfMs": 14827.5732421875,
-              "allMs": 25410.6328125,
-              "missed": 267340
-            }
-          },
-          {
-            "levels": [
-              {
-                "clients": 1000,
-                "published": 200,
-                "publishErrors": 0,
-                "deliveredPerSecond": 9996.856413024496,
-                "delayMs": {
-                  "p50": 12.291269302368164,
-                  "p99": 31.588491439819336
-                },
-                "cpuPercent": 25.370177156247962,
-                "cpuUsPerDelivery": 25.378154999999996,
-                "memory": 235253760,
-                "missed": 0,
-                "repeated": 0,
-                "dropped": 0,
-                "clientThreadBusy": 0.06629744505633355
+                "clientThreadBusy": 0.06852668385569433
               },
               {
                 "clients": 10000,
                 "published": 67,
                 "publishErrors": 0,
-                "deliveredPerSecond": 33384.85323913803,
+                "deliveredPerSecond": 33084.526625431055,
                 "delayMs": {
-                  "p50": 6260.82080078125,
-                  "p99": 13251.828125
+                  "p50": 6566.3046875,
+                  "p99": 13441.8544921875
                 },
-                "cpuPercent": 99.8533685474301,
-                "cpuUsPerDelivery": 29.909782089552245,
-                "memory": 721354752,
+                "cpuPercent": 99.96592430046205,
+                "cpuUsPerDelivery": 30.215310447761194,
+                "memory": 746545152,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.12377177959199644
+                "clientThreadBusy": 0.12731823005242382
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 23443.896484375,
-              "allMs": 36276.4375,
-              "missed": 1449820
+              "halfMs": 16798.77734375,
+              "allMs": 31802.564453125,
+              "missed": 604807
+            }
+          },
+          {
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.27058613884,
+                "delayMs": {
+                  "p50": 12.917895317077637,
+                  "p99": 32.88865280151367
+                },
+                "cpuPercent": 26.44590061819007,
+                "cpuUsPerDelivery": 26.450475,
+                "memory": 238333952,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.06661635850533909
+              },
+              {
+                "clients": 10000,
+                "published": 68,
+                "publishErrors": 0,
+                "deliveredPerSecond": 33696.77462349392,
+                "delayMs": {
+                  "p50": 6213.4248046875,
+                  "p99": 13274.2705078125
+                },
+                "cpuPercent": 99.96683871667824,
+                "cpuUsPerDelivery": 29.666589705882352,
+                "memory": 737382400,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.12262702571845777
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 18522.025390625,
+              "allMs": 40275.71484375,
+              "missed": 478563
+            }
+          },
+          {
+            "levels": [
+              {
+                "clients": 1000,
+                "published": 200,
+                "publishErrors": 0,
+                "deliveredPerSecond": 9998.432686685737,
+                "delayMs": {
+                  "p50": 14.262377738952637,
+                  "p99": 33.65102767944336
+                },
+                "cpuPercent": 29.545558559377405,
+                "cpuUsPerDelivery": 29.55019,
+                "memory": 239185920,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.06901784169594723
+              },
+              {
+                "clients": 10000,
+                "published": 66,
+                "publishErrors": 0,
+                "deliveredPerSecond": 32652.660035775047,
+                "delayMs": {
+                  "p50": 6584.96142578125,
+                  "p99": 13430.580078125
+                },
+                "cpuPercent": 99.88665399869278,
+                "cpuUsPerDelivery": 30.590663636363637,
+                "memory": 740610048,
+                "missed": 0,
+                "repeated": 0,
+                "dropped": 0,
+                "clientThreadBusy": 0.13318917124260082
+              }
+            ],
+            "reconnect": {
+              "clients": 10000,
+              "back": 10000,
+              "halfMs": 17052.69921875,
+              "allMs": 23764.794921875,
+              "missed": 351541
             }
           }
         ]
@@ -717,43 +717,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.027431179515,
+                "deliveredPerSecond": 9998.459677795694,
                 "delayMs": {
-                  "p50": 12.213153839111328,
-                  "p99": 24.548721313476562
+                  "p50": 11.966290473937988,
+                  "p99": 24.523963928222656
                 },
-                "cpuPercent": 21.997889908712086,
-                "cpuUsPerDelivery": 22.00223,
-                "memory": 50913280,
+                "cpuPercent": 21.407457053866253,
+                "cpuUsPerDelivery": 21.410755,
+                "memory": 55644160,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.059695903851759394
+                "clientThreadBusy": 0.06144302907517318
               },
               {
                 "clients": 10000,
-                "published": 200,
+                "published": 199,
                 "publishErrors": 0,
-                "deliveredPerSecond": 99248.18136723996,
+                "deliveredPerSecond": 99234.63788578409,
                 "delayMs": {
-                  "p50": 306.36553955078125,
-                  "p99": 1307.32177734375
+                  "p50": 275.3955078125,
+                  "p99": 575.3712158203125
                 },
-                "cpuPercent": 99.97408217776722,
-                "cpuUsPerDelivery": 10.073139960906817,
-                "memory": 494944256,
+                "cpuPercent": 99.97250004350236,
+                "cpuUsPerDelivery": 10.074355303091602,
+                "memory": 511725568,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.15729723854151556
+                "clientThreadBusy": 0.16040931263316116
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 1998.2327880859375,
-              "allMs": 3225.30908203125,
-              "missed": 138563
+              "halfMs": 2049.223876953125,
+              "allMs": 3131.013427734375,
+              "missed": 113014
             }
           },
           {
@@ -762,43 +762,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.451565801899,
+                "deliveredPerSecond": 9998.293942113032,
                 "delayMs": {
-                  "p50": 11.608142852783203,
-                  "p99": 24.360292434692383
+                  "p50": 11.458857536315918,
+                  "p99": 24.767501831054688
                 },
-                "cpuPercent": 20.91751055952501,
-                "cpuUsPerDelivery": 20.920749999999998,
-                "memory": 51044352,
+                "cpuPercent": 20.540635050792204,
+                "cpuUsPerDelivery": 20.544140000000002,
+                "memory": 56455168,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.06077659425489047
+                "clientThreadBusy": 0.06182090176390207
               },
               {
                 "clients": 10000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 99264.20905071888,
+                "deliveredPerSecond": 99504.70231778633,
                 "delayMs": {
-                  "p50": 300.1002502441406,
-                  "p99": 855.0864868164062
+                  "p50": 258.8694152832031,
+                  "p99": 528.14599609375
                 },
-                "cpuPercent": 99.97200077711116,
-                "cpuUsPerDelivery": 10.071303819691003,
-                "memory": 489181184,
+                "cpuPercent": 99.95454890885186,
+                "cpuUsPerDelivery": 10.045208576136318,
+                "memory": 516349952,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.1636707177749388
+                "clientThreadBusy": 0.1696023476178046
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 2113.76806640625,
-              "allMs": 3605.045654296875,
-              "missed": 141468
+              "halfMs": 1896.677001953125,
+              "allMs": 3440.07958984375,
+              "missed": 73707
             }
           },
           {
@@ -807,43 +807,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.540097162833,
+                "deliveredPerSecond": 9997.972815531015,
                 "delayMs": {
-                  "p50": 11.912757873535156,
-                  "p99": 24.647151947021484
+                  "p50": 10.838022232055664,
+                  "p99": 23.23088836669922
                 },
-                "cpuPercent": 21.52950144304728,
-                "cpuUsPerDelivery": 21.532645,
-                "memory": 51716096,
+                "cpuPercent": 18.98554549933806,
+                "cpuUsPerDelivery": 18.989395,
+                "memory": 55431168,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.06031858290711984
+                "clientThreadBusy": 0.06159272109554335
               },
               {
                 "clients": 10000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 99245.46932196741,
+                "deliveredPerSecond": 99720.09469268979,
                 "delayMs": {
-                  "p50": 265.243408203125,
-                  "p99": 591.25146484375
+                  "p50": 239.12423706054688,
+                  "p99": 467.0594787597656
                 },
-                "cpuPercent": 99.97081312329344,
-                "cpuUsPerDelivery": 10.073085835180335,
-                "memory": 490012672,
+                "cpuPercent": 99.979229140455,
+                "cpuUsPerDelivery": 10.025986181477645,
+                "memory": 515137536,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.18202532590008788
+                "clientThreadBusy": 0.15813153256085657
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 2122.88671875,
-              "allMs": 3592.739501953125,
-              "missed": 175410
+              "halfMs": 2180.00341796875,
+              "allMs": 3457.693359375,
+              "missed": 130738
             }
           },
           {
@@ -852,43 +852,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.470188568317,
+                "deliveredPerSecond": 9998.509756115738,
                 "delayMs": {
-                  "p50": 11.299983978271484,
-                  "p99": 24.465789794921875
+                  "p50": 11.410592079162598,
+                  "p99": 24.38085174560547
                 },
-                "cpuPercent": 20.143307982227086,
-                "cpuUsPerDelivery": 20.14639,
-                "memory": 53526528,
+                "cpuPercent": 20.2925654621125,
+                "cpuUsPerDelivery": 20.29559,
+                "memory": 56098816,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.06348014764589394
+                "clientThreadBusy": 0.05955685402396684
               },
               {
                 "clients": 10000,
-                "published": 145,
+                "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 72023.32931380392,
+                "deliveredPerSecond": 99579.02439825995,
                 "delayMs": {
-                  "p50": 2863.4033203125,
-                  "p99": 5925.220703125
+                  "p50": 257.19525146484375,
+                  "p99": 558.0452880859375
                 },
-                "cpuPercent": 99.96651255360037,
-                "cpuUsPerDelivery": 13.879740565456045,
-                "memory": 487731200,
+                "cpuPercent": 99.97605568584882,
+                "cpuUsPerDelivery": 10.039870975839346,
+                "memory": 510509056,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.15667639467950012
+                "clientThreadBusy": 0.1485731871214233
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 1926.0469970703125,
-              "allMs": 3263.730224609375,
-              "missed": 124318
+              "halfMs": 1970.306884765625,
+              "allMs": 2914.651611328125,
+              "missed": 118157
             }
           },
           {
@@ -897,43 +897,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.250749041306,
+                "deliveredPerSecond": 9998.564858492653,
                 "delayMs": {
-                  "p50": 11.97751235961914,
-                  "p99": 24.38890838623047
+                  "p50": 11.658942222595215,
+                  "p99": 24.219907760620117
                 },
-                "cpuPercent": 21.599536038052534,
-                "cpuUsPerDelivery": 21.603315,
-                "memory": 52674560,
+                "cpuPercent": 20.8112678598705,
+                "cpuUsPerDelivery": 20.814255000000003,
+                "memory": 56840192,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.05682349881903972
+                "clientThreadBusy": 0.05948761346456081
               },
               {
                 "clients": 10000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 100370.15913120288,
+                "deliveredPerSecond": 99595.8394827838,
                 "delayMs": {
-                  "p50": 252.2175750732422,
-                  "p99": 535.6920166015625
+                  "p50": 275.8399658203125,
+                  "p99": 620.0895385742188
                 },
-                "cpuPercent": 99.97229179791938,
-                "cpuUsPerDelivery": 9.960359997759555,
-                "memory": 489504768,
+                "cpuPercent": 99.9896602428915,
+                "cpuUsPerDelivery": 10.039541888712707,
+                "memory": 514015232,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.17180001734475026
+                "clientThreadBusy": 0.16119730005556038
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 1763.150634765625,
-              "allMs": 2510.9775390625,
-              "missed": 73790
+              "halfMs": 2165.378662109375,
+              "allMs": 3624.6875,
+              "missed": 171747
             }
           }
         ]
@@ -947,43 +947,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.493288552052,
+                "deliveredPerSecond": 9998.44956042358,
                 "delayMs": {
-                  "p50": 7.394560813903809,
-                  "p99": 17.27391815185547
+                  "p50": 8.418740272521973,
+                  "p99": 17.134021759033203
                 },
-                "cpuPercent": 14.179108295581235,
-                "cpuUsPerDelivery": 14.181245000000002,
-                "memory": 13365248,
+                "cpuPercent": 15.989450547882466,
+                "cpuUsPerDelivery": 15.991930000000002,
+                "memory": 16142336,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.05676436713985356
+                "clientThreadBusy": 0.0594319309665675
               },
               {
                 "clients": 10000,
-                "published": 98,
+                "published": 144,
                 "publishErrors": 0,
-                "deliveredPerSecond": 48848.2241248985,
+                "deliveredPerSecond": 71750.3250914299,
                 "delayMs": {
-                  "p50": 6134.8212890625,
-                  "p99": 10236.6611328125
+                  "p50": 3786.5849609375,
+                  "p99": 5690.57470703125
                 },
-                "cpuPercent": 99.66888969483374,
-                "cpuUsPerDelivery": 20.403789795918367,
-                "memory": 103694336,
+                "cpuPercent": 99.57738820349871,
+                "cpuUsPerDelivery": 13.878318750000002,
+                "memory": 127864832,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.2099012304220983
+                "clientThreadBusy": 0.4022936296391331
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 2090.389892578125,
-              "allMs": 36893.8203125,
-              "missed": 611429
+              "halfMs": 2562.2216796875,
+              "allMs": 42203.3984375,
+              "missed": 724393
             }
           },
           {
@@ -992,43 +992,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.309517321626,
+                "deliveredPerSecond": 9998.20755734277,
                 "delayMs": {
-                  "p50": 6.934906005859375,
-                  "p99": 16.663633346557617
+                  "p50": 7.963770866394043,
+                  "p99": 17.314119338989258
                 },
-                "cpuPercent": 12.95740420291338,
-                "cpuUsPerDelivery": 12.959595000000002,
-                "memory": 13070336,
+                "cpuPercent": 15.232119240498351,
+                "cpuUsPerDelivery": 15.234850000000002,
+                "memory": 16216064,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.05787697231845759
+                "clientThreadBusy": 0.0575233666517025
               },
               {
                 "clients": 10000,
-                "published": 159,
+                "published": 109,
                 "publishErrors": 0,
-                "deliveredPerSecond": 79024.90890943645,
+                "deliveredPerSecond": 54069.59846969323,
                 "delayMs": {
-                  "p50": 1507.6851806640625,
-                  "p99": 4151.078125
+                  "p50": 4649.244140625,
+                  "p99": 9238.6962890625
                 },
-                "cpuPercent": 99.50306595558371,
-                "cpuUsPerDelivery": 12.591354716981131,
-                "memory": 103415808,
+                "cpuPercent": 99.64760122331649,
+                "cpuUsPerDelivery": 18.42950642201835,
+                "memory": 127905792,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.49718932956077616
+                "clientThreadBusy": 0.21253113162159168
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 2381.26416015625,
-              "allMs": 31739.970703125,
-              "missed": 618053
+              "halfMs": 2371.986572265625,
+              "allMs": 32676.087890625,
+              "missed": 547433
             }
           },
           {
@@ -1037,43 +1037,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.498522477168,
+                "deliveredPerSecond": 9998.564520589662,
                 "delayMs": {
-                  "p50": 7.5592360496521,
-                  "p99": 17.30198097229004
+                  "p50": 7.156051158905029,
+                  "p99": 16.630403518676758
                 },
-                "cpuPercent": 14.476651036970548,
-                "cpuUsPerDelivery": 14.478825,
-                "memory": 13062144,
+                "cpuPercent": 13.391497402135597,
+                "cpuUsPerDelivery": 13.393419999999997,
+                "memory": 16003072,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.058338866319660176
+                "clientThreadBusy": 0.05836624531679737
               },
               {
                 "clients": 10000,
-                "published": 141,
+                "published": 133,
                 "publishErrors": 0,
-                "deliveredPerSecond": 70474.51866923348,
+                "deliveredPerSecond": 66263.0495932003,
                 "delayMs": {
-                  "p50": 2957.916015625,
-                  "p99": 5929.48583984375
+                  "p50": 3360.487060546875,
+                  "p99": 6799.04541015625
                 },
-                "cpuPercent": 99.56517541865378,
-                "cpuUsPerDelivery": 14.127826241134752,
-                "memory": 103395328,
+                "cpuPercent": 99.61511575470965,
+                "cpuUsPerDelivery": 15.033282706766917,
+                "memory": 127815680,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.4452384335911261
+                "clientThreadBusy": 0.38771036641671075
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 2074.56591796875,
-              "allMs": 19190.732421875,
-              "missed": 419090
+              "halfMs": 2282.941162109375,
+              "allMs": 28820.3125,
+              "missed": 456971
             }
           },
           {
@@ -1082,43 +1082,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.43785706711,
+                "deliveredPerSecond": 9998.680180715155,
                 "delayMs": {
-                  "p50": 7.082218170166016,
-                  "p99": 16.85938262939453
+                  "p50": 7.932656764984131,
+                  "p99": 17.170005798339844
                 },
-                "cpuPercent": 13.488687544993166,
-                "cpuUsPerDelivery": 13.490794999999999,
-                "memory": 13045760,
+                "cpuPercent": 15.04800367329613,
+                "cpuUsPerDelivery": 15.04999,
+                "memory": 15822848,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.05800964852352861
+                "clientThreadBusy": 0.06144442254208263
               },
               {
                 "clients": 10000,
-                "published": 135,
+                "published": 144,
                 "publishErrors": 0,
-                "deliveredPerSecond": 66985.14756066777,
+                "deliveredPerSecond": 71890.33098376688,
                 "delayMs": {
-                  "p50": 2906.20068359375,
-                  "p99": 6598.37109375
+                  "p50": 3110.62548828125,
+                  "p99": 5575.28076171875
                 },
-                "cpuPercent": 99.58615398883197,
-                "cpuUsPerDelivery": 14.866900740740741,
-                "memory": 103387136,
+                "cpuPercent": 99.58020495918196,
+                "cpuUsPerDelivery": 13.851682638888889,
+                "memory": 127934464,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.33875141767679057
+                "clientThreadBusy": 0.43008264237493044
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 2589.489501953125,
-              "allMs": 21036.521484375,
-              "missed": 509286
+              "halfMs": 1882.5069580078125,
+              "allMs": 28765.6171875,
+              "missed": 472602
             }
           },
           {
@@ -1127,43 +1127,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.177722629976,
+                "deliveredPerSecond": 9998.174863672917,
                 "delayMs": {
-                  "p50": 7.221375942230225,
-                  "p99": 16.96750259399414
+                  "p50": 8.035786628723145,
+                  "p99": 17.09246063232422
                 },
-                "cpuPercent": 13.721584091048022,
-                "cpuUsPerDelivery": 13.724085,
-                "memory": 13058048,
+                "cpuPercent": 15.321518103600587,
+                "cpuUsPerDelivery": 15.324315000000002,
+                "memory": 16314368,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.05674864827954875
+                "clientThreadBusy": 0.058359475050728214
               },
               {
                 "clients": 10000,
-                "published": 139,
+                "published": 131,
                 "publishErrors": 0,
-                "deliveredPerSecond": 69276.3506507675,
+                "deliveredPerSecond": 65085.92208152479,
                 "delayMs": {
-                  "p50": 2880.236572265625,
-                  "p99": 6106.26708984375
+                  "p50": 3418.703857421875,
+                  "p99": 6978.41455078125
                 },
-                "cpuPercent": 99.57688446640078,
-                "cpuUsPerDelivery": 14.373864028776982,
-                "memory": 103395328,
+                "cpuPercent": 99.6210588609917,
+                "cpuUsPerDelivery": 15.306083969465648,
+                "memory": 128163840,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.4262304626335379
+                "clientThreadBusy": 0.4175302690684139
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 2072.232177734375,
-              "allMs": 25334.712890625,
-              "missed": 397569
+              "halfMs": 2174.299072265625,
+              "allMs": 32042.1015625,
+              "missed": 546762
             }
           }
         ]
@@ -1177,43 +1177,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.54122383389,
+                "deliveredPerSecond": 9997.894053594473,
                 "delayMs": {
-                  "p50": 10.65764331817627,
-                  "p99": 20.700685501098633
+                  "p50": 9.355133056640625,
+                  "p99": 19.948593139648438
                 },
-                "cpuPercent": 19.657916931543497,
-                "cpuUsPerDelivery": 19.660784999999997,
-                "memory": 20938752,
+                "cpuPercent": 17.302470424932213,
+                "cpuUsPerDelivery": 17.306115,
+                "memory": 24440832,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.060496862393920825
+                "clientThreadBusy": 0.05896244614545678
               },
               {
                 "clients": 10000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 99277.24946202322,
+                "deliveredPerSecond": 99901.51919023854,
                 "delayMs": {
-                  "p50": 117.7193374633789,
-                  "p99": 313.58587646484375
+                  "p50": 128.1300048828125,
+                  "p99": 271.03265380859375
                 },
-                "cpuPercent": 99.96863467428066,
-                "cpuUsPerDelivery": 10.069641858130037,
-                "memory": 200757248,
+                "cpuPercent": 99.96928056979128,
+                "cpuUsPerDelivery": 10.0067828177291,
+                "memory": 224862208,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.18766235817150775
+                "clientThreadBusy": 0.18486765809353836
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 1272.2698974609375,
-              "allMs": 2332.988525390625,
-              "missed": 134238
+              "halfMs": 1372.93310546875,
+              "allMs": 2311.5546875,
+              "missed": 138107
             }
           },
           {
@@ -1222,43 +1222,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.369106024795,
+                "deliveredPerSecond": 9998.274544271233,
                 "delayMs": {
-                  "p50": 9.522794723510742,
-                  "p99": 20.728681564331055
+                  "p50": 9.523026466369629,
+                  "p99": 20.322010040283203
                 },
-                "cpuPercent": 17.85565245739357,
-                "cpuUsPerDelivery": 17.858565,
-                "memory": 20963328,
+                "cpuPercent": 17.738903702485118,
+                "cpuUsPerDelivery": 17.741965,
+                "memory": 24559616,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.05998396502902838
+                "clientThreadBusy": 0.06032631752522472
               },
               {
                 "clients": 10000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 99929.5449715043,
+                "deliveredPerSecond": 99767.00064834874,
                 "delayMs": {
-                  "p50": 115.9312744140625,
-                  "p99": 278.7601013183594
+                  "p50": 118.26307678222656,
+                  "p99": 266.9190673828125
                 },
-                "cpuPercent": 99.97525563765367,
-                "cpuUsPerDelivery": 10.004574289431861,
-                "memory": 200785920,
+                "cpuPercent": 99.97087133889939,
+                "cpuUsPerDelivery": 10.02043468173101,
+                "memory": 225009664,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.1993460118175111
+                "clientThreadBusy": 0.19339729380100576
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 1207.1663818359375,
-              "allMs": 2145.54638671875,
-              "missed": 120445
+              "halfMs": 1380.403076171875,
+              "allMs": 2337.157958984375,
+              "missed": 136086
             }
           },
           {
@@ -1267,43 +1267,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.682232673973,
+                "deliveredPerSecond": 9998.064602148992,
                 "delayMs": {
-                  "p50": 9.335633277893066,
-                  "p99": 20.749794006347656
+                  "p50": 9.07701301574707,
+                  "p99": 20.002370834350586
                 },
-                "cpuPercent": 17.266024439848398,
-                "cpuUsPerDelivery": 17.2683,
-                "memory": 20955136,
+                "cpuPercent": 16.843729437175806,
+                "cpuUsPerDelivery": 16.84699,
+                "memory": 23945216,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.058932211567413136
+                "clientThreadBusy": 0.05881955868315925
               },
               {
                 "clients": 10000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 99936.76942233423,
+                "deliveredPerSecond": 100033.37336501277,
                 "delayMs": {
-                  "p50": 113.39533996582031,
-                  "p99": 270.84033203125
+                  "p50": 122.01350402832031,
+                  "p99": 275.0854797363281
                 },
-                "cpuPercent": 99.96929731681409,
-                "cpuUsPerDelivery": 10.003254847506868,
-                "memory": 200740864,
+                "cpuPercent": 99.96794842181119,
+                "cpuUsPerDelivery": 9.993459688401904,
+                "memory": 225087488,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.18887538270856322
+                "clientThreadBusy": 0.18969858768133901
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 1366.9371337890625,
-              "allMs": 2313.319091796875,
-              "missed": 138846
+              "halfMs": 1356.0087890625,
+              "allMs": 2482.3359375,
+              "missed": 133258
             }
           },
           {
@@ -1312,43 +1312,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9997.968051965348,
+                "deliveredPerSecond": 9998.359281739731,
                 "delayMs": {
-                  "p50": 10.059769630432129,
-                  "p99": 21.076072692871094
+                  "p50": 9.048871040344238,
+                  "p99": 19.871118545532227
                 },
-                "cpuPercent": 18.747949739812174,
-                "cpuUsPerDelivery": 18.75176,
-                "memory": 20955136,
+                "cpuPercent": 16.796493716376617,
+                "cpuUsPerDelivery": 16.799249999999997,
+                "memory": 24002560,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.058362155813255
+                "clientThreadBusy": 0.05952650513335701
               },
               {
                 "clients": 10000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 99932.38553355148,
+                "deliveredPerSecond": 99774.49695982136,
                 "delayMs": {
-                  "p50": 121.67515563964844,
-                  "p99": 292.0374755859375
+                  "p50": 120.76953125,
+                  "p99": 267.16619873046875
                 },
-                "cpuPercent": 99.95968965520578,
-                "cpuUsPerDelivery": 10.00273225956816,
-                "memory": 200785920,
+                "cpuPercent": 99.96521761222324,
+                "cpuUsPerDelivery": 10.01911517053087,
+                "memory": 224882688,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.1944888055203999
+                "clientThreadBusy": 0.19597109929173898
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 1356.8753662109375,
-              "allMs": 2287.77587890625,
-              "missed": 131629
+              "halfMs": 1275.596435546875,
+              "allMs": 2150.954345703125,
+              "missed": 126430
             }
           },
           {
@@ -1357,43 +1357,43 @@
                 "clients": 1000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 9998.32900926762,
+                "deliveredPerSecond": 9998.461559716294,
                 "delayMs": {
-                  "p50": 9.936243057250977,
-                  "p99": 20.708999633789062
+                  "p50": 10.118109703063965,
+                  "p99": 20.37651252746582
                 },
-                "cpuPercent": 18.463219297548363,
-                "cpuUsPerDelivery": 18.466305,
-                "memory": 20946944,
+                "cpuPercent": 18.762863001424606,
+                "cpuUsPerDelivery": 18.76575,
+                "memory": 24330240,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.05882604564211691
+                "clientThreadBusy": 0.06489537004635273
               },
               {
                 "clients": 10000,
                 "published": 200,
                 "publishErrors": 0,
-                "deliveredPerSecond": 99864.11576062239,
+                "deliveredPerSecond": 99800.6682805381,
                 "delayMs": {
-                  "p50": 118.74002838134766,
-                  "p99": 290.3752136230469
+                  "p50": 132.8459930419922,
+                  "p99": 277.71282958984375
                 },
-                "cpuPercent": 99.97534472729708,
-                "cpuUsPerDelivery": 10.011138031496852,
-                "memory": 200798208,
+                "cpuPercent": 99.96605776393213,
+                "cpuUsPerDelivery": 10.016571981555185,
+                "memory": 224804864,
                 "missed": 0,
                 "repeated": 0,
                 "dropped": 0,
-                "clientThreadBusy": 0.1935068501824593
+                "clientThreadBusy": 0.1882696480994769
               }
             ],
             "reconnect": {
               "clients": 10000,
               "back": 10000,
-              "halfMs": 1313.6614990234375,
-              "allMs": 2384.49755859375,
-              "missed": 134356
+              "halfMs": 1349.625,
+              "allMs": 2252.099853515625,
+              "missed": 138030
             }
           }
         ]
