@@ -1,5 +1,5 @@
 //! The matching rules Corten relies on, checked against matchit itself, not a second matcher.
-//! Keep these observations with the exact dependency pin (docs/design.md#choice-matchit).
+//! Keep these observations with the exact dependency pin (docs/design/048-matchit.md).
 
 #[test]
 fn parameters_are_nonempty_and_suffixes_are_matched() {
@@ -124,7 +124,7 @@ fn ambiguous_prefix_suffix_combinations_conflict_in_either_order() {
 /// segments) but a hand-written `Route` with text before a parameter can: 0.9.2 refuses a
 /// parameter route beside an earlier one with a parameter prefix, and accepts the same two in the
 /// other order (0.8.6 accepts both orders). Neither path's segment is shared, so the refusal is
-/// not an ambiguity (docs/design.md#choice-matchit).
+/// not an ambiguity (docs/design/048-matchit.md).
 #[test]
 fn a_prefixed_parameter_conflicts_with_a_later_leading_parameter_in_one_order_only() {
     for (prefixed, leading, paths) in [

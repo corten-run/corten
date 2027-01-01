@@ -1,6 +1,6 @@
 // TypeScript 7 parses through its native API rather than createSourceFile(). Keep the
 // source virtual so checks of fixture text never write files or read an app's config.
-// Its calls changed between 7.0 and 7.1, so the compiler is pinned exactly: docs/design.md#choice-handlers-checked-where-called.
+// Its calls changed between 7.0 and 7.1, so the compiler is pinned exactly: docs/design/005-handlers-checked-where-called.md.
 import { resolve, basename } from "node:path";
 import { API } from "typescript/sync";
 import { createFileSystem } from "typescript/fs";

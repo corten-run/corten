@@ -496,7 +496,7 @@ export const OWN = ["get", "post", "unstaged", "pipeline", "get-browser", "page-
   "post-chunked", "post-chunked-extensions", "close", "switch", "get-10", "options-star", "connect-tunnel", "connect-portless",
   "empty-leading-lines", "long-method-head", "short-method-head", "post-long-many-fields", "post-long-method-byte", "many-request-fields"];
 
-/** The two connections intentionally differ before a request line (docs/design.md#choice-own-http1).
+/** The two connections intentionally differ before a request line (docs/design/078-own-http1.md).
  * @type {Readonly<Record<string, Pick<Case, "status" | "body">>>} */
 const ownAnswer = {
   "empty-leading-lines": { status: 400, body: "" },
@@ -552,7 +552,7 @@ const historicalCases = {
   },
   "text-planned": { configuration: "planned-text", request: get("/baseline11?a=1&b=2"), body: "3" },
   "text-planned-cookie": { configuration: "planned-text", request: get("/baseline11?a=1&b=2", ["Cookie: probe=1"]), body: "3" },
-  // A route that names one stage it goes without (docs/design.md#choice-fixed-stages), each counted
+  // A route that names one stage it goes without (docs/design/028-fixed-stages.md), each counted
   // against the same route keeping it on a commit without words (probe/src/words.rs): an API
   // handler that waits once, without the deadline; a short answer to a browser's coding offer,
   // without compression; the `get` and `post` requests to an API that names an allowed origin,
@@ -851,7 +851,7 @@ export function recorded(name, bytes, expected = cases[name], { live = false } =
     return { why, bytes: why ? bytes : masked(bytes) };
   }
   // An HTTP/1.1 quiet wait behind a FIN: a build that probes the client sends one `100 Continue`
-  // ahead of its 503 (docs/design.md#own-http1-fin-probe); one that does not sends none.
+  // ahead of its 503 (docs/design/078-own-http1.md#own-http1-half-close); one that does not sends none.
   const probed = expected?.quiet === "1.1" && bytes.subarray(0, CONTINUE.length).equals(Buffer.from(CONTINUE));
   const interim = expected?.discardUpload || probed ? Buffer.from(CONTINUE) : undefined;
   if (interim && !bytes.subarray(0, interim.length).equals(interim)) return { bytes, why: "not one exact 100 Continue before the final answer" };

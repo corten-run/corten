@@ -5,6 +5,25 @@ import { presentIn, scan } from "./docs.mjs";
 const present = presentIn(["README.md", "docs/guide/app.md", "docs/brand/logo dark.svg", "bench/browser/gen/src/bench.js", "bench/browser/README.md"]);
 const found = (/** @type {string} */ file, /** @type {string} */ text) => scan(file, text, present);
 
+test("design headings and sub-anchors resolve locally and on main, even beside a rich heading", () => {
+  const name = "001-example.md";
+  const file = "docs/design/" + name;
+  const paths = presentIn([file, "docs/design.md"]);
+  const anchors = (/** @type {string} */ path) =>
+    scan(path, path === file ? '# <a id="choice-example"></a>**Title.**\n\n<a id="detail"></a>' : "## Choices", paths).anchors;
+  const check = (/** @type {string} */ link) => scan(file, `[see](${link})`, paths, anchors).problems;
+  const url = "https://github.com/corten-run/corten/blob/main/" + file;
+  for (const link of ["#detail", "../design.md#choices", name, name + "#detail", url + "#detail"]) {
+    assert.deepEqual(check(link), []);
+  }
+  for (const link of ["#missing", "../design.md#detail", url + "#missing"]) {
+    assert.match(check(link).join(), /has no #/);
+  }
+  assert.match(check(url.replace("001-", "002-")).join(), /does not have/);
+  assert.match(check(url + "#choice-example").join(), /redundant Choice fragment/);
+  assert.match(check("../design.md" + "#choice-example").join(), /instead of the index/);
+});
+
 test("a link to a file or folder the repository has passes, from where the page is", () => {
   const text = [
     "[code](gen/src/bench.js) and [folder](gen/src) and [slash](gen/src/)",

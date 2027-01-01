@@ -1,6 +1,6 @@
 // Declarative shadow DOM, and Chromium's out-of-order streaming (Declarative Partial Updates), as
 // ways to place a slow part streamed later without a script, the evidence for the design's choice
-// of whole pages (docs/design.md#choice-whole-pages). Three layouts, in Chromium (with and without
+// of whole pages (docs/design/007-whole-pages.md). Three layouts, in Chromium (with and without
 // its experimental web platform features), Firefox and WebKit:
 //
 // - "page": the whole page in the shadow root, a named slot where the part goes. Whether the

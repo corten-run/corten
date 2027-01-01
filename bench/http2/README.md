@@ -2,7 +2,7 @@
 
 **HTTP/2 stays at the proxy, and an HTTP/2 path in `corten::serve` is not planned** (2026-12-22,
 [#1739 HTTP/2 in corten::serve: an opt-in path that passes the combined bounds suite and the shipping checks](https://github.com/corten-run/corten/issues/1739)).
-[Choice 25](../../docs/design.md#choice-axum-router) says why and what reopens it. This file keeps
+[Choice 25](../../docs/design/025-axum-router.md) says why and what reopens it. This file keeps
 the measurements behind that. The drivers and the probe are retired and linked where they are named.
 
 Decision on 2026-11-13: **option 2 for now**, with option 1 the direction to revisit. Do not
@@ -148,14 +148,14 @@ and one way third, convenience last. This is **two reliability failures**, not r
 against convenience alone: without a proxy the live app already fails (the earlier watchlist
 check got no answer for the fourth tab), and an opt-in feature would not change the default.
 Defer because a feature should not silently weaken a security bound, not because the existing
-deployment is adequate without a proxy. The decision is in [Choice 25](../../docs/design.md#choice-axum-router);
+deployment is adequate without a proxy. The decision is in [Choice 25](../../docs/design/025-axum-router.md);
 [Limit 14](../../docs/design.md#limit-http1) is its pointer. Close the weighing issue with this
 partial evidence and track the connection-level design in a follow-up, not as completed HTTP/2.
 
 ## Follow-up Acceptance
 
 The two bounds have separate tests and dispositions in
-[Choice 25](../../docs/design.md#choice-axum-router). An upstream header-block timeout
+[Choice 25](../../docs/design/025-axum-router.md). An upstream header-block timeout
 reopens the header half alone. Expiring a header block while another response is open is
 stronger than today's watch, not a prerequisite for matching HTTP/1.1. A send-wait hook
 must cover DATA still queued after the body ends, not just credit awaited before the handoff.

@@ -2303,7 +2303,7 @@ fn per_core_chooses_sockets_of_their_own_by_worker_count_unless_set() {
 }
 
 /// A listener's bind-time queue is sized by the workers that drain it
-/// (`docs/design.md#choice-listen-backlog`).
+/// (`docs/design/034-listen-backlog.md`).
 #[test]
 fn a_listeners_bind_queue_is_sized_by_the_workers_that_drain_it() {
     use crate::app::backlog;
@@ -3399,7 +3399,7 @@ async fn a_burst_of_connections_waits_in_the_queue_not_for_a_retransmit() {
 
 /// A connection Corten accepts from a TCP listener has Nagle's algorithm off, so a streamed
 /// answer's small writes are not held for the acknowledgement of the one before
-/// (`docs/design.md#choice-tcp-nodelay`). The serving loop only sees a listener's `Io` as
+/// (`docs/design/041-tcp-nodelay.md`). The serving loop only sees a listener's `Io` as
 /// `AsyncRead + AsyncWrite`, so a listener of the app's own keeps what it set.
 #[tokio::test]
 async fn a_tcp_connection_is_accepted_with_nagle_off() {
@@ -6337,9 +6337,9 @@ async fn finished_work_releases_what_it_holds_when_the_handler_is_dropped() {
     };
 
     // The client leaves mid-call. A clean close first looks like closing only the sending side,
-    // which HTTP can still answer (RFC 9112 9.6, `docs/design.md#own-http1-half-close`). On
+    // which HTTP can still answer (RFC 9112 9.6, `docs/design/078-own-http1.md#own-http1-half-close`). On
     // Linux the connection's probe draws the closed socket's reset and drops the call at once
-    // (`docs/design.md#own-http1-fin-probe`); elsewhere it runs until the deadline. Either way
+    // (`docs/design/078-own-http1.md#own-http1-half-close`); elsewhere it runs until the deadline. Either way
     // the work still releases.
     let mut left = tokio::net::TcpStream::connect(addr).await.unwrap();
     left.write_all(b"GET /left HTTP/1.1\r\nhost: localhost\r\n\r\n").await.unwrap();
@@ -7580,7 +7580,7 @@ async fn deadlines_on_four_threads_fire_and_none_before_its_limit() {
 /// to the runtime that polls the connection. If that runtime shuts down while the deadline waits
 /// on the timer, its next poll panics inside the handler's catch. The inner request is answered
 /// 500, not the 503 this request, which has no body, would get if its deadline fired
-/// (`docs/design.md#choice-deadline-timer`, cost 6).
+/// (`docs/design/077-deadline-timer.md`, cost 6).
 #[test]
 fn a_request_on_a_handlers_own_runtime_is_answered_500_once_the_connections_runtime_has_shut_down() {
     use std::{

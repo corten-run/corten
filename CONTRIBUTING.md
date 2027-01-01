@@ -24,7 +24,8 @@ examples/seller-desk/ A seller's inventory desk: a client-heavy screen built wit
 examples/listings-feed/ A seller's listings kept live by a feed on corten-cluster, served by several instances, and the failover benchmark; smoke.mjs tests the page
 examples/ui-gallery/ corten-ui and every UI kit component; smoke.mjs tests them in a browser
 examples/corten-site/ Corten's own site, a page that demonstrates itself, with the files that deploy it; smoke.mjs tests it
-docs/              Guides (docs/guide), design decisions and limits, surfaces (architecture.md)
+docs/              Guides (docs/guide), Choice index, rules and limits (design.md), surfaces (architecture.md)
+  design/          One file per Choice (NNN-short-name.md). Add it to the index in docs/design.md.
 skills/corten/     The agent skill for building apps on Corten
 scripts/           Commands people type, and two files whose paths main's CI reads (benchmark-scope.mjs, benchmark-evidence-git.sh)
   checks/            What npm run check runs over the repository
@@ -47,7 +48,7 @@ in a route's query), `tokio`
 (CSP nonces), `zmij` (float digits), `memchr` (searching a multipart body for its boundary),
 `form_urlencoded` (forms and other query strings), `serde`, `tracing` and `corten-macros` (no
 dependencies). Hyper and its Tokio adapter are dev-dependencies for the HTTP/1.1 differential gate.
-No web framework: [design Choice 25](docs/design.md#choice-axum-router).
+No web framework: [design Choice 25](docs/design/025-axum-router.md).
 Optional: `serde`'s derive, `serde_json` and `serde_path_to_error` (`json`), `typeid` (`types`), `zstd`,
 `brotli`, `flate2` (`compress`), `jiff` (`zones`), `corten-feed` (`feed`). Apps need no JavaScript dependencies; `package.json` here is tooling for
 the framework itself.
@@ -58,7 +59,7 @@ Corten apps require TypeScript 6.0 or later. Framework CI pins the root `typescr
 npm's `latest` verified on 2026-12-21, and also type-checks `jsconfig.json` with TypeScript
 6.0.3 installed outside the repository. `corten check` finds the compiler as it does for any
 app: `node_modules/.bin/tsc`, then the PATH, with the minimum checked. The parser checks use
-7.1.2's parser API, pinned exactly ([Choice 5](docs/design.md#choice-handlers-checked-where-called)).
+7.1.2's parser API, pinned exactly ([Choice 5](docs/design/005-handlers-checked-where-called.md)).
 
 - Rust (stable; the supported floor is 1.89), with the `clippy`, `rustfmt` and `llvm-tools` components (`rustup component add llvm-tools`: the `corten` command's tests run a profile-guided build, which merges its profile with the toolchain's `llvm-profdata`). On Windows the tests run in Docker, because the host cannot link `windows-sys`.
 - Node (use the framework CI version in [`.node-version`](.node-version)), for the runtime's
@@ -157,7 +158,7 @@ reachable through a published Corten crate, also raise that crate's minimum vers
 the vulnerable releases and ship it as an [urgent patch](docs/releasing.md#urgent-patches). An app's own
 `cargo update` already picks up the fix; the raised requirement keeps a vulnerable version from
 staying in an app's lock when it updates Corten. If the fixed version needs a newer compiler,
-[Choice 51](docs/design.md#choice-msrv) is reopened in the same pull request; if the fix exists only
+[Choice 51](docs/design/051-msrv.md) is reopened in the same pull request; if the fix exists only
 in a new major line, say so in Corten's security advisory and track the move. Benchmark apps,
 examples and tools take the fix by the same rule and need no release; a
 [comparison app](#comparison-apps) that meets its own conditions follows those instead.
@@ -404,7 +405,7 @@ docker network rm feeds
 
 The first command also compiles every `rust` code block in `README.md` and `docs/guide/` as a
 doctest. The app and its smoke checks use Corten's own connection. Hyper is used only for
-the HTTP/1.1 differential tests ([Choice 78](docs/design.md#choice-own-http1)). Mark a fragment that cannot compile on
+the HTTP/1.1 differential tests ([Choice 78](docs/design/078-own-http1.md)). Mark a fragment that cannot compile on
 its own `rust,ignore`, and a complete program
 that serves forever `rust,no_run`. The second's `corten check` runs `--no-script-types`, since
 the Rust image has no Node; CI's `rust-checks` job installs TypeScript and type-checks the new app's
@@ -442,7 +443,7 @@ path it finds that is not there.
 (`.github/workflows/request-cost.yml`), is required too (Pull requests, item 2.1, Counted).
 A new smoke step names
 its part in its condition and in exactly one group's `parts`, or `browser` fails.
-When it runs, `rust-release` runs [the HTTP/1.1 differential gate's long test](docs/design.md#choice-own-http1)
+When it runs, `rust-release` runs [the HTTP/1.1 differential gate's long test](docs/design/078-own-http1.md)
 after the release suite, with no separate path filter. It requires one passing test and its report of
 fixed and 250,000 seeded streams for each of two builds: the release suite's `--all-features`
 build and the framework library with default features. A pull request that changes either
@@ -872,7 +873,7 @@ establish a general ranking.
       Work around the handler (routing, middleware and other stages, headers read or
       written, future sizes, allocations or copies per request) is counted by default. Use
       the measured way for the kinds below, and read `main` for what adds up (Trend;
-      [design Choice 76](docs/design.md#choice-counted-or-measured)). The description says
+      [design Choice 76](docs/design/076-counted-or-measured.md)). The description says
       which on a line of its own, `Request path: counted` or `Request path: measured`. A plan
       or reading declared before this policy reaches `main` finishes and is read under the
       rules it was declared under. Keep it with the description; do not redeclare it or use
@@ -912,8 +913,8 @@ establish a general ranking.
          Hold a change to Corten's HTTP/1.1 connection to this whole list as any other
          change. On a native-only comparison the kit uses Corten's connection on both builds
          in every case, including the unsuffixed cases that were hyper controls. The old
-         switch exception ended with the native default ([Choice 76](docs/design.md#choice-counted-or-measured)).
-         The historical waivers ([Choice 78](docs/design.md#choice-own-http1)) do not change
+         switch exception ended with the native default ([Choice 76](docs/design/076-counted-or-measured.md)).
+         The historical waivers ([Choice 78](docs/design/078-own-http1.md)) do not change
          which later changes are measured or how they are read.
       6. A count over budget, a rise in allocations or idle memory, or a case the kit cannot
          count (below). Keep the counted result and investigate it in the measured way. A counted
@@ -1016,11 +1017,11 @@ establish a general ranking.
       as the rest of kind 2. The description gives the totals the run printed, `unavailable` where
       it printed that. Allocator bytes decide nothing; the description names a rise in a case's
       usable bytes a request and its cause.
-      [Design Choice 76](docs/design.md#choice-counted-or-measured) gives the reasons.
+      [Design Choice 76](docs/design/076-counted-or-measured.md) gives the reasons.
       Report resident growth from
       every run alongside live growth; it does not decide. Missing live bytes mean no figure,
       never a comparison of resident memory instead. The four-page floor comes from the prior resident rule:
-      [design Choice 76](docs/design.md#choice-counted-or-measured) gives the readings it rests
+      [design Choice 76](docs/design/076-counted-or-measured.md) gives the readings it rests
       on, whose cause was not established, and what it gives up, a cost under about 3.3 bytes a
       connection at the default, where 8 bytes more a connection is 40,000 bytes by arithmetic,
       which no run has read. The
@@ -1058,7 +1059,7 @@ establish a general ranking.
 
       <a id="fixed-placement-gates"></a>**New measured plans.** Before any turns, declare
       the fixed PR class for each affected workload from
-      [Choice 72](docs/design.md#choice-placement-runs). A new plan is `"plan": 2` and declares
+      [Choice 72](docs/design/072-placement-runs.md). A new plan is `"plan": 2` and declares
       a shuffled class (`ordinary-shuffled`, `pipeline-shuffled` or `delay-shuffled`) or
       `brotli`; it declares a class of pads alone (`ordinary`, `pipeline` or `delay`) only
       where a side has code aligned beyond 16 bytes, which the kit checks from each side's
@@ -1161,7 +1162,7 @@ establish a general ranking.
       its scope, and measured changes to locks or shared atomics use
       [`multiworker`](bench/placement/README.md#two-workers) (a change that keeps an atomic's
       operations, as item 2's first kind says, is not one)
-      ([design Choice 76](docs/design.md#choice-counted-or-measured) says why, and when that
+      ([design Choice 76](docs/design/076-counted-or-measured.md) says why, and when that
       changes). Bisect is manual, by the procedure above.
 
       The temporary pilot-sized +1% fallback for new plans would have applied only if the
@@ -1179,7 +1180,7 @@ establish a general ranking.
 
       One decided miss keeps no pull request measured, whenever it was published (the
       maintainer's decision of 2026-11-29;
-      [design Choice 76](docs/design.md#choice-counted-or-measured) has the words): an idle
+      [design Choice 76](docs/design/076-counted-or-measured.md) has the words): an idle
       reading that missed by resident growth, which decided before allocator live bytes did, on
       a pull request whose head has since been counted against its base with live bytes
       unchanged. Unchanged means every idle reading the hosted job takes was compared, and in
@@ -1218,7 +1219,7 @@ establish a general ranking.
       ([#2150 The catalog count reads json a miss for an image against itself (bound +9.85%), so it cannot hold or clear a pull request](https://github.com/corten-run/corten/issues/2150)).
       Each invocation is read from the least of three loads because a whole load now and then
       runs far slower than the rest, and one such load in one invocation could decide a pair
-      ([design Choice 72](docs/design.md#choice-placement-runs)); a count a plan declared
+      ([design Choice 72](docs/design/072-placement-runs.md)); a count a plan declared
       before this was on `main` is taken with one load, as declared. The least does not see a
       change that only makes slow loads more frequent, so where the change's slow loads, `head`
       less `base`, are more than 1.75 times the square root of the recorded pairs, rounded up
@@ -1275,7 +1276,7 @@ establish a general ranking.
       A floor applies to a negative control in one of two ways; with neither, the control is held
       to +1%.
 
-      The recorded floor, +1.62% ([design Choice 71](docs/design.md#choice-layout-floor)),
+      The recorded floor, +1.62% ([design Choice 71](docs/design/071-layout-floor.md)),
       applies to one workload, the one it was calibrated on: `plain`, a `GET /private` with no
       request header of its own to the probe app the Choice names, answered `200` with the record
       page for one visitor. It applies to no other workload or request, and only to a run that
@@ -1287,7 +1288,7 @@ establish a general ranking.
       3. Allocator: jemalloc 5.3.0 by `LD_PRELOAD=libjemalloc.so.2`, with
          `MALLOC_CONF=background_thread:true,tcache_max:65536` exactly: the starter image's
          setting when the floor was measured. The image now sets 512 KiB
-         ([design Choice 23](docs/design.md#choice-jemalloc-image)), and a run with that has no
+         ([design Choice 23](docs/design/023-jemalloc-image.md)), and a run with that has no
          recorded floor.
       4. Pinning: the server on one CPU, the load on two others and the driver and `perf` on a
          fourth, all four distinct.
@@ -1336,7 +1337,7 @@ establish a general ranking.
 
       A workload the change touches may instead be read across placements, when the run's plan
       names it before the run with the numbers below
-      ([design Choice 72](docs/design.md#choice-placement-runs)). Builds of one commit whose code
+      ([design Choice 72](docs/design/072-placement-runs.md)). Builds of one commit whose code
       sits at different places have differed by up to about 4% in a touched request's cycles
       either way (one start each, so placement and the process's start were not told apart there),
       so a single build of each side can pass or miss +1%, or show a CPU-cost win, by where the
@@ -1373,7 +1374,7 @@ establish a general ranking.
       run then reads, and that run reads only those left inside, but for the case that follows.
       One case is read otherwise, the catalog's `page` and `json`, since no tool reads the image
       `count.mjs` starts across placements
-      ([design Choice 72](docs/design.md#choice-placement-runs)). Where a plan reads one or more
+      ([design Choice 72](docs/design/072-placement-runs.md)). Where a plan reads one or more
       workloads across placements on a probe, each on the path the change touches (an unaffected
       route does not count, as above), all the workloads it reads so are what item 2 asks of the
       change's cycles, each held as the plan declares it and as this item says: no margin, A/A
@@ -1412,7 +1413,7 @@ establish a general ranking.
       declared before the count had its own A/A by the rule as it stood then, without one.
       In a pull request's comparison, a workload with no single-build bound (a run that failed,
       too few pairs) does not pass, as before, and a control the plan declared keeps
-      [design Choice 71](docs/design.md#choice-layout-floor)'s rule. Item 2's other requirements
+      [design Choice 71](docs/design/071-layout-floor.md)'s rule. Item 2's other requirements
       apply to a run read across placements as to any other: every counter at 100%; the user and
       kernel split and, when the change adds or moves code, user L1 instruction-cache misses per
       request, reported across placements as cycles are; and the affected-route, memory and
@@ -1441,7 +1442,7 @@ establish a general ranking.
          separately against the value or range the plan states, not accepted as any number.
          The run also records, from the unpadded link's map, what the fifth point asks of every
          run, with code aligned beyond 16 bytes or without.
-         A class read with a shuffled link order ([Choice 72](docs/design.md#choice-placement-runs))
+         A class read with a shuffled link order ([Choice 72](docs/design/072-placement-runs.md))
          varies the neighbours too: each placement is its pad and a link order, every `.text.*`
          input section after the pad in the order LLD's seeded shuffle gives for a seed derived
          from the plan's seed and the pad's size. Base and head at one pad share that seed, which
@@ -1591,7 +1592,7 @@ establish a general ranking.
       the default band, by the test above, or that had no spread that applied under a plan
       declared before the Choice on `main` gave a default band, which the band does not test
       (a control
-      keeps [design Choice 71](docs/design.md#choice-layout-floor)'s rule): a placement
+      keeps [design Choice 71](docs/design/071-layout-floor.md)'s rule): a placement
       run declared after it does not clear such a miss. The benefit side may use the same protocol
       if the plan declares it, with its smallest worthwhile reduction, before the run: a CPU-cost
       win then needs the change's upper bound across placements at or below minus that reduction,
@@ -1649,8 +1650,8 @@ establish a general ranking.
 
       <a id="workloads-on-separate-hosts"></a>**Workloads on separate hosts.** A new measured
       plan may run its across-placement workloads at the same time on separate quiet, dedicated
-      Linux hosts ([design Choice 72](docs/design.md#choice-placement-runs)). This does not split
-      single-build comparisons or their [Choice 71](docs/design.md#choice-layout-floor) layout
+      Linux hosts ([design Choice 72](docs/design/072-placement-runs.md)). This does not split
+      single-build comparisons or their [Choice 71](docs/design/071-layout-floor.md) layout
       controls. A plan run on one machine posts no host assignment and may reboot between parts.
       If any part runs on another machine, whether for a split plan or for a gate run on another
       machine of the pilot's CPU model, post each machine's machine ID fingerprint and Linux
@@ -1791,7 +1792,7 @@ conflict, the order in the README decides. What to look for:
    line, a string at a seam (a URL, a ref, a class, a message key), or a second way to do
    something that already has one ([design rules](docs/design.md#rules)).
 - Standards: a header, wire format or file format of Corten's own where a standard exists,
-   with no Choice in `docs/design.md` saying why ([design rule 10](docs/design.md#rule-standard-formats)),
+   with no Choice in `docs/design/` saying why ([design rule 10](docs/design.md#rule-standard-formats)),
    or something the browser or HTTP already provides built again.
 - Premises: a change that makes a Choice's "Revisit when" condition true, or takes away a
    premise it stands on, and leaves the Choice as it was; a change that measures or probes a

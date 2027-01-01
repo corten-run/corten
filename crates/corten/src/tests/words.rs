@@ -1,7 +1,7 @@
 //! Routes that name the stages they go without (`without(..)`, `crate::stage`): each word empties
 //! its own stage and no other, on a write as on a read, each reader and answer is held to its row
 //! in the tables here, and a route that names words is refused at startup where its stages would
-//! not hold (docs/design.md#choice-fixed-stages).
+//! not hold (docs/design/028-fixed-stages.md).
 
 use super::*;
 use crate::stage::{Standalone, UncheckedOrigin, WithoutDeadline, WithoutErrorPages, WithoutSameOrigin};

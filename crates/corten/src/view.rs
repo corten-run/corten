@@ -1739,7 +1739,7 @@ impl<T: Id, V: Render> Render for Append<T, V> {
 /// The runtime parses a patch's top-level elements together, as a `<template>`'s content, where
 /// the first element decides how the rest is read. Some shapes are lost wherever they are
 /// written, so `html!` refuses them where it sees the top level
-/// ([design Choice 54](https://github.com/corten-run/corten/blob/main/docs/design.md#choice-html-parse-refusals)):
+/// ([design Choice 54](https://github.com/corten-run/corten/blob/main/docs/design/054-html-parse-refusals.md)):
 /// a table part (`<tr>`, `<td>`, `<tbody>`, `<caption>`, `<col>` ..) after a first `<table>`, which
 /// the parse drops (or, where the patch began with a table part, takes the table apart); an
 /// element HTML's wherever it lands (a `<p>`, a `<div>`, a `<table>` ..) after a first `<col>`;
@@ -2500,7 +2500,7 @@ const PRINTED_BY_CORTEN: [&str; 6] = ["data-vars", "data-ref", "data-ref-value",
 /// `data-scope`), so a spread cannot hand a script a value or a key its ref's type does not hold,
 /// and `data-vars` (a full page's style block has rules for its values alone). A `data-corten-`
 /// name is written, and gives a page that says `<Corten handlers />` the whole runtime
-/// (docs/design.md#choice-runtime-per-page), as the runtime's attributes are what only it acts on.
+/// (docs/design/087-runtime-per-page.md), as the runtime's attributes are what only it acts on.
 /// Each pair costs at most seven comparisons, each one a length check before any bytes; spreads of
 /// other kinds compare nothing.
 impl<N: AsRef<str>, V: AttrValue> Attrs for [(N, V)] {

@@ -4,7 +4,7 @@ One row a run, the newest first. A run reads `main` across placements against th
 and, when different, the newest previous row's exact head, so earlier savings cannot hide a
 new cost
 ([CONTRIBUTING.md](../../../CONTRIBUTING.md#pull-requests), Pull requests, item 2.1, Trend;
-[design Choice 76](../../../docs/design.md#choice-counted-or-measured)). It is made with the
+[design Choice 76](../../../docs/design/076-counted-or-measured.md)). It is made with the
 [placement kit](../README.md#the-trend) from the one plan in [`plan.json`](plan.json), by one
 command, `node bench/placement/trend.mjs <run dir>`, which adds the row. A table with no row
 means no run's row has been published here, not that nobody has made a run.
@@ -49,7 +49,7 @@ fails any of them makes its workload "not read". Each pair's directory keeps the
 
 The release-relative threshold is the plan's, +2% on the lower bound. It was a proposal until 2026-11-27, when
 the maintainer settled it at that figure, given the 2026-11-26 row below
-([design Choice 76](../../../docs/design.md#choice-counted-or-measured) records the ruling). It
+([design Choice 76](../../../docs/design/076-counted-or-measured.md) records the ruling). It
 rests on two things. In the first run, of 2026-11-26, both A/As resolved: each A/A's bound, as
 recorded and with its labels swapped, was +0.62% and +0.31% on `plain` at K = 60 and +0.47% and
 +0.61% on `unstaged` at K = 28, under the +1% the kit asks of an A/A, so +2% is over three times
@@ -78,7 +78,7 @@ neither counts nor starts the count again, and one row with such a bound is enou
 release.
 
 For runs after 2026-12-31, K is 69 for `plain` and 49 for `unstaged`, for the A/A and the
-change alike. The [archived spreads](../../../docs/design.md#choice-placement-runs) set those
+change alike. The [archived spreads](../../../docs/design/072-placement-runs.md) set those
 counts. There is no pilot. The runner prints the same-run A/A's eligibility diagnostics for
 review. They cannot veto a reading. Earlier rows keep their own pilot decisions and counts.
 

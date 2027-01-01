@@ -1,6 +1,6 @@
 //! The turns a listener's connections take at their step before HTTP ([`crate::serve_wrapped`]:
 //! a TLS handshake), so a burst of new connections does not hold up the ones already serving
-//! requests (`docs/design.md#choice-handshake-turns`).
+//! requests (`docs/design/092-handshake-turns.md`).
 //!
 //! A TLS 1.3 handshake costs the server one poll of about a millisecond (the key exchange and
 //! the signature); a request on an established connection costs tens of microseconds. Tokio runs

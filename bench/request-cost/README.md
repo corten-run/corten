@@ -110,7 +110,7 @@ to any host. A `HOSTS` in the environment the kit is run in never reaches the pr
 | `unsendable-head-own` | `unsendable-head`, with `App::own_http1(true)` | `GET /unsendable-head`: an unstaged route returns `Content-Length: 3` with a two-byte body | No bytes, then clean EOF |
 | `switch`, `switch-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with a WebSocket handshake, once per connection | 101, `Connection: upgrade`, `Upgrade: websocket`, the expected `Sec-WebSocket-Accept`, `88 00` (an empty WebSocket close frame, hexadecimal), then EOF |
 | `close`, `close-own` | `switch`, with `App::own_http1` off and on | `GET /socket` with `Connection: close`, once per connection | 200, `Connection: close`, length-framed `ok`, then EOF |
-| `quiet-timeout-own`, `quiet-timeout-10-own` | `quiet`, with `App::own_http1(true)` and a 4 ms send timeout | `GET /wait` over HTTP/1.1 or HTTP/1.0, then close only the client's writing side while the handler stays pending | Bodyless 503 at the request's HTTP version, `Cache-Control: private, no-store`, `Connection: close` only for HTTP/1.1, then clean EOF; over HTTP/1.1, a build that probes a FIN ([Choice 78](../../docs/design.md#choice-own-http1)) sends one `100 Continue` before it, which the kit accepts on either build |
+| `quiet-timeout-own`, `quiet-timeout-10-own` | `quiet`, with `App::own_http1(true)` and a 4 ms send timeout | `GET /wait` over HTTP/1.1 or HTTP/1.0, then close only the client's writing side while the handler stays pending | Bodyless 503 at the request's HTTP version, `Cache-Control: private, no-store`, `Connection: close` only for HTTP/1.1, then clean EOF; over HTTP/1.1, a build that probes a FIN ([Choice 78](../../docs/design/078-own-http1.md)) sends one `100 Continue` before it, which the kit accepts on either build |
 | `half-close-reply-own` | `fin-reply`, with `App::own_http1(true)` and the default send timeout | HTTP/1.1 `GET /wait`, then close only the client's writing side while the handler waits for the socket's EOF | Plain `200` with `waited`, one `Content-Length`, no `Connection` field, then clean EOF |
 | `idle-feed-own` | `idle-feed`, Corten's native HTTP/1 connection | HTTP/1.1 `GET /feed`, then FIN after the opening chunk of an idle subscription | Chunked `200 text/event-stream`, exactly one `retry: 1000` frame and clean EOF without a terminating chunk |
 | `abandoned-upload-cap-own` | `discard`, with `App::own_http1(true)` and a 4 ms send timeout | An HTTP/1.1 POST with `Expect: 100-continue`: send one byte to the handler, then 24 KiB to discard, without completing the body or sending FIN | One exact interim 100, then an empty 503 with `Cache-Control: private, no-store` and `Connection: close`, then clean EOF |
@@ -214,7 +214,7 @@ the app default: every case without `-own` runs on hyper. All but `get-handed-ow
 `reset-own`, `unsendable-head-own`, `quiet-timeout-own`, `quiet-timeout-10-own`, `half-close-reply-own`,
 `abandoned-upload-cap-own`, `closing-drain-own`, `body-reset-own`, `stalled-offer-own`
 and `idle-feed-own` repeat requests on hyper, so that a change to Corten's own HTTP/1.1 connection
-([design Choice 78](../../docs/design.md#choice-own-http1)) is counted. These include the bare
+([design Choice 78](../../docs/design/078-own-http1.md)) is counted. These include the bare
 `get`, `unstaged` and `pipeline` (also 16 at a time), `get-browser` and `page-browser` with a
 browser's lines, and `unstaged-any-long`, whose head is longer than the connection's first read
 of 2,560 bytes. `get-10` and `get-10-own` count the staged GET on a kept HTTP/1.0 connection.
@@ -363,14 +363,14 @@ inputs on both sides with the new probe; that is not a measurement of a framewor
 `get` and `unstaged` differ by more than the stages. The historical handler, which also answers
 `post`, takes the request's body; a handler of a route that says `unstaged` cannot (the compiler
 refuses it). `get` takes the stages. `post`, a `String` write, takes the planned write on a native
-connection ([design Choice 28](../../docs/design.md#choice-fixed-stages)), and `post-fields`,
+connection ([design Choice 28](../../docs/design/028-fixed-stages.md)), and `post-fields`,
 whose fields that plan does not admit, the stages. `text-planned` reads only `Params`, so it qualifies for the built-in text
-read plan ([design Choice 28](../../docs/design.md#choice-fixed-stages)). `text-planned-cookie`
+read plan ([design Choice 28](../../docs/design/028-fixed-stages.md)). `text-planned-cookie`
 adds a session cookie, which the plan admits, counting a signed-in caller's read of the same
 route. Each adds an
 answer capture, three instruction windows and one allocation window per build, without changing
 `get` or its controls. The five `words-` cases each count a route that names one stage it goes
-without ([design Choice 28](../../docs/design.md#choice-fixed-stages)). The
+without ([design Choice 28](../../docs/design/028-fixed-stages.md)). The
 probe's `build.rs` reads whether the built commit's Corten has the words (its
 `crates/corten/src/stage.rs`) and whether a write may name them: with them each route names its
 word, and without them the same route keeps every stage, so a pull request that adds a word, or
@@ -1202,7 +1202,7 @@ again after the reply, so a connection lost during the sweep also refuses that r
 It also refuses a run whose last reading ended more than five seconds after its first connection
 opened (`IDLE_READ_WITHIN` in `figures.mjs`): a connection of Corten's own HTTP/1.1 frees its two
 buffers once it has waited six seconds for a request, so a later reading would find some
-connections with them and others without ([design Choice 78](../../docs/design.md#choice-own-http1)).
+connections with them and others without ([design Choice 78](../../docs/design/078-own-http1.md)).
 So the kit opens the connections 64 at a time, each sending its requests and reading the answers
 before taking the next. With `--addresses` above 1 it binds at most 4,096 to each client address
 (it refuses more; the default single address is not bound): as a bound address's ports fill, opening slows. The 65,536 connections a host with
@@ -1299,7 +1299,7 @@ before this.
 
 The probe is shaped as the placement kit asks of a plan's probe
 ([`bench/placement`](../placement/README.md), `probe.dir`;
-[design Choice 72](../../docs/design.md#choice-placement-runs)), so that a plan for such a run
+[design Choice 72](../../docs/design/072-placement-runs.md)), so that a plan for such a run
 can name it for these requests rather than write another: its binary is called `probe` and it
 takes Corten from `../work/crates/corten`. It is started as `<bin> <port> <configuration>`, says
 `READY` on standard error once it listens, and `PROBE_ALLOCATOR` makes it refuse to start under
@@ -1440,7 +1440,7 @@ after it, and must match the case. Static 304 captures are header-only: the prob
 no `Content-Length`, although [RFC 9110 §8.6](https://www.rfc-editor.org/rfc/rfc9110.html#section-8.6)
 permits it when it equals the size of the corresponding 200 content.
 Static ETags are retained; only other cases' ETags and the Date are masked. Static
-answers must not advertise `Accept-Ranges` ([Choice 37](../../docs/design.md#choice-asset-ranges)).
+answers must not advertise `Accept-Ranges` ([Choice 37](../../docs/design/037-asset-ranges.md)).
 The static 206 and 304 must both retain `Vary: accept-encoding`, and the 304 must
 send one IMF-fixdate `Date` before masking it to `-` for saved replay. The
 unconditional and stale-validator controls must both return the whole `200`
@@ -1516,7 +1516,7 @@ both saved capability records. A rebuild removes the receipt. A missing or confl
 receipt cannot select the legacy report.
 To study runner spread explicitly, use `job.sh read` without
 `--reuse-identical`: the earlier two-set report still reads those A/A figures without applying
-the comparison thresholds. [Design Choice 76](../../docs/design.md#choice-counted-or-measured)
+the comparison thresholds. [Design Choice 76](../../docs/design/076-counted-or-measured.md)
 records the reason. Builds that are two binaries are compared as above, whatever the change is: a change
 that is not to rendering, the runtime or the request path but changes the probe's binary
 (a comment can: built as `build.sh` builds it, with Corten's crates as at `4fd6fd348`, the
@@ -1708,7 +1708,7 @@ size the runs were read in: 16,384 bytes in 4,096-byte pages, under 3.3 bytes a 
 the default 5,000, and four bytes a connection over 4,096, the fewest connections `idleRise`
 takes a reading in such pages over. It was one page, the step of the reading, until
 2026-11-27, when the maintainer raised it to four
-([design Choice 76](../../docs/design.md#choice-counted-or-measured) records the ruling). It is
+([design Choice 76](../../docs/design/076-counted-or-measured.md) records the ruling). It is
 a ruling on readings, not a measured bound, and the readings are these, each of head's median
 over base's, over 5,000 connections from one address in 4,096-byte pages, in pull requests
 whose descriptions say that nothing they add is held for a connection:

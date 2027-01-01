@@ -3,7 +3,7 @@
 Does a streamed answer's small writes wait for a delayed acknowledgement when `TCP_NODELAY` is
 not set? The historical experiment measured it through nginx, the way an app with live streams is deployed
 ([Deploying](../../docs/guide/deploy.md#nginx)), and records why Corten's listeners set it
-([design Choice 41](../../docs/design.md#choice-tcp-nodelay)).
+([design Choice 41](../../docs/design/041-tcp-nodelay.md)).
 
 The JavaScript drivers are retired. The [run procedure](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/nodelay/README.md#running-it)
 and [driver](https://github.com/corten-run/corten/tree/50a0d96e37f1aa2d45040bb6448eacdafc0c6790/bench/nodelay/run.mjs) are archived, and so are
@@ -80,4 +80,4 @@ app, its arrival by the client.
 
 The request-path cost (callgrind, `tests::what_a_request_over_tcp_costs` in the crate) was
 measured on `efbd210d` and the change; it is in
-[design Choice 41](../../docs/design.md#choice-tcp-nodelay).
+[design Choice 41](../../docs/design/041-tcp-nodelay.md).

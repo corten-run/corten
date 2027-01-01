@@ -60,7 +60,7 @@ const TO_FREE: u64 = 1 << 62;
 /// timeout comes sooner then. Request Cost reads its idle connections a second after the last of
 /// 5,000 was answered, and opening them took at most 2.3 seconds on a hosted runner: this leaves
 /// room for twice that. A browser's requests on one connection while a page loads come a round trip
-/// or so apart (`docs/design.md`, Choices).
+/// or so apart (`docs/design/078-own-http1.md`).
 pub(crate) const FREE_AFTER: Duration = Duration::from_secs(6);
 /// A timeout, or a mark, in milliseconds: [`NEVER`] for none.
 fn millis(timeout: Option<Duration>) -> u64 {

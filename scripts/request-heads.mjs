@@ -1,5 +1,5 @@
 // A manual sample of the header names browsers send over HTTP/1.1 on requests without a body,
-// for docs/design.md#choice-own-http1 and `field_name` in crates/corten/src/h1/head.rs. A socket
+// for docs/design/078-own-http1.md and `field_name` in crates/corten/src/h1/head.rs. A socket
 // reads each head as the browser wrote it: a navigation, a link followed, a reload, a stylesheet,
 // an image, and handwritten copies of selected fetches from crates/corten/js/corten.js (a visit's
 // `corten`, a prefetch's `corten` and `purpose`, a feed's `accept`, a read after an action's

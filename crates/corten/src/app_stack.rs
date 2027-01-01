@@ -2,7 +2,7 @@
 //! router is built, of everything the route's requests meet.
 //!
 //! A [`Stack`] holds the floor every route keeps and a slot for each layer of the fixed order
-//! (docs/design.md#choice-fixed-stages), with what that layer resolved at startup, or nothing
+//! (docs/design/028-fixed-stages.md), with what that layer resolved at startup, or nothing
 //! where the route goes without the layer. Every stack of one router starts from the same
 //! [`Base`]. The shape the router runs for a stack is chosen here: [`Stack::lane`] for the stack
 //! with every slot empty (a route that says `unstaged`), and [`Stack::staged`] for a stack that
@@ -21,7 +21,7 @@
 //! future of its own over the steps it shares with the others (the host check, the same-origin
 //! check, the API's JSON for a failure): a request that read a slot to find its steps would pay
 //! for the read on every answer, and the lane's budget is about 53 instructions
-//! (docs/design.md#choice-counted-or-measured), where one step or field more in it was counted at
+//! (docs/design/076-counted-or-measured.md), where one step or field more in it was counted at
 //! 26 to 29 (`crate::route::Lane`).
 
 use super::{At, Layer, PlannedRead, ReadPlans, Scope, Steps};

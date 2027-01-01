@@ -1476,7 +1476,7 @@ export async function slowerPart(browser) {
   // A part whose read never ends, on a page that reads itself again and whose data changes each
   // time it is read: the page's reads are not put off for the part, and each draws the part waiting
   // again, which cancels the read before and reads it again (a part slower than the page's own
-  // interval never comes; docs/design.md#choice-slow-part-link) (#1400).
+  // interval never comes; docs/design/044-slow-part-link.md) (#1400).
   await withPage(browser, "part slower than page", async (slower) => {
     let [wholeAnswers, partReads, cancelled] = [0, 0, 0];
     slower.on("requestfailed", (r) => r.headers().corten === "action" && cancelled++);

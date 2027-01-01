@@ -236,7 +236,7 @@ static DIGITS: &str = {
 
 /// An `Age` of `seconds`. Under [`AGES`] it is a slice of [`DIGITS`], where a value made from the
 /// number is two allocations for every answer given again: about 900 instructions of the 39,000
-/// a kept file's request took (docs/design.md#choice-kept-pages). An older answer's is made
+/// a kept file's request took (docs/design/070-kept-pages.md). An older answer's is made
 /// from the number.
 #[inline(always)]
 fn age_value(seconds: u64) -> HeaderValue {
@@ -255,7 +255,7 @@ fn age_value(seconds: u64) -> HeaderValue {
 /// A kept answer's head: its lines in the order its map gave them, each name as many times as it
 /// has values, in one allocation of their number. A copy of the handler's map would hold its
 /// table of places beside the lines and the room it grew to, as long as the answer is kept: 576
-/// bytes of jemalloc's for a page's four lines, where these take 320 (docs/design.md#choice-kept-pages).
+/// bytes of jemalloc's for a page's four lines, where these take 320 (docs/design/070-kept-pages.md).
 /// A request given the answer makes a map of them all the same ([`with_room`]).
 type Head = Box<[(header::HeaderName, HeaderValue)]>;
 
@@ -616,7 +616,7 @@ impl Drop for Told {
 /// its compression where the app compresses it, and the hash of its tag, which is made for every
 /// request that names a coding, as a browser's does, whether or not the body is compressed
 /// (docs/design.md#limit-etag). The hash grows with the body and the instructions asking the store
-/// costs do not, so a small body is left to its handler (docs/design.md#choice-kept-pages has
+/// costs do not, so a small body is left to its handler (docs/design/070-kept-pages.md has
 /// what was measured at this size). It is also the size the app compresses from.
 const BODY_FROM: u64 = 1024;
 
@@ -1497,7 +1497,7 @@ impl<'a> Sent<'a> {
         // Each is a lookup of about 100 instructions that the pass below could make in its
         // stride, and is not: found there, after a browser's other headers, an `Authorization`
         // cost its request 611 more to spare every other one that lookup
-        // (docs/design.md#choice-kept-pages).
+        // (docs/design/070-kept-pages.md).
         if crate::cache::Credentials::read(headers).personal(|| headers.contains_key(header::AUTHORIZATION))
             || headers.contains_key(crate::page::MODE_HEADER)
         {
@@ -2119,7 +2119,7 @@ impl Missed {
         // eighth more, and the bytes made from it would hold all of that for as long as they are
         // kept. Asking the allocator to shrink the buffer instead moves it under jemalloc, the
         // template's allocator, whenever the page is in a smaller size class than its buffer,
-        // which is a copy with more work around it (`docs/design.md#choice-kept-pages`).
+        // which is a copy with more work around it (`docs/design/070-kept-pages.md`).
         let body = Bytes::copy_from_slice(&body);
         let key = Key::new(self.at.as_str(), self.host.as_ref(), sent);
         let Missed { hash, data, locale, asked: made, written, mut told, .. } = self;
@@ -2446,7 +2446,7 @@ mod tests {
     /// An entry and the two counts its `Arc` adds fit jemalloc's class of 448 bytes (the
     /// template's allocator), as they do since its head is a list of lines and not a map: a field
     /// that takes them past it costs every kept answer the next class, 64 bytes more
-    /// (docs/design.md#choice-kept-pages). A test and not a check when the crate compiles, which
+    /// (docs/design/070-kept-pages.md). A test and not a check when the crate compiles, which
     /// a release of `http` or `bytes` that an app's lock takes could fail.
     #[test]
     #[cfg(target_pointer_width = "64")]

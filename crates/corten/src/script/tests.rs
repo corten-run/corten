@@ -1832,7 +1832,7 @@ fn OuterSvgKeys() -> impl Render {
     }
 }
 
-/// A limit `docs/design.md#choice-ref-values` states: a component's markup does not see the
+/// A limit `docs/design/046-ref-values.md` states: a component's markup does not see the
 /// `<svg>` its parent writes it into, so it takes its `<template>` for HTML's and its keys are not
 /// checked. The check misses the duplicate rather than stop a render it cannot be sure of.
 #[test]
@@ -1864,7 +1864,7 @@ fn DescribedKeys() -> impl Render {
     }
 }
 
-/// The other side of the limit `docs/design.md#choice-ref-values` states: a component's children
+/// The other side of the limit `docs/design/046-ref-values.md` states: a component's children
 /// do not see where it writes them, so a `<template>` among them is not taken for an `<svg>`'s,
 /// and the check lets its keys pass rather than stop a correct render.
 #[test]
@@ -3411,7 +3411,7 @@ fn an_integer_javascript_cannot_hold_exactly_stops_debug_builds() {
 /// What a large `ToJson` argument costs: 300 products of a set, as an inventory screen hands them
 /// to a script, in `data-on` as it is written, in the double-quoted attribute it replaced, and in a
 /// `<script type="application/json">` data block a handler would name by id
-/// (`docs/design.md#choice-data-on-single-quoted`). Bytes raw and compressed, the share of the
+/// (`docs/design/045-data-on-single-quoted.md`). Bytes raw and compressed, the share of the
 /// JSON's bytes that are quotes (each one was six bytes double-quoted), and render times:
 /// `cargo test --release -p corten-run --all-features --lib -- --ignored json_argument_cost --nocapture`
 /// It writes the three forms to `target/data-on-cost/`, which `bench/browser/data-on-cost.mjs`

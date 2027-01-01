@@ -1,6 +1,6 @@
 // trend.mjs: reads `main` against the last release and the previous row's head across placements, from the one plan in
 // trend/plan.json, and adds the run's row to trend/README.md (CONTRIBUTING.md, Pull requests,
-// item 2.1, Trend; docs/design.md#choice-counted-or-measured):
+// item 2.1, Trend; docs/design/076-counted-or-measured.md):
 //   node trend.mjs <run dir>
 // on a quiet Linux host prepared as README.md says one is for a placement run, from a full
 // (not shallow, not partial) checkout that has `main` and the release tags fetched, and whose

@@ -32,7 +32,7 @@ export class ReadError extends Error {
     super(`corten: ${url} answered ${status || (redirected ? "a redirect" : "nothing it could read")}`, { cause });
     // Written through `ReadErrorFields`, not `this`: checked JavaScript takes a property a
     // constructor sets first as declared, so only this way is a misspelled write an error
-    // (docs/design.md#choice-handlers-checked-where-called).
+    // (docs/design/005-handlers-checked-where-called.md).
     /** @type {ReadErrorFields} */ (this).status = status;
     /** @type {ReadErrorFields} */ (this).redirected = redirected;
   }

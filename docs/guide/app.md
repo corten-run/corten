@@ -14,7 +14,7 @@ not remove that requirement.
 | Names it answers to | `localhost`, names under it and IP addresses; any other requested name gets `421`; a missing HTTP/1.1 `Host`, or a repeated or malformed `Host`, gets `400` ([below](#host-names)) | `HOSTS=shop.example,.shop.example` in the environment, or `Policy::host("shop.example")` |
 | The document | none: each page brings its own, the app's layout component with the page in it (`req.page(html! { <Layout ..>..</Layout> })`); `corten new` writes the layout | the layout is the app's code ([views](views.md#the-document)) |
 | Routes | a `#[corten::routes]` module: each route names its handlers, and `router()` is what `App::new` takes; every handler is checked when the crate compiles, there and in `Area::route` and `Api::route` (Corten's `get`, `post`, ...), so no route reaches the app unchecked | |
-| What handlers share | nothing | `#[corten::routes(state = Shared)]` and `router(shared)`; on `Shared`, `#[derive(Clone, FromRef)]`: `Clone` lets each route have a copy and a handler take the whole state, and `FromRef` lets a handler take one part, `State<Market>` (each field's type once; `#[from_ref(skip)]` leaves a field out; [design Choice 33](../design.md#choice-state-derives)) |
+| What handlers share | nothing | `#[corten::routes(state = Shared)]` and `router(shared)`; on `Shared`, `#[derive(Clone, FromRef)]`: `Clone` lets each route have a copy and a handler take the whole state, and `FromRef` lets a handler take one part, `State<Market>` (each field's type once; `#[from_ref(skip)]` leaves a field out; [design Choice 33](../design/033-state-derives.md)) |
 | What a route answers | its handler's return type: `HtmlResult` (a page, a patch, a redirect; failures are the error page) or `JsonResult<T>` (failures are JSON too; `Result<JsonResponse, JsonError>` for a status or cookie of the handler's own, or another server's answer passed on) | `Public<..>` around either for an answer that is the same for everyone, `NoStore<..>` (or `no_store` on the route) for one nothing may keep ([below](#caching)); `HtmlResult<Patches>` for a handler that answers only patches (`req.patch_or`, `action.patch`, `req.invalid`): the `get` of a route that says `patches`, one a part of a page is read again from ([Requests and forms](requests-and-forms.md#a-read-that-has-not-caught-up-yet)), and a typed write route, which skips its copy of the request head. Middleware taking `Req` before the route and raw `Table` handlers taking `Req` can still copy it ([layout reads](views.md#the-document)) |
 | The client's address | the connection's peer; no `X-Forwarded-For` is read | a handler takes `ClientIp`; behind a proxy, `PROXIES=10.0.0.0/8` in the environment or `Policy::proxy("10.0.0.0/8")` ([below](#the-clients-address)) |
 | Who is asking | nothing: no lookup runs | a handler takes `Caller<Viewer>` (`Viewer: Identify`), looked up only then, once per request ([below](#who-is-asking)) |
@@ -35,8 +35,8 @@ not remove that requirement.
 | Shutdown | Ctrl-C and `SIGTERM` (on Windows Ctrl-C, Ctrl-Break, the console closing and system shutdown), or the app's `corten::shutdown()`, tell the tasks, end live streams, close the listeners, let requests in progress finish and answers be written for the longer of the grace and the request's deadline (its area's or API's where that sets one; a connection still open then is closed), and wait for the tasks and for work handlers finish (`Signal::finish`) (5 seconds) | `.shutdown_grace(d)`; the platform's wait before it kills the process (`docker stop`: 10 seconds; Kubernetes: 30) above the longer of the grace and the deadline of every route whose requests should finish |
 | Logs | errors, warnings and other `tracing` events at `INFO` and above to stdout, one line each, as `tracing-subscriber`'s `fmt()` writes them without targets (`2026-11-06T21:20:29.018154Z  WARN corten: ...`), in its colors when stdout is a terminal and `NO_COLOR` is unset; control characters other than a tab are escaped in every field, so request text cannot start a line of its own or send the terminal a command; spans are not printed (feature `log`, a subscriber of Corten's own with no dependency) | set your own `tracing` subscriber first (`tracing_subscriber::fmt().init()` for spans, filters such as `RUST_LOG` or JSON lines); `serve` then leaves it alone |
 | Access logs | off, also in the app `corten new` writes | `.access_log(true)`: one `INFO` event per response, target `corten::access`, after every stage and app layer, and one per route an agent calls through a route tool, target `corten::access::tool`, at a measured cost ([below](#access-logs)) |
-| Compression | pages per request (zstd, then gzip up to 16 KiB and brotli past it, [Choice 82](../design.md#choice-request-gzip-first)), static files once at the highest levels, JSON held as bytes (`json::Raw`) once when it is sent again, live streams per event with the compression context kept, so a redraw costs what changed, and a `Media::stream` download per chunk the same way (zstd, else gzip, never brotli, which Playwright's WebKit on Windows holds back; feature `compress`; the Dockerfile `corten new` writes links zstd to the build image's libzstd, `ZSTD_SYS_USE_PKG_CONFIG=1`, rather than compiling its C sources, which cut a clean release build's time by about a third, so the server needs `libzstd.so.1` in the image it runs in; a build elsewhere compiles zstd unless that variable is set where pkg-config finds libzstd); a `Relay`'s answer goes on as the upstream sent it | feature `compress-rust` in place of `compress`: the same in Rust alone, for a build with no C compiler, without zstd, so a client that offers it gets gzip or Brotli for a page, as above, and gzip for a stream, at a measured cost in bytes and CPU ([Response compression](deploy.md#response-compression)) |
-| Installable app | off | `.pwa(Pwa::new(manifest))`: manifest, generated service worker, offline page; `.network_only("/auth/")` for paths whose answers the worker never caches or replaces with the offline page (sign-in, checkout, an OAuth callback), where a GET navigation still reaches the server once: the worker answers it with the request navigation preload already sent, or leaves it to a browser without navigation preload ([design Choice 56](../design.md#choice-network-only-preload)) |
+| Compression | pages per request (zstd, then gzip up to 16 KiB and brotli past it, [Choice 82](../design/082-request-gzip-first.md)), static files once at the highest levels, JSON held as bytes (`json::Raw`) once when it is sent again, live streams per event with the compression context kept, so a redraw costs what changed, and a `Media::stream` download per chunk the same way (zstd, else gzip, never brotli, which Playwright's WebKit on Windows holds back; feature `compress`; the Dockerfile `corten new` writes links zstd to the build image's libzstd, `ZSTD_SYS_USE_PKG_CONFIG=1`, rather than compiling its C sources, which cut a clean release build's time by about a third, so the server needs `libzstd.so.1` in the image it runs in; a build elsewhere compiles zstd unless that variable is set where pkg-config finds libzstd); a `Relay`'s answer goes on as the upstream sent it | feature `compress-rust` in place of `compress`: the same in Rust alone, for a build with no C compiler, without zstd, so a client that offers it gets gzip or Brotli for a page, as above, and gzip for a stream, at a measured cost in bytes and CPU ([Response compression](deploy.md#response-compression)) |
+| Installable app | off | `.pwa(Pwa::new(manifest))`: manifest, generated service worker, offline page; `.network_only("/auth/")` for paths whose answers the worker never caches or replaces with the offline page (sign-in, checkout, an OAuth callback), where a GET navigation still reaches the server once: the worker answers it with the request navigation preload already sent, or leaves it to a browser without navigation preload ([design Choice 56](../design/056-network-only-preload.md)) |
 | A route outside all of the above | none: every route gets every default here | `unstaged` on one route's `#[route(..)]`: no same-origin check, middleware, security headers, cache rule, deadline or error page, for an answer the same for everyone who can reach it; the host check and, under `Policy::hsts`, `Strict-Transport-Security` stay ([below](#a-route-outside-the-stages)); `without(deadline, error_pages, compression, allowed_origins)`, any of the four, for a route that goes without some ([below](#a-route-without-some-stages)); `without(same_origin)` for one post that a form on any site may send ([below](#a-form-post-from-a-site-not-known-in-advance)); `unchecked_origin` for a relay to a server that checks other sites' writes itself ([below](#a-relay-that-leaves-the-same-origin-check-to-the-server-behind-it)) |
 | Languages | none | `.messages::<Msg>()`: `req.t()` and `req.lang()` follow `Accept-Language`, or the locale a page's URL names (a `Locale<Msg>` route field the handler gives `req.set_locale`, [Views](views.md#a-locale-in-the-url)); each page says its locale in `Content-Language` |
 | Visitors' time zones | not known: dates are UTC unless a zone is given | `.client_zone()`: the runtime keeps the browser's zone in a `corten-zone` cookie, `Option<ClientZone>` reads its name and, with the `zones` feature, `req.zone()` gives it with its rules; `.zoned_dates()` (`zones` feature) also writes dates in it ([Views](views.md)) |
@@ -112,7 +112,7 @@ gets 400, while a still-unfinished header gets 431 even if a read already brough
 past the limit. Neither refusal dispatches a request or keeps the connection open.
 <a id="connection-budget"></a>
 `App::max_connections(n)` caps how many connections are open across the listeners (none unless
-set, [design Choice 19](../design.md#choice-head-size)). A switched connection, a WebSocket after
+set, [design Choice 19](../design/019-head-size.md)). A switched connection, a WebSocket after
 its `101` or a tunnel after a `2xx` to `CONNECT`, counts until its route drops the socket
 ([design Limit 13](../design.md#limit-protocol-switch)), so every connection the app accepted
 counts until it closes. A relayed switch's connection to its upstream is not counted itself;
@@ -130,7 +130,7 @@ reuse that memory, but the server's resident memory
 [did not fall when measured](../performance.md#waiting-connections), so do not count on resident
 memory falling. Requests that follow each other sooner keep both buffers, and a server with
 neither a header timeout nor a send timeout never frees them
-([design Choice 78](../design.md#choice-own-http1)). The next header timeout runs after the
+([design Choice 78](../design/078-own-http1.md)). The next header timeout runs after the
 preceding answer flushes. The buffer can already be retained while that answer is waiting
 for room to send, so the header timeout alone does not bound the full retention time.
 
@@ -151,11 +151,11 @@ probe keeps timing out. Past the cap, connections wait in each listener's queue.
 asks for 1,024 per socket for each CPU below 32 and 1,024 from 32 (below), subject to the OS cap. By
 how Linux queues connections (reasoned), a client chooses how much to send before the app accepts
 it, up to the queued socket's receive buffer. The
-[measured queue cost](../design.md#choice-listen-backlog) used clients sending 1 KiB each, not a
+[measured queue cost](../design/034-listen-backlog.md) used clients sending 1 KiB each, not a
 bound on what the kernel can hold. The Dockerfile `corten new` writes preloads jemalloc in the
 image's last stage with its background thread and a 512 KiB thread cache, which keeps brotli's
 buffers between responses for a page up to about 200 KB
-([design Choice 23](../design.md#choice-jemalloc-image)); on a quiet Linux host, eight floods of
+([design Choice 23](../design/023-jemalloc-image.md)); on a quiet Linux host, eight floods of
 4,000 unfinished heads left card-market holding 9.3 to 10.3 MiB with it and 329 to 354 with glibc's
 allocator ([measured](../performance.md#memory-after-a-flood-of-heads)). The cache holds what its
 threads used and an idle app does not give it back, so count 3 to 5 MiB a CPU for it in the
@@ -167,7 +167,7 @@ Brotli for the request at hand (a dynamic answer, or a held value or file whose 
 are not ready yet; bodies under the 1 KiB compression minimum are sent as they are), it keeps
 scratch on the thread that did the work regardless of the allocator. Budget about 177 KiB per thread
 that serves those bodies, not per open connection (requested bytes, not resident memory;
-[design Choice 23](../design.md#choice-jemalloc-image) has the count). A new encoder starts every
+[design Choice 23](../design/023-jemalloc-image.md) has the count). A new encoder starts every
 response; the thread releases its scratch when it exits. Larger bodies still use the allocator as
 before.
 
@@ -189,7 +189,7 @@ visitor's pages among them. It is sent only where the whole body is the same, an
 says `NoStore` is never held: use it for a page that must not stay in memory, or set the bound to
 `0`. An API's answers and those with an `ETag` of the app's own are not held either. Apps answered on
 the same threads share what each thread holds, and each keeps to its own bound as it adds to it
-([design Choice 102](../design.md#choice-repeated-answers)).
+([design Choice 102](../design/102-repeated-answers.md)).
 
 <a id="stream-coders"></a>
 A compressed stream (a live stream, a feed, a streamed `Media`; features `compress` or
@@ -198,7 +198,7 @@ reserves what its coder may allocate, 480 KiB for zstd and 360 KiB for gzip, fro
 process, from when its answer is wrapped for streaming, before its first byte is sent, until it
 ends, and a stream that would pass the budget is sent uncompressed for as long as it is open:
 `App::compressed_streams(bytes)`, 256 MiB unless set (`0` compresses none), which holds 546 zstd or
-728 gzip streams ([design Choice 32](../design.md#choice-stream-coding)). An API
+728 gzip streams ([design Choice 32](../design/032-stream-coding.md)). An API
 [served with no app](#an-api-with-no-app) sets it by the same name. A stream holds less
 resident than it reserves: the [site's deploy
 README](../../examples/corten-site/deploy/README.md#what-it-holds) measured about 130 KiB for a zstd
@@ -272,7 +272,7 @@ for dynamic data on full loads and a write's own page.
 `corten::serve` reads requests and bodies, including on kept HTTP/1.0 connections. It also
 handles HTTP/1.1 [protocol switches](#websockets-and-relays) and opt-in
 [CONNECT tunnels](#connect-tunnels) on the calling runtime and on
-[per-core workers](#one-event-loop-per-core). [Design Choice 78](../design.md#choice-own-http1)
+[per-core workers](#one-event-loop-per-core). [Design Choice 78](../design/078-own-http1.md)
 records why Corten's connection serves every app, the differential tests against hyper, and
 what would reopen the decision. Its deferred `get` cycle reading applies only to the tested
 workload on the earlier tree with both serving paths.
@@ -421,7 +421,7 @@ limits and [host checks](#host-names) apply. The details are:
    ends the connection as item 8 says).
 6. Pipelining clients that read nothing can hold socket buffer space. Limit how many
    connections can hold it with `max_connections` and how long stalled writes can wait with
-   `send_timeout`. [Choice 78](../design.md#choice-own-http1) records the flood measurement.
+   `send_timeout`. [Choice 78](../design/078-own-http1.md) records the flood measurement.
 7. A panic while polling an app-supplied response body ends the answer as a body failure does.
    A panic in its `size_hint`, `is_end_stream` or destructor ends the connection; buffered
    answers not yet sent are lost with it.
@@ -609,7 +609,7 @@ removes it.
 
 A line took a parameter route from 13,098 instructions a request to 22,295.5 when last measured, on
 2026-11-29 with Rust 1.100.0, Corten's subscriber writing to a sink
-([design Choice 61](../design.md#choice-access-logs)). Writing the line to stdout comes on top: its
+([design Choice 61](../design/061-access-logs.md)). Writing the line to stdout comes on top: its
 system call, and any wait when stdout is slow. With the switch off a request cost what it did before
 the switch existed, within a dozen instructions.
 
@@ -1249,7 +1249,7 @@ a session's memory there can grow, and behind a proxy that drops a quiet connect
 word, the ping waits out `acquire_timeout`.
 
 SQLx 0.9.1 fixes the loop and needs Rust 1.94; an app on `corten-cluster` shares its SQLx 0.8
-([Choice 51](../design.md#choice-msrv)).
+([Choice 51](../design/051-msrv.md)).
 
 ## Data
 
@@ -1329,7 +1329,7 @@ Corten will not ship an ORM or a database dependency in `corten`. The app may us
 SeaORM, rusqlite, tokio-postgres, or another Rust library. Corten only sees the handler's future,
 its result, and the request boundary. This is the app-owned Persistence surface in the
 [architecture table](../architecture.md#what-belongs-in-the-framework) and the decision recorded
-in [Choice 89](../design.md#choice-background-work-app). Revisit that decision only if its stated
+in [Choice 89](../design/089-background-work-app.md). Revisit that decision only if its stated
 signal changes: repeated app demand for one Corten-owned integration contract, or a request-path
 guarantee that an external integration cannot keep.
 
@@ -1378,7 +1378,7 @@ What it sends is what the app's own pages send, typed the same way:
    no `GET`, gets a 500 that says why ([Where a form posts](requests-and-forms.md#where-a-form-posts)).
    `Mode::Action` sends `Prefer: corten-draws=whole` as the runtime does, so a write that answers
    its own page (`req.page(..)`) is answered with the whole document, layout and layout reads
-   included ([Choice 66](../design.md#choice-write-own-page-whole)). To ask as a runtime from before
+   included ([Choice 66](../design/066-write-own-page-whole.md)). To ask as a runtime from before
    that, which is answered with `<main>`, add
    `.header(HeaderName::from_static("prefer"), "corten-draws=main")` (`corten::http::HeaderName`):
    a preference the test sets is sent first, and the first is the one read.
@@ -1440,7 +1440,7 @@ defaults (its headers, CSP, shutdown) that the service does not have: it is a se
 test's own, here axum's as a dev-dependency (`axum = { version = "0.8", default-features = false,
 features = ["http1", "tokio"] }`, and `"json"` for a stand-in that reads or answers
 `axum::Json`), since Corten depends on no web framework
-([design Choice 21](../design.md#choice-own-extractors)):
+([design Choice 21](../design/021-own-extractors.md)):
 
 ```rust,ignore
 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1567,7 +1567,7 @@ that implements `corten::Listener`, with `serve`'s shutdown across all of them
 socket, or a socket a supervisor hands over, is a listener of the app's own.
 Each of `listeners`' sockets asks the system to queue 1,024 connections that finished their
 TCP handshake but have not been accepted for each CPU the process may use, rather than the
-standard library's 128 ([design Choice 34](../design.md#choice-listen-backlog)), below 32 CPUs,
+standard library's 128 ([design Choice 34](../design/034-listen-backlog.md)), below 32 CPUs,
 so 4 CPUs ask for 4,096. `serve` then sizes its framework-owned shared listener by the workers
 that drain it on Linux: the default runtime and `App::max_connections` use Tokio's actual
 calling-runtime worker count, a successful `App::per_core` uses its started worker count, and a
@@ -1582,7 +1582,7 @@ their handshakes fill the server's CPUs. The handshakes take turns
 ([Your own listeners](#your-own-listeners)), so the requests of clients already connected are
 answered between them: in bursts of 2,048 and 4,096 on 4 CPUs, their p99 in the burst's first second
 was about 2 ms on the default runtime and 11 to 15 ms on `per_core`
-([design Choice 92](../design.md#choice-handshake-turns)). Linux caps the
+([design Choice 92](../design/092-handshake-turns.md)). Linux caps the
 requested depth at
 `net.core.somaxconn` (4,096 by default since 5.4) without an error, so past 4 CPUs a queue
 deeper than 4,096 needs a raised setting. macOS caps it at `kern.ipc.somaxconn`, 128
@@ -1591,14 +1591,14 @@ held 200 and refused the next connection in one run that asked for 511; a reques
 was not tested there. A listener of the app's own sets its own backlog.
 With 32 workers and plain HTTP, the shared queue ends the drops and retries of a burst of 16,384
 newcomers, and established clients' p99 in the burst's first second rises from about 0.6 to about
-3 ms ([design Choice 34](../design.md#choice-listen-backlog)).
+3 ms ([design Choice 34](../design/034-listen-backlog.md)).
 
 Each connection accepted from a tokio `TcpListener` (one of `listeners`', or one the app passes to
 `serve_on` or `serve_wrapped`) has Nagle's algorithm off (`TCP_NODELAY`), as Go's `net/http` and
 nginx do. A feed's patches or a live element's fragments made one after another then go out as
 they are made: with it on, one written while the last was not yet acknowledged waited for nginx's
 delayed acknowledgement, about 40 ms on Linux
-([design Choice 41](../design.md#choice-tcp-nodelay)). A whole answer is one write either way. A
+([design Choice 41](../design/041-tcp-nodelay.md)). A whole answer is one write either way. A
 listener of the app's own sets what it chooses, and one that wants Nagle's algorithm calls
 `set_nodelay(false)` on what it accepts. A `Router` served as a tower `Service` by another library's
 server never passes through Corten's accept, so `TCP_NODELAY` is that server's to set. An answer's
@@ -1633,7 +1633,7 @@ listener has one turn for each worker thread; a step that follows another gives 
 connections with a request ready; and on a worker kept busy by requests, the steps get about as
 much of its time as the requests that kept them waiting. A connection alone in its step is
 polled as it always was, and a client that stalls its handshake holds no turn. There is nothing
-to set ([design Choice 92](../design.md#choice-handshake-turns)).
+to set ([design Choice 92](../design/092-handshake-turns.md)).
 
 The turns favor the clients a server already has. On a server whose workers are all busy, what
 that costs a burst's newcomers depends on the runtime. With `per_core()` every worker has its
@@ -1642,7 +1642,7 @@ newcomers get the fairer share under load. On the default runtime a step waits o
 Tokio queued it on, and the workers with no step queued give the steps nothing, so newcomers
 there wait longer: in a burst of 1,024 on 4 busy CPUs the slowest newcomer finished about 1.34 times
 later than without turns, and with `per_core()` when it did before
-([design Choice 92](../design.md#choice-handshake-turns)). On Linux, an app that expects
+([design Choice 92](../design/092-handshake-turns.md)). On Linux, an app that expects
 bursts of new TLS connections while it is busy should serve with `per_core()`
 ([One event loop per core](#one-event-loop-per-core)). That has costs of its own: a handler
 that blocks stops its worker's other connections and accepts, a busy worker's connections are
@@ -2177,7 +2177,7 @@ more on 24. Handlers that each waited 10 ms gained nothing up to 16 CPUs, 15% on
 With a new connection every ten requests it served 12 to 63% more, but on 4 and 8 CPUs its p99 was
 almost twice the default's. On 2 to 8 CPUs keep the default unless your own measurement says
 otherwise: the gain is small, and one handler that blocks stops a larger share of the server
-([design Choice 79](../design.md#choice-per-core) has the runs).
+([design Choice 79](../design/079-per-core.md) has the runs).
 
 On one CPU, try it too. The default has a single worker there, so a handler that blocks stops the
 other requests either way. `per_core()` served 3 to 12% more small answers a second, and with 512
@@ -2233,7 +2233,7 @@ CPU per request and tail latency with the actual pool, proxy and traffic before 
 keep pool I/O local, initialize a pool on each worker as its handlers first need it, dividing
 your **total** database connection budget rather than giving each worker the full pool. A busy
 worker cannot borrow an idle worker's pool slots. Keep the default when the gain does not pay
-for that trade ([design Choice 79](../design.md#choice-per-core)).
+for that trade ([design Choice 79](../design/079-per-core.md)).
 
 On shutdown, or if you drop the serving future, `serve` stops listening on the TCP sockets it
 opened, including when workers take turns accepting. A worker may still hold the descriptor, but
@@ -2281,7 +2281,7 @@ Where the workers have CPU to spare it pays: on four of them, each answering aft
 Tokio's timer, for 6.4% more CPU time a request. Where they are saturated it does not: at 4,000
 connections no change showed, at 8,000 it cost 10% more CPU a request and is not shown to match
 Tokio's answers a second or its tail, and at 16,000 it gave 3.7% more answers a second, each a
-little slower (a mean response 4.3% longer; [design Choice 88](../design.md#choice-worker-timer) has
+little slower (a mean response 4.3% longer; [design Choice 88](../design/088-worker-timer.md) has
 the readings). A wait due on a
 saturated worker ends at the worker's next look, up to a millisecond on while waits keep being
 made there, and its task then runs after those queued ahead of it. If a saturated worker's tail
@@ -2329,7 +2329,7 @@ on 24 CPUs and 28% more on 32. Below 24 CPUs keep Tokio's own interval unless yo
 otherwise, because the shorter one can make answers later: on 16 it served 9% more with a p99 16%
 longer, and on 8 with 4,096 connections it served no more and the p99 tripled. Handlers that wait on
 timers gained nothing on 24. Measure it with your own traffic
-([design Choice 79](../design.md#choice-per-core) has the runs).
+([design Choice 79](../design/079-per-core.md) has the runs).
 
 ### A listening socket for each worker
 
@@ -2345,7 +2345,7 @@ each connection's addresses. Budget two descriptors per worker per listening add
 With 4,096 clients and a new connection every ten requests on a 64-CPU machine, sockets of their own
 served 5-9% more requests than one socket with 32 workers and three to five times as many with 48 or
 56. Below 32 one socket did better: with 8 or 16 workers, sockets of their own served 4-7% fewer
-([design Choice 79](../design.md#choice-per-core),
+([design Choice 79](../design/079-per-core.md),
 [the latency](../performance.md#a-listening-socket-for-each-worker)). A worker takes up to 64
 connections in a row from a socket of its own, since one waiting there waits for that worker alone.
 Sockets of their own cost:
@@ -2415,7 +2415,7 @@ read on the planned path: it keeps `Host`, adds `X-Forwarded-For` and sends neit
 `Connection` nor `Upgrade` for that read. What reaches Corten counts. An upstream HTTP/1.0
 request or an upgrade uses the ordinary stages, as do requests with `Origin`, conditional
 fields, ranges, body framing or fields outside the
-[allow list](../design.md#choice-fixed-stages), including `X-Forwarded-Proto`,
+[allow list](../design/028-fixed-stages.md), including `X-Forwarded-Proto`,
 `X-Forwarded-Host`, `Forwarded` and an app's own key header such as `X-Api-Key`. The plan also
 takes any `Accept-Encoding`, so browser and Node `fetch` reads with their default compression
 offers use it too. In a build with `compress` the offer is negotiated once for the request, and
@@ -2463,7 +2463,7 @@ are the same. An HTTP/1.1 GET that the plan above admits (a qualifying `Json<T>`
 `&'static str` route, with `Host` and only the fields it allows) takes that planned path
 and never uses this deferral; one it declines takes the ordinary stages and can still defer.
 Public routers, outer layers, access logging and `corten dev` keep the ordinary path, and so
-does every answer the eligibility gate in [design Choice 28](../design.md#choice-fixed-stages)
+does every answer the eligibility gate in [design Choice 28](../design/028-fixed-stages.md)
 excludes: among others, a status other than `200`, a request that drew a form's submit key, and
 an answer with any header but one `Content-Type`, or one
 `Content-Type` and then one `Vary`, before the policy is added. The lines are made when the app
@@ -2538,7 +2538,7 @@ before it (a route that says `unstaged` goes through none;
    and a write that draws a page rather than redirect starts the reads its page draws once it
    has answered. Either way the page is filled with their values before its answer goes back out
    through 5: a middleware sees the filled page, and the time it measures around `next`
-   includes the reads' wait ([design Choice 20](../design.md#choice-layout-reads)).
+   includes the reads' wait ([design Choice 20](../design/020-layout-reads.md)).
    A `Public` page, JSON, text or file the app has kept is given here in the handler's place
    ([Caching](#the-pages-the-app-keeps)): stages 1 to 5 ran for the request as for any other,
    and 7 and 8 follow.
@@ -2890,7 +2890,7 @@ Between every stage and none, a route can name the stages it goes without, where
 with `without(..)` in its `#[route(..)]`. The words are the route's, so they hold for each of its
 handlers, reads and writes. Four stages have a word, each because a route that names
 it alone measured fewer cycles a request than the same route keeping it
-([design Choice 28](../design.md#choice-fixed-stages)):
+([design Choice 28](../design/028-fixed-stages.md)):
 
 1. `deadline`: no deadline ends the handler, and it gets no `Signal`. For a handler that answers
    at once or bounds its own wait.
@@ -2908,7 +2908,7 @@ it alone measured fewer cycles a request than the same route keeping it
    opens for the app's own pages, for a client that is not a browser and for the sites
    `Policy::allow_origin` names, not for the API's. Such a
    route can take the API's planned read or planned write
-   ([design Choice 28](../design.md#choice-fixed-stages)), which an API that names an origin
+   ([design Choice 28](../design/028-fixed-stages.md)), which an API that names an origin
    otherwise gives none of its routes.
 
 ```rust
@@ -3300,7 +3300,7 @@ Browsers still ask for `/favicon.ico` on their own for a document that names no 
 image or JSON opened in a tab), and so do feed readers and crawlers. Corten answers that path
 from the directory: its `favicon.ico` (`image/x-icon`) when it has one, else its `favicon.svg`
 (`image/svg+xml`, the file itself rather than a redirect to its versioned URL,
-[design](../design.md#choice-favicon-path)), each sent `public, max-age=86400` with its ETag, so
+[design](../design/031-favicon-path.md)), each sent `public, max-age=86400` with its ETag, so
 a browser asks again after a day and gets a 304. With neither it is a 404 with no body, sent
 `public, max-age=3600` so an icon added later is seen within the hour, and never JSON, whatever
 the client accepts or an API at `/`. Either way no layout read starts and no page is drawn. The file is chosen
@@ -3349,12 +3349,12 @@ deploy. If middleware supplies its own transfer coding before Corten settles a d
 Corten also sends the whole file once its preconditions pass: a range names representation bytes,
 not the wire bytes made by that transfer coding. If `If-Match` fails, the empty `412` does not
 carry the discarded body's transfer coding. No answer sends `Accept-Ranges`: browsers ask
-for a range without it ([design Choice 37](../design.md#choice-asset-ranges)). The PWA's service worker leaves a range,
+for a range without it ([design Choice 37](../design/037-asset-ranges.md)). The PWA's service worker leaves a range,
 an `If-Match` request, and the video or audio a player loads to the network. The worker caches
 whole files (including captions and posters), not ranges, and a player does not read a video
 back from it, so a video does not play offline. A video is
 compiled into the program like every static file
-([design Choice 8](../design.md#choice-compiled-static-files)), so a short clip fits; serve long
+([design Choice 8](../design/008-compiled-static-files.md)), so a short clip fits; serve long
 or many videos from storage of their own.
 
 Scripts name the runtime by its own URL, a hash of its content, so a deploy that changes the runtime
@@ -3371,7 +3371,7 @@ there, as beside a build without that export, a call throws an error that says t
 and `ready` rejects with it (beside the handlers runtime, the error says to write the module's URL
 with `req.asset` in the page's markup instead: [Scripts](scripts.md)). The next navigation meets the new shell key and loads the whole page,
 which ends it. A deploy that leaves the runtime as it was changes none of this
-([design Choice 86](../design.md#choice-modules-by-url)).
+([design Choice 86](../design/086-modules-by-url.md)).
 
 ## Caching
 
@@ -3763,7 +3763,7 @@ handler with what it reads, the render, the tag's hash and the compression, sinc
 coding's bytes are made once and stay with the page. On the catalog benchmark's page, marked
 `Public` for a minute, a kept page took 14.5% fewer CPU cycles a request where nothing is compressed
 and 46.3% fewer where each answer is, at the medians of 12 paired rounds
-([design Choice 70](../design.md#choice-kept-pages) has the rounds and what they did not resolve).
+([design Choice 70](../design/070-kept-pages.md) has the rounds and what they did not resolve).
 
 What a middleware does to the answer after the handler is for that request alone: a `private` it
 writes there does not keep the page out of the store, so an answer that is one visitor's must not
@@ -3915,7 +3915,7 @@ varies on it), headers and body and each compressed form made of it, with an all
 holds them. The allowance is generous: in one measured example under jemalloc, the template's
 allocator, a kept page of 6,124 bytes with four header lines and no compressed form made took
 7,112 bytes of allocations (about 7,270 of resident memory) and counted for about 7,800
-([design Choice 70](../design.md#choice-kept-pages)); a page with more or longer headers, or
+([design Choice 70](../design/070-kept-pages.md)); a page with more or longer headers, or
 with compressed forms, takes more. Earlier
 releases counted the URL twice, so under the same bound a page with a long
 URL near its share (an eighth of the bound) may now be kept where it was not, and the store
@@ -3959,7 +3959,7 @@ with `compress`, 1.3% more cycles for a file of 8,000 bytes and 3.0% more for on
 mean of five builds of the same code on two CPUs, and up to 7.8% more in one of the ten.
 A smaller body is its handler's for every request: the hash a kept body saves grows
 with its size, and the instructions asking for it costs do not
-([design Choice 70](../design.md#choice-kept-pages)). A route whose bodies are all under the size
+([design Choice 70](../design/070-kept-pages.md)). A route whose bodies are all under the size
 stops asking the store after 64 answers in a row of which none was kept (one left out for another
 reason, a failure or a form's submit key, counts too, so 64 failures in a row from a route with
 bodies kept make it leave as well), but for about one request in 256, so it
@@ -4009,7 +4009,7 @@ Firefox; WebKit was seen sending no tag on one in Playwright's ephemeral context
 runtime's navigations and prefetches (Chromium and Firefox, and WebKit in a profile on disk, which
 answered the runtime's Back to a private page with a `304`; in an ephemeral context Playwright's
 WebKit asked without a tag, which is taken to mean it keeps no HTTP cache there,
-[design Choice 91](../design.md#choice-no-page-snapshot)). Chromium
+[design Choice 91](../design/091-no-page-snapshot.md)). Chromium
 keeps one copy per URL, so after the runtime fetched a page's swap a reload names the swap's tag and
 is sent the document whole, and the other way round. A `304` is the answer as the client has it,
 whoever is asking, since the tag is made from the answer this request would be sent; it still
@@ -4289,7 +4289,7 @@ A tool can have a view, which a host that renders
 shows for its result in a sandboxed frame: an `agent::Ui` (named for the spec's `_meta.ui`), a
 name and a whole HTML document, given
 to `Tools::ui` and served at `ui://{endpoint}/{name}`
-([design Choice 94](../design.md#choice-mcp-apps)):
+([design Choice 94](../design/094-mcp-apps.md)):
 
 ```rust,ignore
 let card = Ui::new("item", ITEM_CARD)
@@ -4536,7 +4536,7 @@ Under the prefix:
    `https://partner.example` and `https://partner.example:8443` keeps its port. An app webview's
    or a browser extension's own scheme is kept the same way with any port it names, so
    `capacitor://localhost`, `tauri://localhost` or `chrome-extension://<id>` can be allowed
-   ([why](../design.md#choice-allowed-origin-schemes)). `capacitor://localhost` is every
+   ([why](../design/075-allowed-origin-schemes.md)). `capacitor://localhost` is every
    Capacitor iOS app's default origin, so prefer a distinct `server.hostname`; Capacitor on
    Android defaults to `https://localhost` and Tauri on Windows to `http://tauri.localhost` (or
    `https://`), loopback origins any local server can also serve in an ordinary browser. A name
@@ -4685,7 +4685,7 @@ implements it. What the types cannot say is described as what it is: a `JsonResp
 `StatusCode` is a 2XX the handler chooses, a `Relay` or a `Media` any content, a body the
 handler reads itself any content, a `Form` or an `Upload` an object of fields, and a
 `#[route(prefix = ..)]` family, which no OpenAPI parameter can name, is listed in the operation's
-`x-corten-query-prefixes` ([design Choice 24](../design.md#choice-openapi)). An answer that can carry
+`x-corten-query-prefixes` ([design Choice 24](../design/024-openapi.md)). An answer that can carry
 a failure of its own adds it to its `default` response: JSON for a `JsonResponse` or a
 `JsonResult` (its `JsonError::Own`), any content for a `Relay`. Two handlers with one name are named by route and method instead
 (`item_price_get`). A route added by hand (`Api::route`, an MCP endpoint) is not in it.
@@ -5423,7 +5423,7 @@ three routes: `/legacy`, `/legacy/` and `/legacy/{*rest}`.
    and Corten's check.
 
 The host check, the deadline, the body limit, the middleware, the security headers and the cache rule
-are as on every relay ([design Choice 28](../design.md#choice-fixed-stages)).
+are as on every relay ([design Choice 28](../design/028-fixed-stages.md)).
 
 ## Other protocols
 
@@ -6048,7 +6048,7 @@ that extra header when Corten's `frame-ancestors 'none'` is enforced. With `Poli
 they keep `X-Frame-Options: DENY`; an API relay with an enforced CSP of its own also gets an
 enforced `frame-ancestors 'none'` beside that policy. A legacy browser can therefore frame an
 HTML answer from an API under the default policy if it does not enforce `frame-ancestors`
-([design Choice 81](../design.md#choice-api-security-headers)).
+([design Choice 81](../design/081-api-security-headers.md)).
 Frame read-only pages: a
 parent on another site gets none of the app's `SameSite` cookies (Corten's cookie helper makes them
 `Lax`), so the page is drawn signed out there, but a parent on the same site (`blog.example.com`
@@ -6373,7 +6373,7 @@ none, or `get`, since a method's name is case-sensitive) is a 501 with no `Allow
 no resource here supports it and the route's `Allow` is not the answer. The path is matched first: an unknown URL is a 404 whatever its
 method, as it is for a method the app does implement. Only a request that reaches a route's
 405 checks the method again, so a request a route answers costs no more (within 3 instructions
-of Corten's own code when measured, [design Choice 25](../design.md#choice-axum-router), Stands on). Such a 501 is a
+of Corten's own code when measured, [design Choice 25](../design/025-axum-router.md), Stands on). Such a 501 is a
 refusal of a method the app does not implement, not a failure: Corten does not log it as an
 error. Scanners send `PROPFIND`, `TRACE` and made-up methods to any site, so these raise a
 proxy's or a CDN's 5xx rate, and a client that retries every 5xx by default (Polly's
@@ -6463,7 +6463,7 @@ Match `Failure` exhaustively without a `_` arm, as the error page from `corten n
 When Corten adds a variant, the compiler points to the place where you need to decide what
 its page should say instead of silently drawing a catch-all page for a new status. Group
 named variants in one arm with `failure.default_text()` to use the default page's English
-title and message in your own layout ([design Choice 67](../design.md#choice-exhaustive-failure)).
+title and message in your own layout ([design Choice 67](../design/067-exhaustive-failure.md)).
 
 Its extractors see the request's URL, `Cookie`, `Authorization` (but for `Offline`, which has
 neither), `Accept-Language` and mode, not its body (a body extractor does not compile). A

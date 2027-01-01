@@ -121,7 +121,7 @@ function nested(t, file, count, commands, patterns = []) {
 
 test("every design-refs test, run under a caller's GIT_DIR, reads its own fixture and leaves the caller alone", (t) => {
   // Its before hook makes, commits to and tags its repository; four of its six tests read that repository.
-  nested(t, "checks/design-refs.test.mjs", 6, ["init", "commit", "tag", "rev-list"]);
+  nested(t, "checks/design-refs.test.mjs", 7, ["init", "commit", "tag", "rev-list"]);
 });
 
 test("benchmark-scope's fixture tests, run under a caller's GIT_DIR, read their own fixtures and leave the caller alone", (t) => {

@@ -1,6 +1,6 @@
 //! What a handler or a middleware answers: a [`Response`], and [`IntoResponse`] for anything
 //! that makes one. The names and shapes are the ones an answer was written against when they were
-//! axum-core's (`docs/design.md#choice-axum-router`), so an app's own answers compile as they were.
+//! axum-core's (`docs/design/025-axum-router.md`), so an app's own answers compile as they were.
 
 use std::{borrow::Cow, convert::Infallible};
 
@@ -18,7 +18,7 @@ pub type Response<B = Body> = http::Response<B>;
 
 // Every stage moves a response; past 128 bytes each move is a call to `memcpy` rather than inline
 // stores, which cost an API request 384 instructions when the body was four words
-// (`docs/design.md#choice-axum-router`, step 4).
+// (`docs/design/025-axum-router.md`, step 4).
 const _: () = assert!(std::mem::size_of::<Response>() <= 128, "a Response<Body> past 128 bytes is copied by a call each move");
 
 /// A value that answers a request: text (`text/plain`), bytes (`application/octet-stream`), a

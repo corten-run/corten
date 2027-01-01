@@ -1,11 +1,11 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { cited, unresolved } from "./design-refs.mjs";
+import { cited, references, unresolved } from "./design-refs.mjs";
 import { fixtureGitEnv } from "../lib/fixture-git.mjs";
 
 /** Git's environment for the fixture: the caller's GIT_DIR and the like would choose another repository. */
@@ -52,6 +52,62 @@ before(() => {
 });
 after(() => {
   if (dir) rmSync(dir, { recursive: true, force: true });
+});
+
+test("a Choice citation must name its file, anchor and number, even from another Choice", () => {
+  const root = join(dir, "citations");
+  mkdirSync(join(root, "docs/design"), { recursive: true });
+  const index = ["Choices", "Rules", "Limits"].map((section) => {
+    const kind = section.slice(0, -1).toLowerCase();
+    const rows = [1, 2, 3, 4, 5].map((n) => `${n}. <a id="${kind}-item-${n}"></a>**Title.**`);
+    return "## " + section + "\n" + rows.join("\n");
+  }).join("\n");
+  writeFileSync(join(root, "docs/design.md"), index.replace('choice-item-1"></a>**Title.**', '$& <a id="detail"></a>'));
+  const check = (/** @type {string} */ text, file = "docs/design/002-item-2.md") => {
+    writeFileSync(join(root, file), text);
+    return references(root, [file]).problems.join("\n");
+  };
+  const file = "001-item-1.md";
+  writeFileSync(join(root, "docs/design", file), '# Title\n\n<a id="detail"></a>\n\n## More here\n');
+  const url = "https://github.com/corten-run/corten/blob/main/docs/design/" + file;
+  assert.equal(check(`[Choice 1](${file}) [Rule 1](../design.md#rule-item-1) [Limit 1](../design.md#limit-item-1)`), "");
+  assert.equal(check(`[Choice 1](${file}#detail)`), "");
+  assert.equal(check(`/// [Choice 1](${url})`, "lib.rs"), "");
+  assert.equal(check(`// docs/design/${file}`, "lib.rs"), "");
+  assert.match(check(`[Choice 2](${file})`), /but its choice/);
+  assert.match(check(`[Choice 2](${file}#detail)`), /but its choice/);
+  assert.match(check(`[Choice 2](${url})`, "lib.rs"), /but its choice/);
+  assert.match(check(`[Choice 1](${url.replace("001-", "002-")})`), /not an indexed Choice/);
+  const legacy = "design.md" + "#choice-item-1";
+  assert.match(check(`[Choice 1](../${legacy})`), /links to the index/);
+  assert.match(check(`// docs/${legacy}`, "lib.rs"), /links to the index/);
+  assert.match(check(`docs/${legacy}`, "output.snap"), /links to the index/);
+  assert.match(check(`[Choice 1](../${file})`), /not an indexed Choice/);
+  assert.match(check("[Choice 1](01-item-1.md)"), /not an indexed Choice/);
+  assert.match(check("// docs/design/01-item-1.md", "lib.rs"), /not an indexed Choice/);
+  for (const bad of ["item-1.md", "001-item-1", "item-1", "nested/001-item-1.md"]) {
+    assert.match(check(`// docs/design/${bad}`, "lib.rs"), /not an indexed Choice/);
+  }
+  for (const path of [`docs/design/${file}`, url]) {
+    assert.equal(check(`// ${path}#detail. See ${path}#more-here.`, "lib.rs"), "");
+    assert.match(check(`// ${path}#absent`, "lib.rs"), /no #absent/);
+    assert.match(check(`/// [Choice 1](${path}#absent)`, "lib.rs"), /no #absent/);
+  }
+  assert.match(check("// docs/design.md#detail", "lib.rs"), /docs\/design\/001-item-1\.md#detail/);
+  assert.match(check("[detail](../design.md#detail)"), /docs\/design\/001-item-1\.md#detail/);
+  for (const bad of [`[Choice 1](${file}#choice-item-1)`, `[Choice 1](${url}#choice-item-1)`, `docs/design/${file}#choice-item-1`]) {
+    assert.match(check(bad), /redundant Choice fragment/);
+  }
+  assert.match(check(`[design\nChoice 1](${file})`), /wraps over two lines/);
+  assert.match(check(`[Choice 1](${file}) and Choice 2`), /without its link/);
+  mkdirSync(join(root, "docs/changelog"));
+  const archive = "docs/changelog/1.2.3.md";
+  const old = "https://github.com/corten-run/corten/blob/main/docs/" + legacy;
+  assert.equal(check(`[Choice 1](${old.replace("/main/", "/v1.2.3/")})`, archive), "");
+  assert.match(check(`[Choice 1](${old})`, archive), /links to the index/);
+  assert.match(check(`[see](../${legacy})`, archive), /links to the index/);
+  assert.match(check(`[see](${old.replace("/main/", "/v1.2.3/")})`, "README.md"), /links to the index/);
+  assert.match(check(`[Choice 2](../design/${file})`, archive), /but its choice/);
 });
 
 test("a code span of 7 to 40 hex digits alone is a cited commit, with its line", () => {

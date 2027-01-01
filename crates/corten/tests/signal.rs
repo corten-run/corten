@@ -80,7 +80,7 @@ async fn next(rx: &mut mpsc::UnboundedReceiver<Abort>) -> Abort {
 /// hyper aborts on a clean FIN. Corten's own connection treats a FIN as a possible half-close,
 /// and a reset aborts promptly. On Linux over TCP it tells a closed socket from a half-close by
 /// the reset its interim `100` draws, so a clean close aborts promptly too; elsewhere a quiet
-/// handler is aborted only after the send timeout (`docs/design.md#own-http1-fin-probe`).
+/// handler is aborted only after the send timeout (`docs/design/078-own-http1.md#own-http1-half-close`).
 #[tokio::test]
 async fn a_client_that_closes_the_connection_aborts_the_request() {
     const SEND_TIMEOUT: Duration = Duration::from_millis(250);

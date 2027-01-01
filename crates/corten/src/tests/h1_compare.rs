@@ -580,7 +580,7 @@ async fn compare_listed(
 }
 
 /// Two edits in one request that each change its framing or its refusal, which the gate's one
-/// random change to a stream does not compose (`docs/design.md#choice-own-http1`, what the gate
+/// random change to a stream does not compose (`docs/design/078-own-http1.md`, what the gate
 /// does not send). Each request comes behind an answered one and before one more. Where the two
 /// connections answer alike, both are held to the answers expected; where they differ, it is by
 /// the class the gate's list records for that request, and by nothing else.
@@ -748,7 +748,7 @@ async fn a_stalled_client_does_not_hold_up_a_second_client() {
         tokio::time::sleep(QUIET).await;
         assert!(notes.write_pending.load(Relaxed), "{name}: the stalled client's server write is pending");
         let started = server.take_calls();
-        // In docs/design.md#choice-own-http1, hyper starts at most one beyond what the socket
+        // In docs/design/078-own-http1.md, hyper starts at most one beyond what the socket
         // takes; Corten's connection also buffers up to 16 KiB before waiting. A smaller bound is valid.
         let bound = if name == "hyper" { PIPE / each + 1 } else { (PIPE + crate::h1::FLUSH_AT).div_ceil(each) };
         assert!(bound < tags.len(), "{name}: the client sent enough requests to reach backpressure");

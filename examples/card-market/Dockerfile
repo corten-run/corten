@@ -26,7 +26,7 @@ RUN --mount=type=cache,id=corten-examples.registry,target=/usr/local/cargo/regis
 FROM debian:trixie-slim
 # jemalloc, preloaded, with its background thread and a 512 KiB thread cache, gives back memory a
 # burst took (eight floods of unfinished heads: 329 to 354 MiB left on glibc's allocator, about 10
-# MiB here) and keeps brotli's buffers between responses (docs/design.md#choice-jemalloc-image).
+# MiB here) and keeps brotli's buffers between responses (docs/design/023-jemalloc-image.md).
 # Remove these three lines to run on glibc's.
 RUN apt-get update && apt-get install -y --no-install-recommends libjemalloc2 && rm -rf /var/lib/apt/lists/*
 ENV LD_PRELOAD=libjemalloc.so.2

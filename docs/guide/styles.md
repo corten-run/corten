@@ -679,7 +679,7 @@ App::new(routes)
   area. An area stylesheet that needs such a source does not carry over to those patches: add the
   source to the app's policy, or answer them from a handler on the page's side.
 - Why the server links by the handler's path rather than being told the page's, and what it
-  costs: [design Choice 47](../design.md#choice-patch-brings-area-styles).
+  costs: [design Choice 47](../design/047-patch-brings-area-styles.md).
 
 Splitting has a price: two files compress worse than one, and entering the area costs a
 request. Measured on the item page (release build, brotli at its file level): one

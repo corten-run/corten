@@ -11798,7 +11798,7 @@ async fn settle_unstaged_private() -> String {
 /// middleware's typed refusal turned into a `200` it sends as it is (the refusal's mark on an answer
 /// that is not a failure); `nostore`, the plain page as `NoStore`. `unstaged` is an unstaged
 /// route's JSON (`Media`), and `control` the same JSON from a service of no framework (tower's
-/// `service_fn`), the control `docs/design.md`'s Choice counts an unstaged route against. With
+/// `service_fn`), the control for the unstaged route in `docs/design/028-fixed-stages.md`. With
 /// `asset`, a stylesheet no version of the app's static files has (`RefusedStatic`, an old
 /// version's URL) asked for as HTML: the static files' `404` with the error page in its place;
 /// `fill`, a page with a layout read's place ([`SettleCount`]) whose body fails as it is read to be

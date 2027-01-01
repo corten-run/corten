@@ -133,7 +133,7 @@ const COMMANDS = "./commands.js";
  * it finds the parts itself, so later calls (the
  * browser's own module, imported once) do nothing. A page that never draws one fetches and runs
  * none of it, and one whose module does not load shows each part's link, as without JavaScript
- * (docs/design.md#choice-slow-part-link).
+ * (docs/design/044-slow-part-link.md).
  */
 const readParts = () => import(PART).then((/** @type {typeof import("./part.js")} */ part) => part.start(apply, busyBy));
 /**
@@ -3198,7 +3198,7 @@ const readSince = new Set();
 let readFor = 0;
 /**
  * Fetches a page, for a navigation or a prefetch, through the browser's HTTP cache, which keeps a
- * `Public` page for its lifetime (docs/design.md#choice-no-page-snapshot). Once this document has
+ * `Public` page for its lifetime (docs/design/091-no-page-snapshot.md). Once this document has
  * sent a write, a page's first read after it asks the server (`no-cache`: a 304 when the page is
  * unchanged), so the user who wrote is not shown a copy kept from before the write; a later read
  * takes the copy that read refreshed. A read counts only when it is a page's answer (not a proxy's
@@ -4437,7 +4437,7 @@ if (FULL && ALONE) customElements.define(
       // `stale-since` is when a live stream dropped, until it is live again. Each change of
       // `status` dispatches `corten-status`.
       // Its fields are written through `LiveFields`, not `this`: checked JavaScript takes a property a
-      // method sets first as declared (docs/design.md#choice-handlers-checked-where-called).
+      // method sets first as declared (docs/design/005-handlers-checked-where-called.md).
       const source = (/** @type {LiveFields} */ (this).source = new EventSource(url));
       liveStatus(this, "connecting");
       source.addEventListener("open", () => {

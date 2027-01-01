@@ -244,7 +244,7 @@ them.
 
 Until a run's own A/A resolves, the count neither holds nor clears. The A/A resolves when both of
 its bounds, less +1%, are inside the default band (-2.98% to +3.33%, as
-[design Choice 72](../../docs/design.md#choice-placement-runs) prints it); then the change's bound
+[design Choice 72](../../docs/design/072-placement-runs.md) prints it); then the change's bound
 is read against the band as item 2 reads it: above, a miss; below, it meets +1%; inside, not
 decided. Where the A/A has both bounds and either is outside the band, the change is "not
 decided", read as one inside the band is, whatever its own bound: a miss there no longer holds
@@ -364,7 +364,7 @@ estimated at 42% where half the loads are slow and at most about 49%, near 70%, 
 least of three no longer resolves the A/A in nearly half of runs. The report also counts each
 side's slow invocations, those read from a least more than 10% above the side's median least:
 estimated at 1% to 3% of a run's invocations at a 20% to 30% share of slow loads and 12.9% at
-50%. [Design Choice 72](../../docs/design.md#choice-placement-runs) is reopened when more than
+50%. [Design Choice 72](../../docs/design/072-placement-runs.md) is reopened when more than
 one in eight of a complete run's recorded invocations are such: estimated, for a 30-pair run of
 both targets, to happen in 0.1% of runs at a 40% share, 52% at 50% and every run at 60%, where an
 A/A of either target does not resolve in 20% of runs.
@@ -403,7 +403,7 @@ each invocation's median load beside the bound. Not
 chosen: 100 pairs (3.3 times the time, and that issue's 100-pair run still read +9.85%); longer
 windows, more warm-up or pinning; a counted load that saturates the app, promising but another
 workload, for a declared diagnostic first; and deciding on instructions, which is
-[design Choice 76](../../docs/design.md#choice-counted-or-measured)'s to say. The evidence is one
+[design Choice 76](../../docs/design/076-counted-or-measured.md)'s to say. The evidence is one
 run on one 8168 host, and the mechanism is not proven.
 
 One A/A was taken with this reading before it went in, measured on one c-16 host (a Xeon Platinum

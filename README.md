@@ -51,7 +51,7 @@ serves browsers HTTP/2 or HTTP/3 ([Deploying](docs/guide/deploy.md)).
 ## Requirements
 
 1. **Rust 1.89 or later**, the workspace's `rust-version`, which CI checks the workspace with
-   ([MSRV policy](docs/design.md#choice-msrv)).
+   ([MSRV policy](docs/design/051-msrv.md)).
 2. **A C compiler** for the starter app, whose `compress` feature builds `zstd-sys`. Change it to
    `compress-rust` to build without one, with Brotli and gzip but no zstd
    ([Response compression](docs/guide/deploy.md#response-compression)).
@@ -90,7 +90,7 @@ corten build    # release binary in target/release
 command. `cargo binstall` checks the prebuilt binary's download only by HTTPS; to check it
 against its build, use [Verify a prebuilt binary](docs/guide/getting-started.md#verify-a-prebuilt-binary)
 (GitHub artifact attestations and `SHA256SUMS`;
-[design Choice 49](docs/design.md#choice-release-verification)).
+[design Choice 49](docs/design/049-release-verification.md)).
 
 Then [Start here](docs/start/README.md): short pages that each build one small app, such as a
 form, a sign-in, a JSON API or a live page.
@@ -235,7 +235,7 @@ and JSDoc from its call. The script stays plain JavaScript.
   estimated, not run again, KB of 1,024 bytes throughout); its links and forms work
   as plain HTML, and a page that draws what has no such fallback gets the whole runtime, noted as
   it renders with nothing scanned, or handed over by the smaller build as it starts when the
-  server did not see it ([Choice](docs/design.md#choice-runtime-per-page)).
+  server did not see it ([Choice](docs/design/087-runtime-per-page.md)).
 - **Partial updates from the same handler.** A handler can send just the elements to replace
   when a form marked `data-patch` submits with JavaScript, and the whole page without it
   ([Requests and forms](docs/guide/requests-and-forms.md)).
@@ -360,7 +360,7 @@ build. Each is one small app with its test. The guides below cover each subject 
 | [The UI kit](docs/guide/kit.md) | `corten ui`: theme tokens and styled components copied into the app as source |
 | [Deploying](docs/guide/deploy.md) | behind a proxy or CDN: what it must do, an nginx configuration, cache settings for Cloudflare and CloudFront; the release profile and what it costs; a profile-guided build and what it gained |
 | [Surfaces](docs/architecture.md) | one server for web, native apps and agents |
-| [Design decisions and limits](docs/design.md) | why it is built this way, and what it does not do |
+| [Design decisions and limits](docs/design.md) | index of the [Choices](docs/design/), rules and limits |
 | [Performance](docs/performance.md) | every benchmark table, its method and its limits |
 
 API reference: [docs.rs/corten-run](https://docs.rs/corten-run) for the latest release, or
@@ -422,7 +422,7 @@ All seven are published on crates.io at one version.
    rather than adding a concept of its own. Corten uses a custom element where the behavior is
    the element's own (`<corten-live>` holds a live connection); a component's behavior is a
    handler on whatever element fits, since a table row cannot be a custom element in every
-   browser ([design Choice 17](docs/design.md#choice-handler-on-any-element)). Build only what the platform lacks, and
+   browser ([design Choice 17](docs/design/017-handler-on-any-element.md)). Build only what the platform lacks, and
    remove it once the platform catches up. One idea should work the same everywhere, so
    cancellation is `AbortSignal` in the browser and on the server.
 3. **HTML that works on its own.** Every page's first render comes from the server, and links and

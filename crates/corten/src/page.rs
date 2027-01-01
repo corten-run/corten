@@ -3071,7 +3071,7 @@ impl Req {
                 runtime = crate::script::Runtime::Whole;
                 #[cfg(debug_assertions)]
                 if self.shared.dev {
-                    tracing::warn!("corten: {} says <Corten handlers />, and it {why}, which only the whole runtime acts on, so it loads the whole runtime (docs/design.md#choice-runtime-per-page)", self.path());
+                    tracing::warn!("corten: {} says <Corten handlers />, and it {why}, which only the whole runtime acts on, so it loads the whole runtime (docs/design/087-runtime-per-page.md)", self.path());
                 }
                 #[cfg(not(debug_assertions))]
                 let _ = why;
@@ -3677,7 +3677,7 @@ impl Req {
     }
 
     /// Why a document that says `<Corten handlers />` needs the whole runtime after all
-    /// (docs/design.md#choice-runtime-per-page), from what its render already holds: what it drew
+    /// (docs/design/087-runtime-per-page.md), from what its render already holds: what it drew
     /// that has no plain HTML to fall back to (`whole`), a layout read's place or a part read, the
     /// URL of a script module of its own that needs the whole runtime (`wrote`, looked up here,
     /// [`wrote_module`]), or a script module its handlers call that reaches more of `corten` than
@@ -4063,7 +4063,7 @@ impl Req {
     /// as soon as the page is on the screen. The route says `patches`
     /// ([`crate::Patches`]). Without JavaScript nothing reads the part, so the waiting part links
     /// to the page with it read in, a field of the page's route that `page()` reads it for
-    /// (`docs/design.md#choice-slow-part-link`). Both sides are one route's answers, for the
+    /// (`docs/design/044-slow-part-link.md`). Both sides are one route's answers, for the
     /// same people: a page in a [`crate::Public`], which shared caches give to anyone, cannot
     /// read a part for one visitor here, so such a part is read from a route of its own (one that
     /// says `patches`, named by [`ReadAgain::now`]). The page side receives no builder:
@@ -4748,7 +4748,7 @@ fn patch_where_a_page_belongs(res: Response, shared: &Shared, method: &http::Met
 /// A navigation a service worker answers from navigation preload keeps its destination. One the
 /// worker passes on with `fetch(event.request)` arrives as `navigate` to `empty`, the tab's and
 /// a frame's alike, so it is not taken for the tab's: a known gap, since the worker may show its
-/// answer as the tab's page (`docs/design.md#choice-plain-request-patch`).
+/// answer as the tab's page (`docs/design/058-plain-request-patch.md`).
 ///
 /// Browsers send fetch metadata only to a secure context (HTTPS, `localhost`): a debug build
 /// reached over plain HTTP at another address (a phone on the LAN) gets none, so a page's own
@@ -5781,7 +5781,7 @@ pub(crate) fn render_alone<T>(render: impl FnOnce() -> T) -> (T, Option<usize>, 
 }
 
 /// Notes, as the page renders, something only the whole runtime acts on: a page that says
-/// `<Corten handlers />` and draws it gets the whole runtime (docs/design.md#choice-runtime-per-page).
+/// `<Corten handlers />` and draws it gets the whole runtime (docs/design/087-runtime-per-page.md).
 /// A note outside a document is cleared when the next one starts.
 #[doc(hidden)]
 pub fn drew_whole(what: Drew) {
@@ -5798,7 +5798,7 @@ pub fn drew_whole(what: Drew) {
 ///
 /// `<Corten handlers />` loads the handlers runtime ([`crate::script::Runtime::Handlers`]) in
 /// place of the whole one: handlers, refs, `keep()` and views alone
-/// (docs/design.md#choice-runtime-per-page). The page says so, and nothing is looked for as it is
+/// (docs/design/087-runtime-per-page.md). The page says so, and nothing is looked for as it is
 /// served. A link or a form on it works as plain HTML, a whole page load or a document submit:
 ///
 /// ```
@@ -6092,7 +6092,7 @@ impl ReadAgain {
     /// or removed meanwhile) is marked `data-corten-read-failed`, where the part's CSS shows its
     /// link to the page with the part read in, as it does without JavaScript, which reads
     /// nothing; the link follows a redirect (a sign-in) as any navigation does
-    /// (`docs/design.md#choice-slow-part-link`). Tags that name the same address share one read,
+    /// (`docs/design/044-slow-part-link.md`). Tags that name the same address share one read,
     /// so two parts one read draws (a tag in each) are answered by one patch, and each waits for
     /// the slowest of what that answer reads: independent slow parts on one route take a query
     /// field each, so each has its own address. A part is read once: its answer is read again

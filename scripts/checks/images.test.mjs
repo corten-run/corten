@@ -76,7 +76,7 @@ const BUILD =
   /^find \. -name target -prune -o -type f -exec touch \{\} \+ && cargo build --release --locked(?: -p [\w-]+)? && (?:mkdir -p \/out && )?cp target\/release\/[\w-]+ \/[\w/]+$/;
 
 /** The two `RUN`s of the template's build stage, which builds with a profile when `PROFILE_FROM`
- * names the app's script (docs/design.md#choice-profile-image), each in its one shape. The first
+ * names the app's script (docs/design/069-profile-image.md), each in its one shape. The first
  * installs the `corten` command, locked, only when the argument is given, and refuses one without
  * the option. The second is {@link BUILD} with the build as a choice of two: `cargo build` without
  * the argument, `corten build --profile-from` with it, both locked, and neither behind any other
@@ -210,7 +210,7 @@ test("the template caches cargo's whole home, with its lock, and builds with it"
   for (const used of homes) assert.equal(used, "/var/cache/cargo", "cargo builds with the cached home");
 });
 
-// A profile is asked for (docs/design.md#choice-profile-image): with no PROFILE_FROM the image's
+// A profile is asked for (docs/design/069-profile-image.md): with no PROFILE_FROM the image's
 // build is the ordinary one, and neither the command nor llvm-tools is fetched. The command goes
 // into the layer, under /usr/local: cargo's home here is a cache mount, which is no part of a
 // layer, so a build that reused the layer on a builder without the cache would have no command.

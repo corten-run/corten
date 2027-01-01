@@ -254,7 +254,7 @@ export function rows(parent, View, template) {
   };
   // The loops over rows read only indexes their own bounds keep in range, and say so with a
   // cast: rows are a client operation's hot path, and they stay the loops they were rather than
-  // take a check per pass the timing could not show to be free (docs/design.md#choice-script-checks).
+  // take a check per pass the timing could not show to be free (docs/design/039-script-checks.md).
   /** @param {readonly D[]} items @param {Element[]} out @param {number} from @param {Node | null} before */
   const add = (items, out, from, before) => {
     const frag = document.createDocumentFragment();

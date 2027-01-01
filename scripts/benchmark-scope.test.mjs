@@ -46,7 +46,7 @@ for (const [name, paths, apps, json] of [
   ["scope selector edit", ["scripts/benchmark-scope.mjs"], allApps, true],
   ["scope test only", ["scripts/benchmark-scope.test.mjs"], [], false],
   ["scope test and one app", ["scripts/benchmark-scope.test.mjs", "bench/fullstack/apps/rails/app.rb"], ["rails"], false],
-  ["docs only", ["docs/design.md", "docs/changelog/0.2.0.md", "docs/releasing.md", "CHANGELOG.md"], [], false],
+  ["docs only", ["docs/design.md", "docs/design/072-placement-runs.md", "docs/changelog/0.2.0.md", "docs/releasing.md", "CHANGELOG.md"], [], false],
   ["JSON-only app", ["bench/fullstack/apps/aspnet-aot/Program.cs"], [], true],
   ["unknown app directory", ["bench/fullstack/apps/newapp/catalog.test.mjs"], allApps, true],
   ["file directly in the apps directory", ["bench/fullstack/apps/express"], allApps, true],
@@ -1195,7 +1195,7 @@ test("Evidence covers Client Heavy source roots, shared tooling and guides", () 
   assert.equal(selectEvidence(["CHANGELOG.md", "examples/watchlist/src/main.rs", "docs-other/file"]), false);
   const release = ["docs/changelog/0.2.0.md", "docs/releasing.md"];
   assert.equal(selectEvidence(release), false);
-  for (const path of ["docs/design.md", "docs/changelog.md", "docs/releasing.md.txt"]) {
+  for (const path of ["docs/design.md", "docs/design/072-placement-runs.md", "docs/changelog.md", "docs/releasing.md.txt"]) {
     assert.equal(selectEvidence([...release, path]), true, path);
   }
   assert.equal(selectEvidence(undefined), true);
@@ -1211,7 +1211,7 @@ test("native kernel controls run for fixture and tooling inputs, not portable so
     assert.equal(selectKernel([path]), true, path);
     assert.equal(selectKernel([watchlist, path]), true, path);
   }
-  for (const path of ["crates/corten/src/lib.rs", "Cargo.toml", "Cargo.lock", "docs/design.md"]) {
+  for (const path of ["crates/corten/src/lib.rs", "Cargo.toml", "Cargo.lock", "docs/design.md", "docs/design/072-placement-runs.md"]) {
     assert.equal(selectKernel([path]), false, path);
   }
   assert.equal(selectKernel(undefined), true);
@@ -1981,7 +1981,7 @@ for (const [name, paths, run] of [
   ["what an archive holds of a directory", ["README.md", "crates/.gitattributes"], true],
   ["what an archive holds of a crate's directory", ["crates/corten-cli/src/.gitattributes"], true],
   ["an event with no diff to read", undefined, true],
-  ["what no request is built from", ["README.md", "docs/design.md", "CONTRIBUTING.md", "package.json", "examples/card-market/src/main.rs",
+  ["what no request is built from", ["README.md", "docs/design.md", "docs/design/072-placement-runs.md", "CONTRIBUTING.md", "package.json", "examples/card-market/src/main.rs",
     "crates/corten-cli/src/main.rs", "crates/corten-ui/src/lib.rs", "crates/corten-cluster/src/lib.rs", "crates/corten-macros.md",
     "bench/fullstack/count.mjs", "bench/request-costs/README.md", ".github/workflows/ci.yml", "examples/watchlist/Cargo.toml",
     ".cargo/config.toml", "docs/gitattributes", "docs/x.gitattributes"], false],

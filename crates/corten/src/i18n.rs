@@ -488,7 +488,7 @@ impl<'de, M: Messages> serde::Deserialize<'de> for Locale<M> {
 /// (`zh-Hant-TW` matches `zh-Hant`, `fr-CA-u-ca-gregory` matches `fr-CA`, `fr-BE` matches `fr`).
 /// The same-language step, which Lookup does not have, takes the first listed locale of the
 /// range's primary language (`fr` matches `fr-CA`), which can be more specific than the range or
-/// another script (docs/design.md#choice-locale-same-language). A weight must be an RFC 9110
+/// another script (docs/design/042-locale-same-language.md). A weight must be an RFC 9110
 /// qvalue (0 to 1, at most three decimals); an invalid or repeated weight skips that range.
 /// Allocates nothing.
 pub fn negotiate(locales: &[&str], accept_language: Option<&str>) -> usize {
@@ -798,7 +798,7 @@ enum Wire {
 }
 
 // `messages!` writes a message's text for `data-on`'s single-quoted attribute, its quotes as they
-// are (docs/design.md#choice-data-on-single-quoted). The constructors are named for that, so a
+// are (docs/design/045-data-on-single-quoted.md). The constructors are named for that, so a
 // `corten` and a `corten-macros` from either side of the change do not build together rather than
 // write text that ends the attribute.
 impl<const ARGS: u64> Template<ARGS> {
@@ -2205,7 +2205,7 @@ mod tests {
     }
 
     /// Corten's same-language step, which Lookup does not have
-    /// (docs/design.md#choice-locale-same-language): a range Lookup matches to nothing takes the
+    /// (docs/design/042-locale-same-language.md): a range Lookup matches to nothing takes the
     /// first listed locale of its primary language before a lower range is tried, even one more
     /// specific than the range or of another script.
     #[test]

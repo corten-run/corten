@@ -1,6 +1,6 @@
 //! An API's routes served with no `App` ([`Router::of`]), over a socket through [`crate::Server`]:
 //! what the floor and the stages do for them, and what an app has that they have not
-//! (docs/design.md#choice-fixed-stages). What the readers' and answers' lists hold is in `words`,
+//! (docs/design/028-fixed-stages.md). What the readers' and answers' lists hold is in `words`,
 //! and what the environment changes is in `tests/alone.rs`, in processes of its own.
 
 use super::*;

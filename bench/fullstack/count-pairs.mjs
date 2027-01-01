@@ -1,6 +1,6 @@
 // count-pairs.mjs: the catalog count of a change, the base's image against the head's, with its
 // own A/A, the base's image against itself, in the same run (CONTRIBUTING.md, Pull requests,
-// item 2; docs/design.md#choice-placement-runs, "The catalog's `page` and `json`").
+// item 2; docs/design/072-placement-runs.md, "The catalog's `page` and `json`").
 //
 //   node bench/fullstack/count-pairs.mjs <prefix> <base image> <head image> [pairs=100] [targets=page,json]
 //
@@ -71,7 +71,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 /** The no-regression margin the count's change is read against. */
 export const MARGIN = 0.01;
 /**
- * The default band as docs/design.md#choice-placement-runs prints it on `main`: the range a
+ * The default band as docs/design/072-placement-runs.md prints it on `main`: the range a
  * single-build bound's distance from +1% is read against. A plan passes the band `main` printed
  * when it was declared.
  */
@@ -607,10 +607,10 @@ export function markdown(/** @type {Record<string, any>} */ targets, /** @type {
     const bad = Object.values(t.pairs).flat().filter((p) => p.why.length);
     if (bad.length) out.push("Not valid:", "", ...bad.flatMap((p) => p.why.map((/** @type {string} */ w) => `- ${w}`)), "");
   }
-  // docs/design.md#choice-placement-runs, Revisit when: more than one in eight of a complete run's recorded invocations, its targets and sides together.
+  // docs/design/072-placement-runs.md, Revisit when: more than one in eight of a complete run's recorded invocations, its targets and sides together.
   const sides = Object.values(targets).flatMap((t) => Object.values(t.slow ?? {}).flatMap((/** @type {any} */ c) => [c.base, c.head]));
   const slowInv = sides.reduce((n, s) => n + s.slowInvocations, 0), invocations = sides.reduce((n, s) => n + s.invocations, 0);
-  if (invocations) out.push(`Slow invocations, every target and side together: ${slowInv} of ${invocations} valid recorded invocations, ${slowInv * 8 > invocations ? "more" : "not more"} than one in eight. More than one in eight in a complete run reopens reading the least of three loads (docs/design.md#choice-placement-runs, Revisit when).`, "");
+  if (invocations) out.push(`Slow invocations, every target and side together: ${slowInv} of ${invocations} valid recorded invocations, ${slowInv * 8 > invocations ? "more" : "not more"} than one in eight. More than one in eight in a complete run reopens reading the least of three loads (docs/design/072-placement-runs.md, Revisit when).`, "");
   return out.join("\n");
 }
 

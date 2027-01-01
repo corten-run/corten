@@ -1,6 +1,6 @@
 //! Every answer has its scope's security lines, `nosniff` and `private` caching, byte for byte the
 //! same whether Corten's own connection writes them from bytes compiled at startup or the stages
-//! insert each one (docs/design.md#choice-fixed-stages). The library is built here as an app builds
+//! insert each one (docs/design/028-fixed-stages.md). The library is built here as an app builds
 //! it, without `cfg(test)`, so in release nothing checks an answer but these tests, which read
 //! the bytes sent.
 //!

@@ -100,7 +100,7 @@ impl Tag<'_> {
 /// The start tag whose `<` is at `html[start]`, read as the HTML standard's tokenizer reads one.
 /// A value in `"` or `'` is read to its closing quote, so what a quoted value holds is never
 /// taken for the tag's own: `data-on` is single-quoted and its JSON has `"` in it
-/// (`docs/design.md#choice-data-on-single-quoted`). Whitespace may come around an attribute's
+/// (`docs/design/045-data-on-single-quoted.md`). Whitespace may come around an attribute's
 /// `=`, and only a `/` right before the `>` makes it self-closing.
 #[cfg(any(debug_assertions, test))]
 fn start_tag(html: &str, start: usize) -> Tag<'_> {

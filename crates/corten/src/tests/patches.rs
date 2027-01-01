@@ -238,7 +238,7 @@ async fn opaque(
 /// `patch_or`, `invalid` and `invalid_with` answer `req.mode` as the handler leaves it, so a
 /// handler that sets it to `Mode::Document` answers the runtime's read of a route that says
 /// `patches` with the other side, here a redirect, and no patch: an escape
-/// `docs/design.md#choice-patch-routes` names. Writing `req.mode` is the app's own override, as it
+/// `docs/design/050-patch-routes.md` names. Writing `req.mode` is the app's own override, as it
 /// is for any `HtmlResult` handler.
 #[tokio::test]
 async fn a_handler_that_sets_req_mode_answers_the_runtimes_read_as_it_set_it() {
@@ -290,7 +290,7 @@ async fn moded_invalid_with(mut req: Req) -> HtmlResult<crate::Patches> {
 /// What a request through `req.patch_or` costs: `PATCH_REQUESTS` (200) requests in process, one
 /// at a time, read by the runtime (`corten: action`, the patch) or, with `PATCH_MODE=document`, by
 /// a browser without JavaScript (the page), to a handler that returns `HtmlResult` or, with
-/// `PATCH_KIND=patches`, `HtmlResult<Patches>` (`docs/design.md#choice-patch-routes`). Counting it under callgrind at
+/// `PATCH_KIND=patches`, `HtmlResult<Patches>` (`docs/design/050-patch-routes.md`). Counting it under callgrind at
 /// two numbers of requests gives the instructions per request. A build from before `Patches`
 /// counts the `HtmlResult` handler with this function less `cost_patches`. The test binary has no
 /// global allocator, so preload the one to count with. Run in release: `cargo test --release -p corten-run --all-features --lib --no-run`,
@@ -720,7 +720,7 @@ async fn a_patch_answering_a_browsers_plain_request_is_an_error_in_debug_builds(
     // A navigation a service worker answers with navigation preload keeps its destination (probed
     // in Chromium 156 and WebKit 27.2): the tab's is checked, a frame's is not. One the worker
     // passes on with `fetch(event.request)` arrives as `navigate` to `empty`, the tab's and a
-    // frame's alike, so it is not checked (a known gap, `docs/design.md#choice-plain-request-patch`).
+    // frame's alike, so it is not checked (a known gap, `docs/design/058-plain-request-patch.md`).
     let preload = |dest| [("accept", "text/html"), ("sec-fetch-mode", "navigate"), ("sec-fetch-dest", dest), PRELOADED];
     let (status, _, body) = plain_patch_send(&router, "GET", "/items/7", &preload("document")).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "a navigation preload for the tab: {body}");

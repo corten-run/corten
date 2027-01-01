@@ -14,7 +14,7 @@ to configure, update and operate. Ten of the thirteen rows below are proxy-speci
 row 5 is conditional on a shared cache, while health checks (9) and HTTPS policy (12) also apply
 without a proxy. Not every row is a new cost caused by the HTTP/2 requirement.
 HTTP/2 in `corten::serve` is not planned: a prototype kept eight live tabs open but did not hold
-the send timeout or, by inspection, the idle one. [Choice 25](../design.md#choice-axum-router) and the
+the send timeout or, by inspection, the idle one. [Choice 25](../design/025-axum-router.md) and the
 [weighing](../../bench/http2/README.md) record the evidence and what would reopen it.
 
 ## Connection budget
@@ -42,7 +42,7 @@ for programs that call `select`, which cannot use a file numbered above 1,023.
 
 Corten does not call `select`, so on Linux it raises the soft limit to the hard one as it starts
 to serve, an `App` or a `corten::Server`
-([design Choice 100](../design.md#choice-open-files)). If the system refuses, one warning names
+([design Choice 100](../design/100-open-files.md)). If the system refuses, one warning names
 both limits and the app serves with the soft one it had. A `Server` given an `App` sets up the
 app's log as `serve` does. Given a tower service or a router alone it sets up none, so this
 warning reaches only a `tracing` subscriber the program has set. On other systems the limit stays as
@@ -413,7 +413,7 @@ where that is not a power of two).
 The bound counts the bytes asked of the allocator, and an allocator holds more than it is asked
 for when pages come and go: the benchmark app's resident memory settled 35 MiB above where it
 began with jemalloc and 58 MiB above with glibc's allocator
-([design Choice 70](../design.md#choice-kept-pages)). Allow about twice the bound in the memory
+([design Choice 70](../design/070-kept-pages.md)). Allow about twice the bound in the memory
 the container is given.
 
 | Cache | Pages are cached | To key on `Vary` |
@@ -660,8 +660,8 @@ readers ask for:
    Linux are `gzip, deflate, br, zstd` (Chromium and Firefox), which the starter answers in
    zstd, `gzip, deflate, br` (WebKit over HTTPS), answered in Brotli, and `gzip, deflate`
    (WebKit over plain HTTP), answered in gzip
-   ([design Choice 28](../design.md#choice-fixed-stages) has the three, and
-   [Choice 32](../design.md#choice-stream-coding) which WebKit sends where). Behind a proxy
+   ([design Choice 28](../design/028-fixed-stages.md) has the three, and
+   [Choice 32](../design/032-stream-coding.md) which WebKit sends where). Behind a proxy
    that takes the header off or rewrites it, the line that reaches the app is the proxy's, not
    a browser's ([Response compression](#response-compression)). A command that asked without
    a line and with the first, and never with the second, made Brotli answers cost 17.2% and
@@ -849,13 +849,13 @@ The starter enables `compress`: zstd, then gzip, then Brotli for responses compr
 up to 16 KiB, and zstd, then Brotli, then gzip past it (a client that offers gzip and Brotli at the
 same weight gets gzip at level 1 for a body up to 16 KiB, which there was smaller than Brotli at
 quality 1 on 99 of the 103 distinct bodies measured, and Brotli 1 for a longer one; a client that
-ranks one of them higher gets it; [Choice 82](../design.md#choice-request-gzip-first));
+ranks one of them higher gets it; [Choice 82](../design/082-request-gzip-first.md));
 Brotli and gzip for assets and held JSON compressed once; and zstd or gzip, never Brotli,
-for event streams ([Choice 32](../design.md#choice-stream-coding)). For a body compressed per request
+for event streams ([Choice 32](../design/032-stream-coding.md)). For a body compressed per request
 with Brotli, the worker can reuse bounded scratch space up to a body size of 16 KiB and finish
 the whole body in one call. Since gzip takes the tie up to 16 KiB, that scratch now serves only a
 client that takes Brotli without gzip or ranks Brotli above gzip
-([Choice 23](../design.md#choice-jemalloc-image)). The scratch does not cache a response or share a
+([Choice 23](../design/023-jemalloc-image.md)). The scratch does not cache a response or share a
 compression dictionary.
 Behind CloudFront with gzip and Brotli both on in its cache policy (the [Caching](#caching) table),
 a viewer that names both, as every current browser does, has the app sent `Accept-Encoding: br,gzip`
@@ -868,7 +868,7 @@ JSON and text answers of 1.4 to 16 KB that went from Brotli 1 (through that scra
 took 19.9% to 23.8% fewer user plus kernel cycles a request at the median, with upper bounds of
 -19.7% to -23.7%, each past the 2% reduction declared for them. These were read as
 ordinary-path requests; a planned text or JSON read calls the same coder, so the saving is
-expected to carry to it but was not read ([Choice 82](../design.md#choice-request-gzip-first)).
+expected to carry to it but was not read ([Choice 82](../design/082-request-gzip-first.md)).
 An answer to a client that offers gzip alone, now Corten's gzip in place of flate2's, took 11.5%
 fewer (bound -10.8%, no reduction declared), and zstd and uncompressed answers were unchanged
 within the +2% margin. These are cycles on that host, not latency, and do not cover other sizes,
@@ -927,7 +927,7 @@ To build with no C compiler at all (a cross build, a C-less image or CI), change
 `compress-rust` in the app's `Cargo.toml`: the same compression in Rust alone, without zstd. A
 browser that offers zstd then gets, for a body compressed per request, what one that offers
 only gzip and Brotli gets: gzip 1 up to 16 KiB and Brotli 1 past it
-([Choice 82](../design.md#choice-request-gzip-first)); and gzip 3 for a stream. Held JSON's
+([Choice 82](../design/082-request-gzip-first.md)); and gzip 3 for a stream. Held JSON's
 first sends, and a file's sends before its stored forms exist, follow the same rule for that
 browser, where `compress` sends zstd 1; the stored Brotli and gzip forms, and what is sent once
 they exist, are the same in both builds. This costs that browser bytes and the server CPU
@@ -950,7 +950,7 @@ against 17.0 s compiling it, on 8 CPUs (three runs each), and 32 to 36 s against
 2 (two runs). Linking the system libzstd, as the starter's Dockerfile does, already took 14.1 s
 on 8, so keep `compress` where a C compiler or libzstd is at hand. An app that names both
 features, or depends on a crate that turns on `compress`, gets `compress`, zstd included
-([design Choice 83](../design.md#choice-compress-rust)). To build without compression at all,
+([design Choice 83](../design/083-compress-rust.md)). To build without compression at all,
 remove the feature.
 
 Whichever compresses, the proxy passes the browser's `Accept-Encoding` on to the app (row 13

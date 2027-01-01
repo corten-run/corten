@@ -1,4 +1,4 @@
-//! The HTTP vocabulary every layer above the connection names ([design Choice 25](https://github.com/corten-run/corten/blob/main/docs/design.md#choice-axum-router), part 3):
+//! The HTTP vocabulary every layer above the connection names ([design Choice 25](https://github.com/corten-run/corten/blob/main/docs/design/025-axum-router.md), part 3):
 //! the `http` crate's types (`StatusCode`, `HeaderMap`, `HeaderValue`, `Method`, `Uri`,
 //! `request::Parts`), which hyper, tower and HTTP clients share, so an app names the same types
 //! its HTTP client does; and the body, request and response Corten builds on them.

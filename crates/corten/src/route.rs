@@ -1931,7 +1931,7 @@ impl<R: Route + ?Sized, I: crate::view::Id> fmt::Display for At<'_, R, I> {
 /// A screen with several writes posts each to its own page, where the page's query (a filter, a
 /// view, a page number) is already in the address, so each handler reads it with the page's
 /// [`Params`] and redirects back to the same view, and no write has a route of its own to declare
-/// the query again (docs/design.md#choice-page-actions).
+/// the query again (docs/design/053-page-actions.md).
 ///
 /// The name is in the address, not the body, so the router picks the handler before anything
 /// reads the body: a urlencoded form and a multipart upload go the same way, and the handler's

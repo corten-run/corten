@@ -88,7 +88,7 @@ export function held({ connections, before, after, closed, accepted }) {
  * its idle memory may be read, in seconds. A connection of Corten's own HTTP/1.1 frees its buffers
  * once it has waited `FREE_AFTER`, 6 seconds after its last answer (crates/corten/src/watch.rs): a
  * reading taken later can find some connections with them and others without, and one binary's runs
- * would differ by what they freed (docs/design.md#choice-own-http1).
+ * would differ by what they freed (docs/design/078-own-http1.md).
  * Counting from the opening, which comes before the answer, five seconds leaves a second for the
  * clock's tick. idle.mjs opens its connections 64 at a time and at most 4,096 on a bound address,
  * so 65,536 (which a host with 65,536-byte pages needs) open in about two seconds (README.md).
@@ -133,7 +133,7 @@ export function checkIdleSample(side, growths, page, connections) {
 /**
  * The pages a rise of idle memory is allowed whatever base's runs span: the floor of the rule,
  * in pages of the size the runs were read in. It was one page, the least a reading can show,
- * until the maintainer raised it to four on 2026-11-27 (docs/design.md#choice-counted-or-measured).
+ * until the maintainer raised it to four on 2026-11-27 (docs/design/076-counted-or-measured.md).
  * The ruling spoke of 16,384 bytes over 5,000 connections, which are four 4,096-byte pages; that
  * it is four pages of whatever size the runs print is this rule's reading of it.
  */

@@ -2798,7 +2798,7 @@ async fn stalled_switch(own: bool, mode: u8, path: &str, fields: &str, body: &st
 /// one attempt (a chunked one, or one of a length whose bytes have not all come), hyper ends its
 /// HTTP connection, and hands over the socket, while the 101 still waits: the work starts early,
 /// and over a transport whose writes waited, the 101 hyper still held is never sent. This
-/// records hyper's connection as it is (`docs/design.md#choice-own-http1`, Revisit when).
+/// records hyper's connection as it is (`docs/design/078-own-http1.md`, Revisit when).
 #[tokio::test(start_paused = true)]
 async fn a_switch_over_a_stalled_transport_starts_after_its_101_on_the_own_connection() {
     let switched = |got: &[u8]| got.starts_with(b"HTTP/1.1 101 ") && got.ends_with(b"\r\n\r\nswitched");

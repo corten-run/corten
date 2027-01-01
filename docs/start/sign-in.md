@@ -16,7 +16,7 @@ SQLx builds its own SQLite into the app, a release affected by
 [RUSTSEC-2026-0459](https://rustsec.org/advisories/RUSTSEC-2026-0459.html): a database file and its
 `-wal` file crafted by someone else can make queries return stale memory. This app opens only its
 own database. Do not open one a user uploads or another party could write
-([Choice 51](../design.md#choice-msrv)).
+([Choice 51](../design/051-msrv.md)).
 
 The database holds password hashes and sessions, so keep it out of git and out of an image: add the
 line `/.data` to `.gitignore` and `.data` to `.dockerignore`. `corten dev` does not watch a

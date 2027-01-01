@@ -445,7 +445,7 @@ pub enum NotAFeed {}
 ///
 /// An app cannot make one but through those methods, so a patch answer is always built behind a
 /// mode check: [`Req::action`]'s, or the one `invalid` and `invalid_with` make themselves
-/// (docs/design.md#choice-plain-request-patch). It cannot construct one from a response:
+/// (docs/design/058-plain-request-patch.md). It cannot construct one from a response:
 ///
 /// ```compile_fail,E0624
 /// use corten::{prelude::*, ForOne, HtmlResponse};
@@ -1056,7 +1056,7 @@ pub(crate) mod sealed {
     /// The kind of an answer that is a patch whenever the runtime asked: [`Patches`], which
     /// only a [`PatchAnswer`] can say. What the `get` handler of a route that says `patches`
     /// returns, checked by its routes module on its [`super::Answer::Kind`], the same kind a
-    /// mount reads, so the two checks agree (`docs/design.md#choice-patch-routes`).
+    /// mount reads, so the two checks agree (`docs/design/050-patch-routes.md`).
     #[diagnostic::on_unimplemented(
         message = "the route says `patches`, and its get handler's answer may answer the runtime's read with a page or a redirect (its kind is `{Self}`, not `Patches`)",
         label = "this handler",

@@ -4,7 +4,7 @@
 // imports only where `HTMLButtonElement` has no `commandForElement`, so any other browser never
 // fetches it. Built into dist/commands.js and served beside the runtime, at
 // `/corten/{version}/commands.js` (corten::runtime_routes). To go once every browser Corten runs in
-// has them (docs/design.md#choice-command-fallback).
+// has them (docs/design/097-command-fallback.md).
 //
 // It does the built-in commands, and sends the `command` event for them and for an app's own
 // (`command="--name"`).

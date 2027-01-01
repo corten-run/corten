@@ -505,7 +505,7 @@ fn answers_the_command(other: &TcpListener, fixture: &Fixture, build: &mut Child
     }
 }
 
-/// A gap that the Choice states (docs/design.md#choice-profile-build), recorded here and not
+/// A gap that the Choice states (docs/design/068-profile-build.md), recorded here and not
 /// wanted: this test is to change when the gap is closed. No look shows that the copy is what
 /// answered the command. A program takes the named port once the copy has started, answers the
 /// wait and the command's one request, and leaves while the command runs; the copy, still
@@ -547,7 +547,7 @@ fn a_build_succeeds_though_a_program_that_left_before_the_copy_bound_answered_th
     assert!(said.contains("with a profile of the app under") && fixture.release().is_file(), "{said}");
 }
 
-/// A second gap that the Choice states (docs/design.md#choice-profile-build), recorded here and
+/// A second gap that the Choice states (docs/design/068-profile-build.md), recorded here and
 /// not wanted: this test is to change when the gap is closed. A program listens on `[::1]` at
 /// the named port beside a copy bound to `127.0.0.1`, answers the command's one request, which
 /// asks `[::1]` (as a command that asks `localhost` may), and leaves while the command runs. It

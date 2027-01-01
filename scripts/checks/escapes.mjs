@@ -1,11 +1,11 @@
 // Checks that the scripts Corten ships (the runtime, the kit, the template, the examples) have no
 // explicit `any` (nor JSDoc's `*` or `?`) and no comment that turns the checker off: a value of unknown shape is
 // `unknown` and is narrowed, or cast once where it enters with a comment saying what vouches for
-// it (docs/design.md#choice-script-boundaries). `@ts-expect-error` belongs to the typing
+// it (docs/design/040-script-boundaries.md). `@ts-expect-error` belongs to the typing
 // fixtures, which are not among these files. Types are read with TypeScript's parser: those in
 // JSDoc, over any number of lines, and a declaration file's. It also holds the scripts'
 // hand-written classes to the list below, the ones the Choice
-// docs/design.md#choice-handlers-checked-where-called names, and refuses a write to one's field
+// docs/design/005-handlers-checked-where-called.md names, and refuses a write to one's field
 // that is not through a typed cast of `this`. Run by npm run check.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -18,7 +18,7 @@ import { parse, parseFiles } from "../lib/typescript.mjs";
 // named by the tag `customElements.define` gives it (`<corten-live>`), else "anonymous". A class is
 // where checked JavaScript is weakest: a property its constructor or a method sets first is taken
 // as declared, so a misspelled write is an error only through a typedef of its fields.
-// docs/design.md#choice-handlers-checked-where-called stands on these being all of them, each
+// docs/design/005-handlers-checked-where-called.md stands on these being all of them, each
 // writing its fields that way; a class added or removed changes that Choice and this list together.
 export const CLASSES = ["crates/corten/js/corten.js: <corten-live>", "crates/corten/js/read.js: ReadError"];
 
@@ -80,7 +80,7 @@ const WRITERS = [["Object", "assign"], ["Object", "defineProperty"], ["Object", 
 /**
  * Whether `node`, a method or accessor, has its `this` typed by a `@this` tag in the JSDoc
  * block TypeScript reads, the last before it. The scan cannot tell that the type is a typedef of
- * the fields and not the class itself; docs/design.md#choice-handlers-checked-where-called asks for the typedef.
+ * the fields and not the class itself; docs/design/005-handlers-checked-where-called.md asks for the typedef.
  * @param {ts.Node} node
  */
 function typedThis(node) {
@@ -165,7 +165,7 @@ function plainWritesIn(file, source) {
       else if (kind === ts.SyntaxKind.CallExpression) {
         const { expression, arguments: args } = /** @type {ts.CallExpression} */ (node);
         if (args[0] && anyThis(args[0]) && WRITERS.some(([object, name]) => member(expression, object, name))) {
-          found.push(`${at(node)}: a class's fields are written by handing its \`this\` to a call no type of it checks the keys of, so a misspelled name is taken as a new field; write each through a typedef of its fields, \`/** @type {Fields} */ (this).name = ..\` (docs/design.md#choice-handlers-checked-where-called)`);
+          found.push(`${at(node)}: a class's fields are written by handing its \`this\` to a call no type of it checks the keys of, so a misspelled name is taken as a new field; write each through a typedef of its fields, \`/** @type {Fields} */ (this).name = ..\` (docs/design/005-handlers-checked-where-called.md)`);
         }
       }
       for (const target of self === "plain" ? targets : []) {
@@ -173,7 +173,7 @@ function plainWritesIn(file, source) {
         seen.add(target.pos);
         const access = /** @type {ts.PropertyAccessExpression} */ (target);
         if (access.name?.kind === ts.SyntaxKind.PrivateIdentifier) continue;
-        if (plainThis(access.expression)) found.push(`${at(target)}: a class's field is written through a \`this\` with no type, so a misspelled name is taken as a new field; write it through a typedef of its fields, \`/** @type {Fields} */ (this).name = ..\` (docs/design.md#choice-handlers-checked-where-called)`);
+        if (plainThis(access.expression)) found.push(`${at(target)}: a class's field is written through a \`this\` with no type, so a misspelled name is taken as a new field; write it through a typedef of its fields, \`/** @type {Fields} */ (this).name = ..\` (docs/design/005-handlers-checked-where-called.md)`);
       }
     }
     node.forEachChild((child) => { visit(child, self); });
@@ -263,7 +263,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (added.length || gone.length) {
     found.push(
       [
-        "The scripts' hand-written classes are not the ones scripts/checks/escapes.mjs lists and the Choice 'Handlers are checked where they are called' (docs/design.md#choice-handlers-checked-where-called) stands on.",
+        "The scripts' hand-written classes are not the ones scripts/checks/escapes.mjs lists and the Choice 'Handlers are checked where they are called' (docs/design/005-handlers-checked-where-called.md) stands on.",
         ...added.map((one) => `  not listed: ${one}`),
         ...gone.map((one) => `  listed, not found: ${one}`),
         "Keep behavior in exported functions; a class that stays writes its fields through a typedef of them (as ReadError does), and goes in CLASSES and in that Choice's premise in the same change.",
@@ -274,5 +274,5 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error(found.join("\n"));
     process.exit(1);
   }
-  console.log(`Hand-written classes, as docs/design.md#choice-handlers-checked-where-called lists them: ${CLASSES.join(", ")}`);
+  console.log(`Hand-written classes, as docs/design/005-handlers-checked-where-called.md lists them: ${CLASSES.join(", ")}`);
 }

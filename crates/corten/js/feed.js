@@ -2,7 +2,7 @@
 // corten-protocol writes it: `{"epoch","seq","rows"}` for a snapshot and
 // `{"seq","changes":[{"op":"upsert","id","value"} | {"op":"remove","id"}]}` for a patch. The rows
 // are not checked: each is the server's `Row`, whose type the script's JSDoc names and the browser
-// never sees (docs/design.md#choice-script-boundaries). Tested by scripts/checks/feed.test.mjs.
+// never sees (docs/design/040-script-boundaries.md). Tested by scripts/checks/feed.test.mjs.
 
 /** A feed's write count: a whole number, 0 or more. @param {unknown} n @returns {n is number} */
 const isSeq = (n) => Number.isSafeInteger(n) && /** @type {number} */ (n) >= 0;

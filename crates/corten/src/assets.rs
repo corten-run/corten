@@ -61,7 +61,7 @@
 //! gets the current file with `Cache-Control: no-cache`, so nothing caches the mismatch, under
 //! the current file's strong tag, and a range of it is answered as this version's is. A server
 //! cannot tell an older version from a newer one, so an old server answers a new URL the same way
-//! (`docs/design.md#choice-asset-ranges` has what that costs a player).
+//! (`docs/design/037-asset-ranges.md` has what that costs a player).
 //!
 //! A script names the runtime by the runtime's own URL ([`crate::script::link`]), a hash of the
 //! runtime's content, not through the page, so this matters only for a deploy that changes the
@@ -145,7 +145,7 @@ impl Asset {
 /// A static file's versioned URL, written where it is used: `/assets/{version}/style.css`: the
 /// prefix and the path, whose variant is what the page learns. The prefix is a slice: a thin
 /// reference to the `String` made the URL a word smaller and each URL a page's markup writes
-/// about 4 instructions dearer (docs/design.md#choice-runtime-per-page).
+/// about 4 instructions dearer (docs/design/087-runtime-per-page.md).
 #[derive(Clone, Copy)]
 pub struct AssetUrl<'a> {
     prefix: &'a str,
@@ -200,7 +200,7 @@ impl<'a> AssetUrl<'a> {
     /// A page's own module is linked to the whole runtime at this URL, so a page that writes the
     /// URL of one that needs it, drawn or formatted, as it renders (in a component's body or its
     /// props too) gets it. One that takes only what the handlers runtime has works beside it,
-    /// whichever loads first (docs/design.md#choice-runtime-per-page). A named file is not looked
+    /// whichever loads first (docs/design/087-runtime-per-page.md). A named file is not looked
     /// up here: a module's path is noted, and a page that says `<Corten />` pays that note and no
     /// lookup. A URL formatted before the page renders (in the handler) is a string by then, which
     /// says nothing; `corten dev` warns of the module it loads beside the handlers runtime.
@@ -271,7 +271,7 @@ pub const VIEWS: &str = "views.js";
 
 /// The directory of every script module again, linked to the handlers runtime
 /// ([`crate::handlers_path`]) in place of the whole one, for a page that says `<Corten handlers />`
-/// (docs/design.md#choice-runtime-per-page). A module's URL names the runtime it imports, so a page
+/// (docs/design/087-runtime-per-page.md). A module's URL names the runtime it imports, so a page
 /// that loads that runtime loads its scripts from here, and each import between them stays here.
 pub const HANDLERS_DIR: &str = "corten-handlers/";
 

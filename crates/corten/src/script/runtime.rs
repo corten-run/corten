@@ -1,5 +1,5 @@
 //! Which build of the runtime a page loads: the whole runtime, or the handlers runtime for a page
-//! that says `<Corten handlers />` (docs/design.md#choice-runtime-per-page).
+//! that says `<Corten handlers />` (docs/design/087-runtime-per-page.md).
 //!
 //! The page says it; nothing is looked for as it is served. A link or a form there works as plain
 //! HTML. `html!` refuses such a document whose own markup has a `<corten-live>` or a

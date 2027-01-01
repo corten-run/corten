@@ -357,7 +357,7 @@ function boundedScan(draw, draws, seed, stopAfter, margin = MARGIN) {
   };
 }
 /**
- * The normal model of docs/design.md#choice-placement-runs and analysis/resolve-sim.mjs: K placement medians drawn
+ * The normal model of docs/design/072-placement-runs.md and analysis/resolve-sim.mjs: K placement medians drawn
  * normal with a common median of zero and standard deviation `s` (a fraction); the swapped reading
  * of a median x is -x.
  */

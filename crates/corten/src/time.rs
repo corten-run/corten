@@ -7,7 +7,7 @@
 //! [per-core worker](crate::App::per_core) on Linux they are the worker's own. The timers Corten
 //! keeps for a connection (its deadlines, its send and body-read timeouts, its event-stream
 //! keep-alive) stay on Tokio's timer everywhere: they need no finer time than Tokio's, and a
-//! worker's queue would cost every request they guard (`docs/design.md#choice-worker-timer`).
+//! worker's queue would cost every request they guard (`docs/design/088-worker-timer.md`).
 //!
 //! Tokio's timer counts whole milliseconds: it rounds a deadline up to the next one. On Linux and
 //! wherever else the kernel's wait counts them too, a runtime with nothing to run then sleeps whole
