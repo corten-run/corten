@@ -923,11 +923,11 @@ pub(crate) fn negotiate_lines<'a>(lines: impl Iterator<Item = &'a [u8]>) -> Acce
 
 /// Whether a scope's default lines leave buffered coding up to the response's own type.
 #[derive(Clone, Copy)]
-pub(crate) struct BesideCoding(bool);
+pub(crate) struct BesideCoding(Option<Blocker>);
 
 impl BesideCoding {
     pub(crate) fn of(lines: &HeaderMap) -> Self {
-        Self(coding_blocker(lines).is_none())
+        Self(coding_blocker(lines))
     }
 }
 
@@ -978,15 +978,8 @@ pub(crate) fn finish(
     if !compressible(essence) || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED) {
         return finish_unencoded(res, pending.as_deref());
     }
-    match given {
-        // It brought no range of its own, so its scope's lines alone decide.
-        Some(given) if !given.0 => return finish_unencoded(res, pending.as_deref()),
-        Some(_) => {}
-        None => {
-            if let Some(blocker) = coding_blocker(headers) {
-                return finish_blocked(res, blocker, pending.as_deref());
-            }
-        }
+    if let Some(blocker) = given.map_or_else(|| coding_blocker(headers), |given| given.0) {
+        return finish_blocked(res, blocker, pending.as_deref());
     }
     // An answer given its scope's lines whose map holds its type at most has them in a settled
     // block, or has none (a policy that gives an answer no line). The block takes the `Vary` too.
@@ -1905,23 +1898,23 @@ mod tests {
             }
             finish(res, accepts, None, given, 0)
         };
-        let blocked = finish_with(false, Some(BesideCoding(false)));
+        let blocked = finish_with(false, Some(BesideCoding(Some(Blocker { owes_vary: false }))));
         assert!(!blocked.headers().contains_key(header::CONTENT_ENCODING), "a blocked answer given is kept");
-        let allowed = finish_with(true, Some(BesideCoding(true)));
+        let allowed = finish_with(true, Some(BesideCoding(None)));
         assert_eq!(allowed.headers()[header::CONTENT_ENCODING], "gzip", "an allowed answer given is not searched again");
         let searched = finish_with(true, None);
         assert!(!searched.headers().contains_key(header::CONTENT_ENCODING), "without one, the final headers decide");
         let mut transferred = Response::new(Body::from(Bytes::from_static(&[b'x'; 2048])));
         transferred.headers_mut().insert(HTML.0, HeaderValue::from_static(HTML.1));
         transferred.headers_mut().insert(header::TRANSFER_ENCODING, HeaderValue::from_static("gzip, chunked"));
-        let transferred = finish(transferred, accepts, None, Some(BesideCoding(true)), 0);
+        let transferred = finish(transferred, accepts, None, Some(BesideCoding(None)), 0);
         assert_eq!(transferred.headers()[header::TRANSFER_ENCODING], "gzip, chunked");
         assert!(!transferred.headers().contains_key(header::CONTENT_ENCODING));
         // Bare `chunked` is framing, not a transformation: the body is compressed inside it.
         let mut chunked = Response::new(Body::from(Bytes::from_static(&[b'x'; 2048])));
         chunked.headers_mut().insert(HTML.0, HeaderValue::from_static(HTML.1));
         chunked.headers_mut().insert(header::TRANSFER_ENCODING, HeaderValue::from_static("chunked"));
-        let chunked = finish(chunked, accepts, None, Some(BesideCoding(true)), 0);
+        let chunked = finish(chunked, accepts, None, Some(BesideCoding(None)), 0);
         assert_eq!(chunked.headers()[header::TRANSFER_ENCODING], "chunked");
         assert_eq!(chunked.headers()[header::CONTENT_ENCODING], "gzip");
     }
@@ -2315,6 +2308,42 @@ mod tests {
             assert!(coding_blocker(&headers).is_none());
             headers.insert(&name, HeaderValue::from_static(value));
             assert!(coding_blocker(&headers).is_some(), "{name}");
+        }
+    }
+
+    /// A range names the coding its whole varies by once, whatever its `Vary` said before. One that
+    /// is coded already or forbids a transform names nothing, since its whole would not either.
+    #[test]
+    fn a_range_varies_as_its_whole_does() {
+        let range = (header::CONTENT_RANGE, "bytes 0-3/9");
+        let sent = |lines: &[(header::HeaderName, &'static str)], repeated: bool| {
+            let mut res = Response::new(Body::from("part"));
+            res.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("text/plain"));
+            for cookie in ["a=1", "b=2"].into_iter().filter(|_| repeated) {
+                res.headers_mut().append(header::SET_COOKIE, HeaderValue::from_static(cookie));
+            }
+            for (name, line) in lines {
+                res.headers_mut().insert(name, HeaderValue::from_static(line));
+            }
+            let res = finish(res, negotiate(&accept("gzip")), None, None, 0);
+            res.headers().get_all(header::VARY).iter().map(|line| line.to_str().unwrap().to_owned()).collect::<Vec<_>>()
+        };
+        for repeated in [false, true] {
+            for (had, varies) in [
+                ("accept-encoding", &["accept-encoding"][..]),
+                ("Accept-Encoding", &["Accept-Encoding"]),
+                ("cookie", &["cookie, accept-encoding"]),
+                ("origin", &["origin", "accept-encoding"]),
+                ("*", &["*"]),
+            ] {
+                let had = (header::VARY, had);
+                assert_eq!(sent(&[range.clone(), had.clone()], repeated), varies, "{had:?}, {repeated}");
+                assert_eq!(sent(&[had.clone(), range.clone()], repeated), varies, "{had:?} first, {repeated}");
+            }
+            for other in [(header::CONTENT_ENCODING, "br"), (header::CACHE_CONTROL, "public, no-transform")] {
+                assert!(sent(&[range.clone(), other.clone()], repeated).is_empty(), "{other:?}, {repeated}");
+                assert!(sent(&[other.clone(), range.clone()], repeated).is_empty(), "{other:?} first, {repeated}");
+            }
         }
     }
 
