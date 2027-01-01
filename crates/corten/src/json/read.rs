@@ -506,7 +506,7 @@ impl<'a> Reader<'a> {
             return Ok(self.s[start..end].to_owned());
         }
         let mut out = String::with_capacity(end - start + 16);
-        self.i = start;
+        out.push_str(&self.s[start..end]);
         self.string_body(&mut out)?;
         Ok(out)
     }
@@ -920,6 +920,28 @@ impl FromJson for serde_json::Map<String, Value> {
     }
 }
 
+/// A `Value`'s object. One whose first key is a name serde_json keeps for itself gives up: with its
+/// feature `raw_value` or `arbitrary_precision`, it reads such an object as something else.
+fn any_object(r: &mut Reader<'_>) -> R<Value> {
+    r.level()?;
+    let mut out = serde_json::Map::new();
+    if r.object()? {
+        let mut key = r.string()?;
+        if key.starts_with("$serde_json::private::") {
+            return Err(Fallback);
+        }
+        loop {
+            r.eat(b':')?;
+            out.insert(key, Value::__read(r)?);
+            if !r.more()? {
+                break;
+            }
+            key = r.string()?;
+        }
+    }
+    Ok(Value::Object(out))
+}
+
 macro_rules! by_serde {
     ($($t:ty),*) => {$(
         /// Read by serde_json, as its `Deserialize` reads it.
@@ -989,7 +1011,7 @@ impl FromJson for Box<serde_json::value::RawValue> {}
 impl FromJson for Value {
     const __OPENS: bool = true;
 
-    /// Scalars are made here; an array or an object (rarer in a field typed `Value`) by serde_json.
+    /// As serde_json reads one, by the readers a derived type's fields use.
     fn __read(r: &mut Reader<'_>) -> R<Self> {
         r.ws();
         Ok(match r.peek() {
@@ -1006,15 +1028,8 @@ impl FromJson for Value {
                 r.word(b"false")?;
                 Value::Bool(false)
             }
-            // Alone (or in an `Option` or `Box`), the rest of the text is this value: serde_json
-            // reads it once, its trailing whitespace too, instead of after `span` has walked it
-            // to find its end. Whatever serde_json refuses is a `Fallback`, as before.
-            b'[' | b'{' if r.depth == 0 => {
-                let value = serde_json::from_str(&r.s[r.i..]).map_err(|_| Fallback)?;
-                r.i = r.b.len();
-                value
-            }
-            b'[' | b'{' => serde_json::from_str(r.span()?).map_err(|_| Fallback)?,
+            b'[' => Value::Array(Vec::__read(r)?),
+            b'{' => any_object(r)?,
             _ => {
                 let text = r.number()?;
                 // Plain digits that fit are serde_json's unsigned integer; any other number goes

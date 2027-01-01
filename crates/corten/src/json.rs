@@ -1254,14 +1254,46 @@ impl<K: JsonKey, V: ToJson, S> ToJson for HashMap<K, V, S> {
     }
 }
 
+fn any_value(value: &serde_json::Value, out: &mut Vec<u8>) {
+    use serde_json::Value;
+    match value {
+        Value::Null => out.extend_from_slice(b"null"),
+        Value::Bool(b) => b.write_json(out),
+        Value::Number(n) => n.write_json(out),
+        Value::String(s) => string(out, s),
+        Value::Array(items) => array(out, items),
+        Value::Object(members) => any_object(members, out),
+    }
+}
+
+fn any_object(members: &serde_json::Map<String, serde_json::Value>, out: &mut Vec<u8>) {
+    object(out, members)
+}
+
+/// An integer's digits; any other number is written by serde_json, which alone knows the text one has
+/// under its feature `arbitrary_precision` (`-0` among them).
+impl ToJson for serde_json::Number {
+    fn write_json(&self, out: &mut Vec<u8>) {
+        match (self.as_u64(), self.as_i64()) {
+            (Some(n), _) => unsigned(out, n),
+            (None, Some(n)) if n < 0 => signed(out, n),
+            _ => __private::serde(self, out),
+        }
+    }
+
+    fn __well_formed() -> bool {
+        true
+    }
+}
+
 macro_rules! serde_json_values {
-    ($($t:ty),*) => {$(
-        /// Written by serde_json (it cannot fail for a `Value`), into a vector sized as a derived
-        /// type's is, but never starting past the 64 KiB ceiling: every route that answers a `Value`
-        /// shares its size, so two large answers in a row say nothing about the next.
+    ($($t:ty: $write:path),*) => {$(
+        /// Written as serde_json writes it, by the writers a derived type's fields use, into a vector
+        /// sized as a derived type's is, but never starting past the 64 KiB ceiling: every route that
+        /// answers a `Value` shares its size, so two large answers in a row say nothing about the next.
         impl ToJson for $t {
             fn write_json(&self, out: &mut Vec<u8>) {
-                __private::serde(self, out)
+                $write(self, out)
             }
 
             fn __json_size() -> Option<&'static SizeHint> {
@@ -1277,7 +1309,7 @@ macro_rules! serde_json_values {
         }
     )*};
 }
-serde_json_values!(serde_json::Value, serde_json::Map<String, serde_json::Value>);
+serde_json_values!(serde_json::Value: any_value, serde_json::Map<String, serde_json::Value>: any_object);
 
 macro_rules! by_serde {
     ($($t:ty),*) => {$(
@@ -1294,8 +1326,6 @@ macro_rules! by_serde {
     )*};
 }
 by_serde!(
-    // A number has no size: it never passes the 128 bytes a vector starts at.
-    serde_json::Number,
     std::path::Path,
     std::path::PathBuf,
     std::net::IpAddr,
