@@ -927,7 +927,7 @@ pub(crate) struct BesideCoding(bool);
 
 impl BesideCoding {
     pub(crate) fn of(lines: &HeaderMap) -> Self {
-        Self(!blocks_coding(lines))
+        Self(coding_blocker(lines).is_none())
     }
 }
 
@@ -953,8 +953,8 @@ pub(crate) fn finish(
     let headers = res.headers();
     let essence = crate::response::content_type(headers).map_or("", response_type);
     if essence == "text/event-stream" {
-        if blocks_coding(headers) {
-            return finish_blocked(res, pending.as_deref());
+        if let Some(blocker) = coding_blocker(headers) {
+            return finish_blocked(res, blocker, pending.as_deref());
         }
         return stream(res, accepts.streamed(), pending.as_deref());
     }
@@ -964,8 +964,8 @@ pub(crate) fn finish(
         if !compressible(essence) {
             return finish_unencoded(res, pending.as_deref());
         }
-        if blocks_coding(headers) {
-            return finish_blocked(res, pending.as_deref());
+        if let Some(blocker) = coding_blocker(headers) {
+            return finish_blocked(res, blocker, pending.as_deref());
         }
         // One whose length is too small to be worth it keeps it, as a buffered body does.
         let length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
@@ -978,8 +978,15 @@ pub(crate) fn finish(
     if !compressible(essence) || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED) {
         return finish_unencoded(res, pending.as_deref());
     }
-    if given.map_or_else(|| blocks_coding(headers), |given| !given.0) {
-        return finish_blocked(res, pending.as_deref());
+    match given {
+        // It brought no range of its own, so its scope's lines alone decide.
+        Some(given) if !given.0 => return finish_unencoded(res, pending.as_deref()),
+        Some(_) => {}
+        None => {
+            if let Some(blocker) = coding_blocker(headers) {
+                return finish_blocked(res, blocker, pending.as_deref());
+            }
+        }
     }
     // An answer given its scope's lines whose map holds its type at most has them in a settled
     // block, or has none (a policy that gives an answer no line). The block takes the `Vary` too.
@@ -1046,15 +1053,9 @@ fn trailer_has_digest(headers: &HeaderMap) -> bool {
     })
 }
 
-/// [`finish_unencoded`] for an answer of a type worth coding that [`blocks_coding`] keeps as it is.
-/// The whole of a range is coded for a client that takes it, so the part names that in its `Vary`
-/// too (RFC 9110 §15.3.7). One coded already, or that forbids a transform, never varies so.
-fn finish_blocked(mut res: Response, pending: Option<&PendingMatch>) -> Response {
-    let headers = res.headers();
-    if headers.contains_key(header::CONTENT_RANGE)
-        && !headers.contains_key(header::CONTENT_ENCODING)
-        && !forbids_transform(headers)
-    {
+/// [`finish_unencoded`] for an answer of a type worth coding that a line of its own keeps as it is.
+fn finish_blocked(mut res: Response, blocker: Blocker, pending: Option<&PendingMatch>) -> Response {
+    if blocker.owes_vary {
         vary(res.headers_mut());
     }
     finish_unencoded(res, pending)
@@ -1114,7 +1115,7 @@ fn encode_buffered(
 /// streamed `Media`, one chunk at a time. Each is flushed, so the client can use it at once, and
 /// a body that ends ends its coding too (zstd's frame, gzip's trailer), so a decoder that checks
 /// for the end takes it as whole; one that fails is cut where it failed, without that end.
-/// The caller has asked [`blocks_coding`].
+/// The caller has asked [`coding_blocker`].
 fn stream(mut res: Response, coding: Option<Coding>, pending: Option<&PendingMatch>) -> Response {
     vary(res.headers_mut());
     // A body of stated size Corten does not hold (an app's own `Body::new`, or what the tag stage
@@ -1319,20 +1320,41 @@ fn forbids_transform(headers: &HeaderMap) -> bool {
     crate::cache::no_transform(headers.get_all(header::CACHE_CONTROL).iter())
 }
 
-/// Whether a line of an answer keeps it as it is, held or streamed: it is coded already, forbids a
+/// What keeps an answer of a type worth coding as it is ([`coding_blocker`]).
+#[derive(Clone, Copy)]
+struct Blocker {
+    /// It is a range alone. Its whole is coded for a client that takes it, so the part names that
+    /// in its `Vary` too (RFC 9110 §15.3.7), and does not yet. An answer coded already, or that
+    /// forbids a transform, never varies so.
+    owes_vary: bool,
+}
+
+/// The line of an answer that keeps it as it is, held or streamed: it is coded already, forbids a
 /// transform, or is a range, whose positions count the bytes of the whole as it would be sent
 /// (RFC 9110 §14.4), so coding a part of it alone would make them wrong.
-fn blocks_coding(headers: &HeaderMap) -> bool {
+fn coding_blocker(headers: &HeaderMap) -> Option<Blocker> {
     // In a small response with one line per field there's no quoted directive
     // continuing on a later line. Find the three possible blockers in one pass.
     if headers.keys_len() <= crate::response::APP_HEADERS && headers.len() == headers.keys_len() {
-        return headers.iter().any(|(name, line)| match *name {
-            header::CONTENT_ENCODING | header::CONTENT_RANGE => true,
-            header::CACHE_CONTROL => crate::cache::no_transform(std::iter::once(line)),
-            _ => false,
-        });
+        let (mut range, mut varies) = (false, false);
+        for (name, line) in headers {
+            match *name {
+                header::CONTENT_ENCODING => return Some(Blocker { owes_vary: false }),
+                header::CACHE_CONTROL if crate::cache::no_transform(std::iter::once(line)) => {
+                    return Some(Blocker { owes_vary: false });
+                }
+                header::CONTENT_RANGE => range = true,
+                // A static file's own line. [`vary`] reads any other.
+                header::VARY => varies = line.as_bytes() == b"accept-encoding",
+                _ => {}
+            }
+        }
+        return range.then_some(Blocker { owes_vary: !varies });
     }
-    forbids_transform(headers) || headers.contains_key(header::CONTENT_ENCODING) || headers.contains_key(header::CONTENT_RANGE)
+    if forbids_transform(headers) || headers.contains_key(header::CONTENT_ENCODING) {
+        return Some(Blocker { owes_vary: false });
+    }
+    headers.contains_key(header::CONTENT_RANGE).then_some(Blocker { owes_vary: true })
 }
 
 /// Adds `accept-encoding` to `Vary`, so a cache keeps one copy per coding. Extend a lone
@@ -2290,9 +2312,9 @@ mod tests {
             for cookie in ["a=1", "b=2"] {
                 headers.append(header::SET_COOKIE, HeaderValue::from_static(cookie));
             }
-            assert!(!blocks_coding(&headers));
+            assert!(coding_blocker(&headers).is_none());
             headers.insert(&name, HeaderValue::from_static(value));
-            assert!(blocks_coding(&headers), "{name}");
+            assert!(coding_blocker(&headers).is_some(), "{name}");
         }
     }
 
