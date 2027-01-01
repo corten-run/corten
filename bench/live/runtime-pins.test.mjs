@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 test('native Rust live images use the same reviewed production Rust toolchain', () => {
-  const rust = 'rust:1.100.1-trixie@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f';
+  const rust = 'rust:1.101.0-trixie@sha256:5acc77a1b13f4770295cabb9bec92ad15fea1f773af2e468a26af954b2fb31be';
   const runtime = 'debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979';
   for (const path of ['apps/corten/Dockerfile', 'apps/corten/Dockerfile.parity', 'apps/leptos/Dockerfile', 'apps/topcoat/Dockerfile']) {
     const dockerfile = readFileSync(new URL(path, import.meta.url), 'utf8');

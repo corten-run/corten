@@ -439,3 +439,17 @@ The fullstack Leptos and Topcoat apps and the live Topcoat app now lock `cookie`
 instead of 0.18.2 for [RUSTSEC-2026-0594](https://rustsec.org/advisories/RUSTSEC-2026-0594.html).
 This changes a dependency input for new builds, not the inputs or results of earlier rounds.
 It does not establish that the apps used the affected feature or that their performance changed.
+
+## Rust 1.101.0
+
+Every Rust benchmark image now builds on the official `rust:1.101.0-trixie` in place of
+`rust:1.100.1-trixie`
+([#3801 Every Rust benchmark image builds on rust:1.100.1 while 1.101.0 has an official trixie image since 2026-12-29](https://github.com/corten-run/corten/issues/3801)):
+Corten's three apps, and Axum with Maud, Leptos, ntex, proa and Topcoat, all in one change, so that no
+row compares two compilers. The index digest is
+`sha256:5acc77a1b13f4770295cabb9bec92ad15fea1f773af2e468a26af954b2fb31be`, pushed 2026-12-29 01:46 (UTC).
+The locks and the Debian runtime bases do not move.
+
+The compiler is a comparison input of every Rust row. Rounds measured from this change record the new
+images, and earlier rounds keep what they recorded, so a difference across it is not evidence that
+Corten or a comparison app became faster or slower.
