@@ -1326,7 +1326,6 @@ struct Blocker {
 /// transform, or is a range, whose positions count the bytes of the whole as it would be sent
 /// (RFC 9110 §14.4), so coding a part of it alone would make them wrong.
 fn coding_blocker(headers: &HeaderMap) -> Option<Blocker> {
-    let range = || Blocker { owes_vary: !headers.contains_key(header::CONTENT_ENCODING) && !forbids_transform(headers) };
     // In a small response with one line per field there's no quoted directive
     // continuing on a later line. Find the three possible blockers in one pass.
     if headers.keys_len() <= crate::response::APP_HEADERS && headers.len() == headers.keys_len() {
@@ -1337,12 +1336,11 @@ fn coding_blocker(headers: &HeaderMap) -> Option<Blocker> {
                 header::CACHE_CONTROL if crate::cache::no_transform(std::iter::once(line)) => {
                     return Some(Blocker { owes_vary: false });
                 }
-                // A static file's range says what it varies by in the line after this one.
                 header::CONTENT_RANGE => {
-                    let named = |(name, line): (&header::HeaderName, &HeaderValue)| {
-                        *name == header::VARY && line.as_bytes() == b"accept-encoding"
-                    };
-                    return Some(if lines.any(named) { Blocker { owes_vary: false } } else { range() });
+                    // A static file's range names the coding in its next line, so it is read no further.
+                    let named = lines.any(|(name, line)| *name == header::VARY && line.as_bytes() == b"accept-encoding");
+                    let coded = || headers.contains_key(header::CONTENT_ENCODING);
+                    return Some(Blocker { owes_vary: !named && !coded() && !forbids_transform(headers) });
                 }
                 _ => {}
             }
