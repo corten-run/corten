@@ -954,15 +954,18 @@ pub(crate) fn finish(
     let essence = crate::response::content_type(headers).map_or("", response_type);
     if essence == "text/event-stream" {
         if blocks_coding(headers) {
-            return finish_unencoded(res, pending.as_deref());
+            return finish_blocked(res, pending.as_deref());
         }
         return stream(res, accepts.streamed(), pending.as_deref());
     }
     // A `Media::stream`: a chunk at a time as it comes, never collected, when its type is worth
     // it. Only a body of no stated size can be one, so a buffered answer pays one size check.
     if http_body::Body::size_hint(res.body()).exact().is_none() && res.extensions().get::<crate::answer::Streamed>().is_some() {
-        if !compressible(essence) || blocks_coding(headers) {
+        if !compressible(essence) {
             return finish_unencoded(res, pending.as_deref());
+        }
+        if blocks_coding(headers) {
+            return finish_blocked(res, pending.as_deref());
         }
         // One whose length is too small to be worth it keeps it, as a buffered body does.
         let length = headers.get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
@@ -972,11 +975,11 @@ pub(crate) fn finish(
         }
         return stream(res, accepts.streamed(), pending.as_deref());
     }
-    if !compressible(essence)
-        || given.map_or_else(|| blocks_coding(headers), |given| !given.0)
-        || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED)
-    {
+    if !compressible(essence) || matches!(res.status(), StatusCode::NO_CONTENT | StatusCode::NOT_MODIFIED) {
         return finish_unencoded(res, pending.as_deref());
+    }
+    if given.map_or_else(|| blocks_coding(headers), |given| !given.0) {
+        return finish_blocked(res, pending.as_deref());
     }
     // An answer given its scope's lines whose map holds its type at most has them in a settled
     // block, or has none (a policy that gives an answer no line). The block takes the `Vary` too.
@@ -1041,6 +1044,20 @@ fn trailer_has_digest(headers: &HeaderMap) -> bool {
             .map(<[u8]>::trim_ascii)
             .any(|name| name.eq_ignore_ascii_case(b"content-digest") || name.eq_ignore_ascii_case(b"repr-digest"))
     })
+}
+
+/// [`finish_unencoded`] for an answer of a type worth coding that [`blocks_coding`] keeps as it is.
+/// The whole of a range is coded for a client that takes it, so the part names that in its `Vary`
+/// too (RFC 9110 §15.3.7). One coded already, or that forbids a transform, never varies so.
+fn finish_blocked(mut res: Response, pending: Option<&PendingMatch>) -> Response {
+    let headers = res.headers();
+    if headers.contains_key(header::CONTENT_RANGE)
+        && !headers.contains_key(header::CONTENT_ENCODING)
+        && !forbids_transform(headers)
+    {
+        vary(res.headers_mut());
+    }
+    finish_unencoded(res, pending)
 }
 
 fn finish_unencoded(mut res: Response, pending: Option<&PendingMatch>) -> Response {
@@ -2615,6 +2632,8 @@ mod tests {
                     let res = finish(res, negotiate(&accept(offer)), None, None, 0);
                     assert_eq!(res.headers().contains_key(header::CONTENT_ENCODING), range.is_none(), "{case}");
                     assert_eq!(res.headers().get(header::CONTENT_RANGE).map(|line| line.to_str().unwrap()), range, "{case}");
+                    // What the whole varies by, its part names too (RFC 9110 §15.3.7).
+                    assert_eq!(res.headers()[header::VARY], "accept-encoding", "{case}");
                     if range.is_some() {
                         let length = res.headers().get(header::CONTENT_LENGTH).map(|line| line.to_str().unwrap());
                         assert_eq!(length, (how == "stream_sized").then_some("4000"), "{case}");
