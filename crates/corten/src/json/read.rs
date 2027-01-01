@@ -1529,7 +1529,7 @@ mod tests {
     /// Whether a `Number` is its text is known from its size.
     #[test]
     fn a_number_s_size_tells_whether_it_keeps_its_text() {
-        assert_eq!(KEEPS_TEXT, "0.10".parse::<Number>().unwrap().to_string() == "0.10");
+        assert_eq!(super::KEEPS_TEXT, "0.10".parse::<serde_json::Number>().unwrap().to_string() == "0.10");
     }
 
     /// An object whose first key serde_json keeps for its own features is serde_json's to read: with
