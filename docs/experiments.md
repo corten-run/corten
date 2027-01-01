@@ -16,8 +16,13 @@ take its row out in the same pull request. A prototype worth reading again is ke
 `evidence/<short commit>` ([CONTRIBUTING](../CONTRIBUTING.md#pull-requests), item 2).
 
 "Arena" is [HttpArena](https://github.com/http-arena/HttpArena), and `baseline`, `async`,
-`limited-conn`, `json` and `json-comp` are its tests. Instructions are user instructions a request
-under callgrind. Everything is measured unless it says estimated.
+`limited-conn`, `json` and `json-comp` are its tests. Instruction counts are user-space
+instructions for one request, counted with Callgrind. Everything is measured unless it says
+estimated.
+
+The commit in a row is the build that was measured, and "against" names the build it was compared
+with. A row with a pull request and no commit takes its figures from there, where the builds are
+named. Some older runs did not record theirs, and their rows say so; a new row names its commit.
 
 ## The kernel and the event loop
 
@@ -26,13 +31,13 @@ were the largest ideas. None paid.
 
 | Tried | Result | Why not | Look again when |
 |---|---|---|---|
-| A batched io_uring driver on Tokio's per-core workers (`307c1de3e1` on `248c6e9059`, 2026-12-15) | Three runs of three rounds. `baseline` requests a second +1.5%, +1.7% and -9.6%; `async` -1.3%, -4.2% and -3.6%; `limited-conn` -0.5%, -4.1% and -1.3%; memory 34% to 112% more. System calls fell from 2.03 to 0.035 a request. | Fewer system calls did not become more requests. It needs `unsafe`, and a ring made with `DEFER_TASKRUN` missed wakes under epoll on Linux 6.18 and 7.0. | Tokio has a stable io_uring driver of its own for sockets |
-| io_uring with one submit for each operation (2026-12-15, commit not recorded) | `baseline` -3.9%, `async` -4.1%, CPU +6% | The same work with a dearer call | Not worth repeating: the batched form above is the better version |
+| A batched io_uring driver on Tokio's per-core workers (`099050b692` in run one, `af9a8e851b` in runs two and three, against `4710bf56bc`, 2026-12-15) | Three runs of three rounds. `baseline` requests a second +1.5%, +1.7% and -9.6%; `async` -1.3%, -4.2% and -3.6%; `limited-conn` -0.5%, -4.1% and -1.3%; memory 34% to 112% more. System calls fell from 2.03 to 0.035 a request. | Fewer system calls did not become more requests. It needs `unsafe`, and a ring made with `DEFER_TASKRUN` missed wakes under epoll on Linux 6.18 and 7.0. | Tokio has a stable io_uring driver of its own for sockets |
+| io_uring with one submit for each operation (`613728e548` against `6ab6a7d699`, 2026-12-15) | `baseline` -3.9% | The same work with a dearer call | Never: the batched form above is the better version |
 | The runtimes monoio and compio, as small servers of their own beside one on Tokio (2026-12-17) | monoio against Tokio: `baseline` 1.006, `limited-conn` 1.045, `json` 1.156 times the rate. compio was slower than monoio. | Handlers would have to stop being `Send`, every timer would change, and Docker's default seccomp profile blocks io_uring | The plain request path is no longer where the time goes |
-| An event loop of Corten's own for each core, with Tokio beside it (`6150f8817c` on `903be76c95`, 2026-12-16) | A handler that waits on `tokio::time` cost 19.9% more CPU at 64 connections and 73.8% more at 4,096, against a limit of 20% set before the run. `baseline` -5.9%. | Apps use Tokio's timers, and they cannot be redirected | Tokio's `EventLoop`, which a program's own loop drives, is stable. Since 1.55.0 it is there under `tokio_unstable` ([tokio-rs/tokio#8479 rt: add `EventLoop` and `LocalEventLoop` driven by a host event loop](https://github.com/tokio-rs/tokio/pull/8479)), and has not been tried here. |
-| Tokio's `event_interval` at 16 and 256 in place of 61 (`e43df9a240`, 2026-12-18) | No gain at any load | 61 was as good or better everywhere | Tokio changes its scheduler |
-| A worker that never sleeps (`e43df9a240`, 2026-12-18) | `async` +6%, and `baseline` +23% at one connection, for 6 to 344 times the CPU a request at light load | Burns a core to answer little | A real app needs it, and the spin is bounded by how often requests arrive |
-| Encryption in the kernel (kTLS) for `json-tls` (`fb8d5c44bf`, 2026-12-16) | 1.2 to 2.4 microseconds more a response | The kernel's cost for each record is more than rustls's | Network cards that encrypt are a target |
+| An event loop of Corten's own for each core, with Tokio beside it (`6150f8817c` against `5d34fe2454`, 2026-12-16) | A handler that sleeps 10 ms on `tokio::time` cost 19.9% more CPU at 64 connections and 73.8% more at 4,096, against a limit of 20% set before the run. Handlers that wait for nothing, or on a channel, cost less than before. | Apps use Tokio's timers, and they cannot be redirected | Tokio's `EventLoop`, which a program's own loop drives, is stable. Since 1.55.0 it is there under `tokio_unstable` ([tokio-rs/tokio#8479 rt: add `EventLoop` and `LocalEventLoop` driven by a host event loop](https://github.com/tokio-rs/tokio/pull/8479)), and has not been tried here. |
+| Tokio's `event_interval` at 16 and 256 in place of 61 (`ccfc636b8d`, 2026-12-18) | No gain overall. 256 saved 1.5% of the CPU a request on `async` at 2,000 connections and lost `baseline` rate elsewhere. | No one value is better, so there is nothing for a rule to choose | Tokio changes its scheduler |
+| A worker that never sleeps (`ccfc636b8d`, 2026-12-18) | `async` +6%, and `baseline` +23% at one connection, for 6 to 344 times the CPU a request at light load | Burns a core to answer little | A real app needs it, and the spin is bounded by how often requests arrive |
+| Encryption in the kernel (kTLS) for `json-tls` (`fb8d5c44bf`, 2026-12-16) | Estimated from the cost of a record, at one worker: 1.2 microseconds more CPU a response when the kernel only sends, 2.4 both ways. Not built into Corten. | The kernel's cost for each record is more than rustls's | Network cards that encrypt are a target |
 
 ## Accepting connections and overload
 
@@ -51,21 +56,21 @@ taking on another cut of this size.
 
 | Tried | Result | Why not | Look again when |
 |---|---|---|---|
-| Three ways to make middleware, cancellation and error handling cheaper (2026-12-10, commit not recorded) | 205 instructions and one allocation fewer; CPU -0.23%, in 5 of 8 pairs | Not told from noise | A change there is needed for another reason |
-| Keeping a thread's request state to use again (2026-12-10, commit not recorded) | 12 allocations to 6 and 808 instructions fewer; CPU 0.5% to 2.0% *more* at 24 workers, and 3,996 bytes more for each idle connection | Slower, and holds memory | An allocator that is much dearer than jemalloc |
-| Keeping only the header map to use again (2026-12-10, commit not recorded) | 2 allocations fewer; CPU +0.94% at one worker, -0.26% at 24, where the same program twice differed by 0.43% | No gain | The same |
-| Moving `FIELDS`, the header fields a planned answer adds, out of its thread-local (`65e919f03a`, 2026-12-21) | 28 to 123 instructions *more* | Dearer | Never, in this form |
-| Passing the request on with fewer moves (`65e919f03a`, 2026-12-21) | 16 instructions fewer; none of the 13 copies went away | The compiler keeps the copies | A stage is being rewritten anyway |
-| Passing the stop signal and the matched route beside the request, not boxed in its extensions (`65e919f03a`, 2026-12-21) | `get` -216 instructions (-1.7%), with a stale `Signal` in the prototype | It changes what middleware can read, and a mistake drops a privacy mark without a word | The public request type changes for another reason |
-| Remembering the host check for a connection (after `fd25b4f1fe`, 2026-12-21) | 36 to 44 instructions fewer | Security state for a connection, for very little. Reading the host faster shipped instead ([#3508 Read an IPv4 Host a part at a time, and 127.0.0.1 as one word](https://github.com/corten-run/corten/pull/3508)). | The check gets dearer |
-| A direct reader for a short query of whole numbers ([#3562 Read a short query of whole numbers without the general reader](https://github.com/corten-run/corten/pull/3562), `c597889dd2`) | 270 fewer where it applies (-2.2% to -3.3%); up to 964 more (+7.0%) where it gives up | No ceiling on what it costs other queries, and a second reader to keep right | The general reader itself can be made cheaper |
+| Three ways to make middleware, cancellation and error handling cheaper (on `adfa0f177a`, 2026-12-10; the prototypes' commits were not recorded) | 205 instructions and one allocation fewer; CPU -0.23%, lower in 5 of 8 pairs | Too small to tell from chance | A change there is needed for another reason |
+| Keeping a request's boxed state and header map for the thread's next request (`79a2ffe058`, 2026-12-10) | 12 allocations to 6 and 808 instructions fewer; CPU 0.5% to 2.0% *more* at 24 workers, in 5 of 6 pairs, and 3,996 bytes more for each idle connection | Slower, and holds memory | The allocator is much dearer than jemalloc |
+| The header map part of that alone (2026-12-10, commit not recorded) | 2 allocations fewer; CPU +0.94% at one worker and -0.26% at 24, where the same program twice differed by 0.43% | No gain shown. A bounded spare for each thread shipped later, as part of `fe2383bbe8`. | Not needed now |
+| Moving `FIELDS`, the header fields a planned answer adds, out of its thread-local (a patch on `65e919f03a`, 2026-12-21) | 28 to 123 instructions *more* in the two forms tried | Costs more than it saves | A form that does not add a copy |
+| Passing the request on with fewer moves (a patch on `65e919f03a`, 2026-12-21) | 16 instructions fewer; none of the 13 copies went away | The compiler keeps the copies | A stage is being rewritten anyway |
+| Passing the stop signal and the matched route beside the request, not boxed in its extensions (a patch on `65e919f03a`, 2026-12-21) | `get` -216 instructions (-1.7%), with a stale `Signal` in the prototype | It changes what middleware can read, and a mistake drops a privacy mark without a word | The public request type changes for another reason |
+| Remembering the host check for a connection (a patch on main after `fd25b4f1fe`, 2026-12-21) | 36 to 44 instructions fewer with the answer kept for a thread, which is the most a connection's own copy could save | Security state for very little, and requests through the stages would not find it. Reading the host faster shipped instead ([#3508 Read an IPv4 Host a part at a time, and 127.0.0.1 as one word](https://github.com/corten-run/corten/pull/3508)). | The check gets dearer |
+| A direct reader for a short query of whole numbers ([#3562 Read a short query of whole numbers without the general reader](https://github.com/corten-run/corten/pull/3562); a later version that was not pushed, against `c597889dd2`) | 270 instructions fewer where it applies (-2.2% to -3.3%); up to 964 more (+7.0%) where it gives up | No ceiling on what it costs other queries, and a second reader to keep right | The general reader itself can be made cheaper |
 | Leaving out `Vary: accept-encoding` on an answer too short to compress ([#3510 Name no coding in Vary on an answer too short to code](https://github.com/corten-run/corten/pull/3510)) | Not measured | Wrong behind nginx with `gzip on`, which compresses from 20 bytes and adds no `Vary` by default | Never: a cache could mix the two |
-| The empty body of a request without one, not boxed ([#1810 Hand a bodyless request the unboxed empty body, and pin a page request's allocations](https://github.com/corten-run/corten/pull/1810)) | One allocation and about 140 instructions fewer; cycles not resolved | No speedup shown | Corten's own connection changes its body type |
 | Leaving a connection's deadline timer set between requests ([#3276 Leave a connection's deadline timer set between requests](https://github.com/corten-run/corten/pull/3276)) | Ordinary requests unchanged, `post-chunked` -77 | Tokio already leaves the entry in its wheel, so there was little to save | A profile shows `Sleep::reset` in it |
 | One buffer for the start of an answer, shared by idle connections ([#3007 Share the initial answer buffer while connections are idle](https://github.com/corten-run/corten/pull/3007)) | The page count's upper bound was +7.9% against a limit of +1% | Failed its limit. Idle buffers are freed after some seconds instead ([#3435 Free an idle connection's read and answer buffers after six seconds](https://github.com/corten-run/corten/pull/3435)). | Not needed now |
-| Finishing an API's text answer from its scope's policy ([#3067 Finish ordinary API text from its compiled scope policy](https://github.com/corten-run/corten/pull/3067)) | No reading of the whole | Nearly all of it shipped in smaller pull requests | Not needed now |
+| The early return before compression for an API's short text, the part of [#3067 Finish ordinary API text from its compiled scope policy](https://github.com/corten-run/corten/pull/3067) that has not shipped | The whole draft (`02c0382ce6` against `e9f8cd962b`) took 3.8% off the cycles of a text answer. What is left was not measured on later code. | The rest of the draft shipped in smaller pull requests | A profile of API text shows the compression stage |
 | The headers written for every answer, dropped to shorten it ([#3363 Let an app turn off the security headers and the default Cache-Control](https://github.com/corten-run/corten/pull/3363)) | 318 to 141 bytes an answer and no change in `baseline`'s rate | Bytes that small are not what limits it. It shipped as an opt-out, not for speed. | Answers cross a slow network in the test |
-| `panic = "abort"` with x86-64-v3, and mimalloc (2026-12-15, commit not recorded) | +1.3% requests a second; +2.4% CPU | Abort ends the process where a panic is now one 500. mimalloc was dearer than jemalloc. | A new major version of an allocator |
+| `panic = "abort"` with x86-64-v3 (on `6ab6a7d699`, 2026-12-15) | +1.3% requests a second, on the edge of what the run could tell | Abort ends the process where a panic is now one 500 | Never, for the abort |
+| mimalloc in place of jemalloc (on `6ab6a7d699`, 2026-12-15) | +2.4% CPU | Dearer | A new major version of either |
 
 ## Compression and JSON
 
@@ -74,11 +79,11 @@ score is the rate times the square of the size ratio, so bytes count there as we
 
 | Tried | Result | Why not | Look again when |
 |---|---|---|---|
-| A gzip coder that inserts fewer positions and looks one byte ahead ([#3427 Write the gzip coder's own bytes: a table sized to the body, one lazy step, fewer inserts](https://github.com/corten-run/corten/pull/3427)) | 9% to 11% less CPU on `json-comp`, but text bodies 2.9% larger over 642 bodies, 89% of them larger. Each form that kept text small lost the saving. | Real pages would get bigger for a benchmark | A match finder that keeps both |
-| Looking one byte ahead with two candidates for each match (55 bodies, `d5b692a2cc`, 2026-12-31) | Arena answers 6.8% smaller for about 40% more coder time. With one candidate 3.6% smaller, but 41 of the 55 bodies larger, by up to 9.7%. | The time costs more than the bytes gain | The coder's match search gets much faster |
-| The work of libdeflate's level 5 (the same bodies) | 10% smaller for about 85% more coder time | The same | The same |
-| Keeping a Brotli 5 copy of a kept page ([#1846 Send a kept page in brotli 5, made off the request once its due spreads the encoding's CPU](https://github.com/corten-run/corten/pull/1846)) | 184 bytes off a page of 6,124, first made after 26,564 hits | Background work for a small gain | Apps show pages kept long enough to repay it |
-| Corten's own reader and writer for `serde_json::Value` (`543daae1f4` on `c996d50ee7`, 2026-12-31) | `json` -8.2% instructions in an ordinary build and no gain in a profile-guided one | The arena's entry and [the guide's fastest build](guide/deploy.md) are profile-guided | Profile-guided builds are not available to the apps that use `Value`, or the arena refuses them |
+| A gzip coder that inserts fewer positions and looks one byte ahead ([#3427 Write the gzip coder's own bytes: a table sized to the body, one lazy step, fewer inserts](https://github.com/corten-run/corten/pull/3427)) | 9% to 11% less CPU on `json-comp` at 24 workers, but text bodies 2.9% larger over 642 bodies, 89% of them larger. Each form that kept text small lost the saving. | Real pages would get bigger for a benchmark | A match finder that keeps both |
+| Looking one byte ahead with two candidates for each match (a copy of the coder at `d5b692a2cc`, 55 bodies, 2026-12-31) | Arena answers 6.8% smaller for about 40% more coder time. With one candidate 3.6% smaller there, and up to 9.7% larger on other bodies. | The time costs more than the bytes gain | The coder's match search gets much faster |
+| The work of libdeflate's level 5 (the same bodies) | Arena answers 10% smaller for about 85% more coder time | The time costs more than the bytes gain | The coder's match search gets much faster |
+| Keeping a Brotli 5 copy of a kept page ([#1846 Send a kept page in brotli 5, made off the request once its due spreads the encoding's CPU](https://github.com/corten-run/corten/pull/1846)) | 1,818 bytes of zstd to 1,634 of Brotli for a page of 6,124, first made after 26,564 compressed answers to clients that take Brotli as readily as anything else | Background work for a small gain | Apps show pages kept long enough to repay it |
+| Corten's own reader and writer for `serde_json::Value` (`543daae1f4` against `c996d50ee7`, 2026-12-31) | `json` -8.2% instructions in an ordinary build and no gain in a profile-guided one | The arena's entry and [the guide's fastest build](guide/deploy.md) are profile-guided | Profile-guided builds are not available to the apps that use `Value`, or the arena refuses them |
 | A JSON document type of Corten's own, in one buffer | Not built | A new concept no app has asked for | An app asks |
 
 C libdeflate and `zlib-rs` are in [Choice 82](design/082-request-gzip-first.md), and zstd without C
@@ -107,29 +112,31 @@ has the whole list with its counts. What ships is in [Choice 25](design/025-axum
 
 | Tried | Result | Why not | Look again when |
 |---|---|---|---|
-| The handler compiled into the stages' own future (`1ccbd3a3d8` on `9ce3c56350`) | A plain request 446 instructions more, the card-market program 2.2 MB larger | Worse on both. Only the first middleware is compiled in ([#3819 Run the first middleware of an area or API in the stages' own future](https://github.com/corten-run/corten/pull/3819)). | The compiler stops copying large futures |
-| A scope's middleware joined into one chain by type (`144636084f` on `9ce3c56350`) | Nothing with one middleware; 465 fewer with three and 963 with five | `.middleware((A, B, C))` already saves 461 and 962 | Never: pass them as a tuple |
-| The page layer behind a crate feature (`4dc8040c7f` on `18247eb5ea`) | Measured, then replaced | One crate in a build could switch another app's answers. A program with no `App` leaves the pages out by itself ([#3847 Leave an app's pages out of a program that serves an API with no App](https://github.com/corten-run/corten/pull/3847)). | Not needed now |
+| The handler compiled into the stages' own future (`1ccbd3a3d8` against `25c2e3cf6d`) | A plain request 446 instructions more, the card-market program 2.2 MB larger | Worse on both. Only the first middleware is compiled in ([#3819 Run the first middleware of an area or API in the stages' own future](https://github.com/corten-run/corten/pull/3819)). | The compiler stops copying large futures |
+| A scope's middleware joined into one chain by type (`144636084f` against `25c2e3cf6d`) | Nothing with one middleware; 465 instructions fewer with three and 963 with five | `.middleware((A, B, C))` already saves 461 and 962 | Never: pass them as a tuple |
+| The page layer behind a crate feature (`4dc8040c7f`) | A program of one JSON API went from 3,379 to 2,514 kB, one bare route by 904 bytes | One crate in a build could switch another app's answers. A program with no `App` leaves the pages out by itself ([#3847 Leave an app's pages out of a program that serves an API with no App](https://github.com/corten-run/corten/pull/3847)). | Not needed now |
 | `Server::drive`, for an accept loop of the program's own | 14,094 instructions a connection from Tokio's listener, 14,211 with a `Listener` around it, 15,958 through a channel | A `Listener` does it with what is public | A loop that cannot be a `Listener` |
 | Writing the lines of `stage::Floor` from a compiled block | At most 765 of 8,199 instructions | The block lives in a router's table, which a service alone does not have | A service alone needs it |
-| Reading an offer to switch protocols only when a handler asks for it | 316 to 319 instructions fewer for an offer nobody takes, with a larger struct | Only requests that carry such an offer gain | An app's clients send offers it does not take |
+| Holding a one-line offer to switch protocols without a `Vec` | 316 to 319 instructions and one allocation fewer for an offer nobody takes, with a larger struct. Reading the offer only when a handler asks was not built; it could save about 1,400 to 1,700 more (estimated). | Only requests that carry such an offer gain | An app's clients send offers it does not take |
 
 ## Lessons
 
-1. **Instructions are not time.** Cuts of 200 to 800 instructions moved CPU by less than one
-   program differs from itself. Say before the run what would count as a win
+1. **Instructions are not time.** Cuts of 200 to 800 instructions did not reliably lower CPU, and
+   one raised it. Say before the run what would count as a win
    ([Choice 76](design/076-counted-or-measured.md)).
-2. **Where the linker puts code moves cycles by up to 4%.** One build against another shows that
-   too. Use the placement runs ([Choice 72](design/072-placement-runs.md)).
+2. **Where the linker puts code moves cycles too,** by about 4% in one placement and by more in
+   others. One build against another shows that as if it were the change. Use the placement runs ([Choice 72](design/072-placement-runs.md)).
 3. **A single short load can be far slower for no reason in the code.** 23% of loads on one shared
    host were, so the catalog count takes the least of three.
 4. **Decide on the build people run.** Several gains were there in an ordinary build and gone in a
    profile-guided one.
-5. **Look at the distribution, and past the load you aim at.** The accept and overload experiments
-   each won the number they were for and lost p99 or another test.
-6. **Measure the whole entry before a submission.** 0.9.0 was level with 0.6.0 on every arena test
-   (one host of 48 CPUs, 24 for the server, six rounds, 2026-12-31), although many cuts between
-   them had counted as savings.
+5. **Look at the distribution, and past the load you aim at.** Spreading
+   connections and taking more a turn each won the number they were for, and lost another test or
+   the p99.
+6. **Measure the whole entry before a submission.** The arena's tests showed no difference between
+   0.9.0 and 0.6.0 (`d5b692a2cc` and `v0.6.0`, one host of 48 CPUs, 24 for the server, six rounds,
+   two for a million connections, 2026-12-31), although many cuts between them had counted as
+   savings.
 
 ## In the Choices
 
