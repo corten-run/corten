@@ -5,6 +5,17 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Corten's Catalog and Marketplace clients, 2027-01-02
+
+Both apps move their exact reqwest pin from 0.13.5 to
+[0.13.6](https://github.com/seanmonstar/reqwest/releases/tag/v0.13.6) (December 29,
+14:49 UTC). The client avoids some header copies and reparses the response URL only after
+a redirect. Both locks take hyper-util 0.1.23 (December 29, 13:06 UTC) and tower-http 0.7.1
+(August 31, 14:49 UTC). All three kept the [three-day wait](../../CONTRIBUTING.md#waiting-period).
+
+The HTTP page sources use reqwest. Native JSON reads still use the apps' own connection
+pools. These are new build inputs for future runs, not a change to published results.
+
 ## Client Heavy Svelte, 2027-01-02
 
 Client Heavy takes Svelte 5.63.0 to
