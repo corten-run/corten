@@ -280,6 +280,13 @@ export function advanceReads(previous, payload, tail) {
   previous.end = tail.afterStopAt;
 }
 
+export function verifyTerminalReads(previous, reads) {
+  for (const [payload, baseline] of Object.entries(previous.reads)) {
+    assert.ok(Date.now() >= previous.end, "final read precedes app teardown");
+    assert.deepEqual(reads[payload], baseline, "upstream reads after final app teardown");
+  }
+}
+
 export function verifyRun(cold, observations, tail, previous) {
   const same = (a, b, message) => assert.ok(isDeepStrictEqual(a, b), message);
   const payload = cold.identity.payload;

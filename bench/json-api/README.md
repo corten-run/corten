@@ -88,15 +88,25 @@ Each payload uses [Catalog's fixed pair of Node workers](../catalog/README.md#fi
 and coordinator inside that same upstream budget. No extra runner flag is needed.
 Low app utilization or a busy upstream can limit throughput, not establish app capacity.
 
-After all functional checks pass and before the first cold probe, k6 reads each
-payload's upstream directly for five seconds with 64 users, once per pair. This
-untimed load warms both workers before any app has to supply sustained traffic.
-The low-rate API warmup and fixed traffic alone can leave one worker cold. The
-runner records the duration, users and completed reads per worker in
-`summary.untimedPriming`. Both workers must serve reads, finish every read with
-200 and return empty counters in the next epoch on the same processes. No app
-is running during priming. It adds ten seconds of load plus container overhead,
-not a measured phase or a change to the 80% per-worker limit. Check-only runs skip it.
+After functional qualification, immediately before the first API case of each
+payload in pass 1, k6 reads that upstream directly for five seconds with 64 users.
+The preceding fixture cases have finished and the API app has not started its
+cold probe. This happens once per pair, not before each app or pass. Check-only
+runs skip it. The two primes add ten seconds of untimed load plus container
+overhead. The measured phases and the 80% per-worker limit do not change.
+
+The low-rate warmup and fixed traffic can leave one worker with little work
+before the first sustained load. Local V8 traces and an interleaved c-32
+experiment suggest that compiling cold code contributed to the early CPU peak.
+The January 2 nightly did not trace compilation. In the experiment, the first
+burst exceeded 80% on ten of ten unprimed pairs and none of ten primed pairs.
+
+`summary.untimedPriming` records the duration, users, k6 exit code and completed
+reads per worker. A k6 threshold miss (exit 99) alone does not stop the run:
+a client check can fail even when the upstream finished the response. Both
+workers must serve reads, finish every read with 200 and return empty counters
+in the next epoch on the same processes. A failed prime stops the matrix
+before that API case.
 
 #### Remote c-32 load placement
 
@@ -297,7 +307,8 @@ with the status and configuration it posted; each counter read stays in that epo
 every worker finished each of its reads with the expected status and no abort. A failed
 functional sweep is checked the same way for either source: an empty opening reset, then
 its counter read on the same processes in the same epoch, and for an API sweep a closing
-reset exactly one epoch later. The cold probe's reads must stay in one epoch at the default
+reset exactly one epoch later. During the matrix, only the untimed prime above
+starts a new epoch between cases. The cold probe's reads must stay in one epoch at the default
 configuration on the same processes as the previous case and the warmup, and each worker must
 finish every read the probe started with a 200. A read still pending on a worker when the
 probe starts, from an earlier phase in the same epoch, may finish with 200 or abort during

@@ -71,7 +71,7 @@ export async function productionFixture(folder, { failure, fault, passes = 1, ce
   const originals = new Map(Object.entries(s.apps).flatMap(([app, entry]) => s.group.cases.map((p) => [`${app}/${p.key}`, entry.runs[p.key][0].cold])));
   for (const entry of Object.values(s.apps)) for (const p of s.group.cases) { entry.runs[p.key] = []; entry.aggregates[p.key] = {}; }
   await executeMatrix(s.options, {
-    async prepare() {}, async check() { return true; }, async gate() {}, async failure(_app, _key, _stage, error) { throw error; },
+    async prepare() {}, async check() { return true; }, async gate() {}, async prime() {}, async failure(_app, _key, _stage, error) { throw error; },
     async measure({ app, profile, pass }) {
       if (cells && !cells.includes(`${app}/${profile.key}`)) return;
       const entry = s.apps[app], expected = { ...identity(s, app, profile), pass }, context = runtimeContext(s, profile);

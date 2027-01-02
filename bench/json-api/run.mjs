@@ -58,9 +58,9 @@ export async function run(args) {
   const active = new Set(), upstreams = {}, fixtureDirs = {}, mount = ["-v", `${join(repo, "bench")}:/bench:ro`];
   const write = artifacts.writer(folder);
   const inspect = async (name, cleanup = false) => JSON.parse(await docker(["inspect", name], { cleanup }))[0];
-  const own = async (args, name) => {
+  const own = (args, name, opts) => {
     active.add(name);
-    await docker([args[0], "--name", name, "--label", `${label}=${runId}`, "--label", "agent.owner=codex", "--label", `agent.task=${runId}`, ...args.slice(1)]);
+    return docker([args[0], "--name", name, "--label", `${label}=${runId}`, "--label", "agent.owner=codex", "--label", `agent.task=${runId}`, ...args.slice(1)], opts);
   };
   const remove = async (name) => {
     if (await docker(["ps", "-a", "--filter", `name=^/${name}$`, "--format", "{{.ID}}"], { cleanup: true })) {
@@ -96,24 +96,6 @@ export async function run(args) {
   let verifiedFunctionalFailure = false;
   const previous = { ids: new Set(), reads: {}, lives: {}, workers: {}, end: Date.parse(summary.startedAt) };
   const argsFor = (name, profile, imageId) => c.appArgs({ name, profile, imageId, network, upstream: `http://${upstreams[profile.payload].name}:8080`, fixtures: fixtureDirs[profile.payload], cpus });
-
-  async function prime(payload) {
-    const upstream = upstreams[payload], k6 = `${runId}-prime`, seconds = 5, vus = 64;
-    const before = (await upstreamSnapshot(payload)).upstreamControl;
-    log(`Untimed upstream priming: ${payload}, ${seconds}s at ${vus} users`);
-    await phaseCapture.withPhaseCleanup(() => own(["run", "--network", network, ...cpus.load.args, "--memory", "2g", ...mount,
-      summary.tools.k6.imageId, "run", "--quiet", "--no-usage-report", "-e", `DURATION=${seconds}s`, "-e", `BASE=http://${upstream.name}:8080`,
-      "-e", `VUS=${vus}`, "-e", "MODE=prime", "-e", `PAYLOAD=${payload}`, "/bench/json-api/load.js"], k6),
-    () => remove(k6), cleanupFailure(k6));
-    const primed = (await upstreamSnapshot(payload)).upstreamControl;
-    const response = await fetch(`${upstream.url}/__${c.payloads[payload].path}/control`, {
-      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", redirect: "manual", signal: AbortSignal.timeout(5000) });
-    assert.equal(response.status, 200);
-    const reset = await response.json();
-    summary.untimedPriming[payload] = { seconds, vus, workerReads: evidence.verifyPriming(before, primed, reset) };
-    save();
-    return reset;
-  }
 
   async function cold(name, profile, image, expected, path) {
     const probe = `${name}-probe`;
@@ -277,15 +259,19 @@ export async function run(args) {
           summary.untimedPriming = {};
           // Every timed case, also the one after a failed first case, must find these same upstreams.
           for (const payload of group.payloads) {
-            const reset = await prime(payload);
             previous.lives[payload] = production.life(await inspect(upstreams[payload].name));
             previous.workers[payload] = { control: (await upstreamSnapshot(payload)).upstreamControl };
-            assert.deepEqual(previous.workers[payload].control, reset, "upstream changed after priming reset");
           }
           previous.end = Date.now();
           await own(["run", "-d", "--network", "none", "--cpus", "1", ...(probeCpus.cpuset ? ["--cpuset-cpus", probeCpus.cpuset] : []), "--memory", "128m", "--cgroupns=host",
             "-v", "/sys/fs/cgroup:/sys/fs/cgroup:ro", ...mount, summary.tools.node.imageId, "node", "-e", "setInterval(() => {}, 1000)"], cpuName);
         }
+      },
+      async prime(payload) {
+        log(`Untimed upstream priming: ${payload}`);
+        await matrix.primeUpstream(payload, { summary, previous, upstreams, active, network, loadArgs: cpus.load.args,
+          mount, upstreamSnapshot, inspect, own, remove, cleanupFailure });
+        save();
       },
       async measure({ app, pass, profile }) {
         const entry = summary.apps[app], expected = { ...c.identity(summary, app, profile), pass }, name = `${runId}-app`;
@@ -342,10 +328,7 @@ export async function run(args) {
         if (Object.keys(upstreams).length === group.payloads.length) {
           const reads = Object.fromEntries(await Promise.all(group.payloads.map(async (p) => [p, await apiReads(p)])));
           write("read-tail.json", { at: Date.now(), reads });
-          if (summary.checksPassed && !options.checkOnly) {
-            assert.ok(Date.now() >= previous.end, "final read precedes app teardown");
-            assert.deepEqual(reads, previous.reads, "upstream reads after final app teardown");
-          }
+          evidence.verifyTerminalReads(previous, reads);
         }
       },
       async cleanup() {

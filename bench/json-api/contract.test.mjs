@@ -172,7 +172,7 @@ test("app order rotates deterministically across passes while every explicit pro
       }
     }
     const measured = [];
-    await executeMatrix(options, { prepare: async () => {}, check: async () => true, gate: async () => {},
+    await executeMatrix(options, { prepare: async () => {}, check: async () => true, gate: async () => {}, prime: async () => {},
       measure: async (item) => measured.push(item), failure: async (...args) => assert.fail(JSON.stringify(args)) }, plan);
     assert.deepEqual(measured, plan, "native execution consumes exactly the rotated plan");
     const wrong = structuredClone(plan); [wrong[0], wrong[1]] = [wrong[1], wrong[0]];
@@ -191,13 +191,15 @@ test("fake native operations execute the full matrix, and missing builds or fail
       prepare: async (app, payload) => { seen.push(["prepare", app, payload]); if ((fault === "missing-aot" && app === "aspnet-aot") || (fault === "build-failed" && app === "spring")) throw Error("implementation absent"); },
       check: async (app, profile) => { seen.push(["check", app, profile.key]); if (fault === "functional-failed" && app === "gin") return false;
         if (fault === "missing-aot" && app === "aspnet-aot") throw Error("endpoint absent"); return true; },
-      gate: async (qualified) => seen.push(["gate", qualified]), measure: async (item) => seen.push(["measure", item]),
+      gate: async (qualified) => seen.push(["gate", qualified]), prime: async (payload) => seen.push(["prime", payload]),
+      measure: async (item) => seen.push(["measure", item]),
       failure: async (...args) => failures.push(args),
     };
     await executeMatrix({ ...options, checkOnly: fault === "check-only" }, io);
     assert.equal(seen.filter(([op]) => op === "prepare").length, 20);
     assert.equal(seen.filter(([op]) => op === "check").length, 40, "failures do not filter selected rows");
     assert.deepEqual(seen.filter(([op]) => op === "gate"), [["gate", fault === null || fault === "check-only"]]);
+    assert.deepEqual(seen.filter(([op]) => op === "prime"), fault === null ? descriptor().payloads.map(p => ["prime", p]) : []);
     assert.equal(seen.filter(([op]) => op === "measure").length, fault === null ? 40 : 0);
     if (fault === null) assert.ok(seen.findIndex(([op]) => op === "measure") > seen.findIndex(([op]) => op === "gate"));
     if (fault === "missing-aot") assert.equal(failures.length, 6);
