@@ -127,7 +127,8 @@ or twice the bytes already buffered, whichever is larger, rounding up to 256 byt
 Leave the chunk ending out of the reservation to keep ordinary copies cheap, even though
 appending those last two or seven bytes can double the buffer at a rounding boundary.
 Cap the doubling at `OUT_KEPT` (16 KiB) so that `rest` need not free a buffer
-grown for a batch that fits. With a 310-byte head the 5,880- and 5,984-byte Marketplace
+that body pieces grew for a batch that fits. An answer's head is still written through
+`Vec`, whose own doubling can pass 16 KiB and lose the buffer of some batches that fit. With a 310-byte head the 5,880- and 5,984-byte Marketplace
 replies both fit in 6,400 bytes. Doubling the previous answer's room took 12,380 instead.
 
 `FLUSH_AT` bounds **unsent** bytes before the next piece, not the length of the vector.
