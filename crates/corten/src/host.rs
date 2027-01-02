@@ -47,10 +47,11 @@ pub(crate) fn run(
     mut stop: tokio::sync::watch::Receiver<bool>,
     ready: &std::sync::mpsc::Sender<io::Result<Handle>>,
 ) {
+    let tune = crate::uring::Tune::read();
     let built = Builder::new_current_thread().enable_all().build_event_loop().and_then(|el| {
         let fd = el.event_fd().ok_or_else(|| io::Error::other("no epoll descriptor"))?;
         if mode == Mode::Ring {
-            crate::uring::start(fd)?;
+            crate::uring::start(fd, el.unparker(), tune)?;
         }
         Ok((el, fd))
     });
@@ -71,7 +72,11 @@ pub(crate) fn run(
             }
             crate::time::host_look();
         });
-        let timeout = match (el.next_sleep(), crate::time::host_next()) {
+        let mut sleep = el.next_sleep();
+        if tune.round {
+            sleep = sleep.map(|sleep| Duration::from_millis(sleep.as_nanos().div_ceil(1_000_000).try_into().unwrap_or(u64::MAX)));
+        }
+        let timeout = match (sleep, crate::time::host_next()) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };

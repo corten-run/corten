@@ -10,13 +10,15 @@ use std::io;
 use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::pin::Pin;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use io_uring::types::{BufRingEntry, Fd, SubmitArgs, Timespec};
 use io_uring::{cqueue, opcode, squeue, EnterFlags, IoUring};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::runtime::event_loop::Unparker;
 
 /// Submission queue entries; the completion queue has [`CQ_ENTRIES`].
 const ENTRIES: u32 = 512;
@@ -43,6 +45,35 @@ const OP_ROOM: u64 = 3;
 const IGNORED: u64 = u64::MAX;
 /// The poll of Tokio's own epoll descriptor.
 const WATCH: u64 = u64::MAX - 1;
+
+/// What the experiment varies (`CORTEN_EXP_TUNE=round,gather=50,from=4,eager=8`).
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Tune {
+    /// Tokio's next wait is rounded up to a millisecond, as its own loop rounds it.
+    pub(crate) round: bool,
+    gather: u32,
+    gather_from: usize,
+    /// Sends queued before they are handed over in the middle of a tick, zero for never.
+    eager: usize,
+}
+
+impl Tune {
+    pub(crate) fn read() -> Tune {
+        let mut tune = Tune { gather_from: 4, ..Tune::default() };
+        for part in std::env::var("CORTEN_EXP_TUNE").unwrap_or_default().split(',').filter(|part| !part.is_empty()) {
+            let (name, value) = part.split_once('=').unwrap_or((part, "0"));
+            let value: u32 = value.parse().expect("CORTEN_EXP_TUNE: a number");
+            match name {
+                "round" => tune.round = true,
+                "gather" => tune.gather = value,
+                "from" => tune.gather_from = value as usize,
+                "eager" => tune.eager = value as usize,
+                _ => panic!("CORTEN_EXP_TUNE: {name}"),
+            }
+        }
+        tune
+    }
+}
 
 const MSG_NOSIGNAL: i32 = libc::MSG_NOSIGNAL;
 /// A send that finds no room fails at once, so every send has completed when the enter that
@@ -73,11 +104,12 @@ struct Slot {
     eof: bool,
     rerr: Option<i32>,
     reader: Option<Waker>,
-    /// A send is in flight, of `out[sent..]`, queued in the driver's turn `turn`.
+    /// The send in flight found no room: it goes on once the client has read.
+    blocked: bool,
+    /// A send is in flight, of `out[sent..]`.
     sending: bool,
     out: Vec<u8>,
     sent: usize,
-    turn: u64,
     /// What was written while the send was in flight.
     more: Vec<u8>,
     serr: Option<i32>,
@@ -99,10 +131,10 @@ impl Slot {
             eof: false,
             rerr: None,
             reader: None,
+            blocked: false,
             sending: false,
             out: Vec::new(),
             sent: 0,
-            turn: 0,
             more: Vec::new(),
             serr: None,
             writer: None,
@@ -115,18 +147,34 @@ struct Ring {
     slots: Vec<Slot>,
     free: Vec<u32>,
     /// The provided buffers, `BUFS * BUF_LEN` bytes, and the ring of entries that offers them.
-    bufs: Box<[u8]>,
+    /// Reached by pointer alone, never through a reference to it all: the kernel writes here.
+    bufs: NonNull<u8>,
     entries: NonNull<BufRingEntry>,
     tail: u16,
     /// Sends queued since the completions were last taken whose completion nothing waits for: zero
     /// once a write or a close waits behind one of them, so that one ends the loop's wait.
     sends: usize,
-    /// Enters made so far.
-    entered: u64,
     /// Tokio's epoll descriptor, polled so its readiness ends the wait.
     watched: RawFd,
+    remote: Arc<Remote>,
+    tune: Tune,
+    /// Receives taken at the last look.
+    received: usize,
+    /// The kernel waits for several completions for a while (Linux 6.12).
+    gathers: bool,
     wakes: Vec<Waker>,
     done: Vec<(u64, i32, u32)>,
+}
+
+fn bufs_layout() -> std::alloc::Layout {
+    std::alloc::Layout::from_size_align(usize::from(BUFS) * BUF_LEN, 4096).expect("a valid layout")
+}
+
+/// `layout` of zeroes, never empty.
+fn zeroed(layout: std::alloc::Layout) -> io::Result<NonNull<u8>> {
+    assert!(layout.size() > 0);
+    // SAFETY: the layout's size is not zero.
+    NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) }).ok_or_else(|| io::ErrorKind::OutOfMemory.into())
 }
 
 fn entries_layout() -> std::alloc::Layout {
@@ -134,26 +182,33 @@ fn entries_layout() -> std::alloc::Layout {
 }
 
 impl Ring {
-    fn new(watched: RawFd) -> io::Result<Ring> {
+    fn new(watched: RawFd, unpark: Unparker, tune: Tune) -> io::Result<Ring> {
         let uring = IoUring::builder()
             .setup_single_issuer()
             .setup_defer_taskrun()
             .setup_cqsize(CQ_ENTRIES)
             .build(ENTRIES)?;
-        // SAFETY: the layout's size is not zero.
-        let entries = NonNull::new(unsafe { std::alloc::alloc_zeroed(entries_layout()) })
-            .ok_or_else(|| io::Error::from(io::ErrorKind::OutOfMemory))?
-            .cast::<BufRingEntry>();
+        let gathers = uring.params().is_feature_min_timeout();
+        let bufs = zeroed(bufs_layout())?;
+        let entries = zeroed(entries_layout())?.cast::<BufRingEntry>();
         let mut ring = Ring {
             uring,
             slots: Vec::new(),
             free: Vec::new(),
-            bufs: vec![0; usize::from(BUFS) * BUF_LEN].into_boxed_slice(),
+            bufs,
             entries,
             tail: 0,
             sends: 0,
-            entered: 0,
             watched,
+            remote: Arc::new(Remote {
+                id: RINGS.fetch_add(1, Ordering::Relaxed),
+                dropped: Mutex::new(Vec::new()),
+                any: AtomicBool::new(false),
+                unpark,
+            }),
+            tune,
+            received: 0,
+            gathers,
             wakes: Vec::new(),
             done: Vec::new(),
         };
@@ -173,9 +228,15 @@ impl Ring {
         self.push(&entry);
     }
 
+    fn buf(&self, bid: u16) -> NonNull<u8> {
+        assert!(bid < BUFS);
+        // SAFETY: inside the allocation, as `bid` is one of its `BUFS` buffers.
+        unsafe { self.bufs.add(usize::from(bid) * BUF_LEN) }
+    }
+
     /// Puts buffer `bid` back in the ring; the kernel sees it once the tail is published.
     fn offer(&mut self, bid: u16) {
-        let addr = self.bufs[usize::from(bid) * BUF_LEN..].as_mut_ptr() as u64;
+        let addr = self.buf(bid).as_ptr() as u64;
         // SAFETY: the index is masked to the ring's size; the setters leave the tail, which
         // overlays the first entry's last field, alone.
         let entry = unsafe { &mut *self.entries.as_ptr().add(usize::from(self.tail & (BUFS - 1))) };
@@ -210,7 +271,7 @@ impl Ring {
         let queued = self.uring.submission().len() as u32;
         // SAFETY: no argument.
         match unsafe { self.uring.submitter().enter::<libc::sigset_t>(queued, 0, EnterFlags::GETEVENTS.bits(), None) } {
-            Ok(_) => self.entered += 1,
+            Ok(_) => {}
             Err(error) if matches!(error.raw_os_error(), Some(libc::EINTR | libc::EAGAIN | libc::EBUSY)) => {}
             Err(error) => panic!("corten::uring: io_uring_enter failed: {error}"),
         }
@@ -222,13 +283,26 @@ impl Ring {
             return self.enter();
         }
         let spec = timeout.map(Timespec::from);
-        let args = match &spec { Some(spec) => SubmitArgs::new().timespec(spec), None => SubmitArgs::new() };
-        match self.uring.submitter().submit_with_args(self.sends + 1, &args) {
+        let mut args = match &spec {
+            Some(spec) => SubmitArgs::new().timespec(spec),
+            None => SubmitArgs::new(),
+        };
+        let mut want = self.sends + 1;
+        // A turn that did `gather_from` things or more is followed by more of the same: wait for
+        // half as many, for `gather` microseconds at most, and then for one.
+        let did = self.sends.max(self.received);
+        if self.gathers && self.tune.gather > 0 && did >= self.tune.gather_from && (self.sends > 0 || self.received > 0) {
+            let most = timeout.map_or(u128::MAX, |timeout| timeout.as_micros()).min(self.tune.gather.into());
+            if most > 0 {
+                want = self.sends + (did / 2).max(1);
+                args = args.min_wait_usec(most as u32);
+            }
+        }
+        match self.uring.submitter().submit_with_args(want, &args) {
             Ok(_) => {}
             Err(error) if matches!(error.raw_os_error(), Some(libc::ETIME | libc::EINTR | libc::EAGAIN | libc::EBUSY)) => {}
             Err(error) => panic!("corten::uring: io_uring_enter failed: {error}"),
         }
-        self.entered += 1;
     }
 
     fn arm(&mut self, idx: u32) {
@@ -259,13 +333,15 @@ impl Ring {
         slot.ops += 1;
         let waited = slot.writer.is_some() || !slot.more.is_empty() || slot.dropped;
         self.sends = if waited { 0 } else { self.sends + 1 };
-        slot.turn = self.entered;
         let rest = &slot.out[slot.sent..];
         let entry = opcode::Send::new(Fd(slot.fd), rest.as_ptr(), rest.len() as u32)
             .flags(MSG_NOSIGNAL | MSG_DONTWAIT)
             .build()
             .user_data(data(idx, OP_SEND));
         self.push(&entry);
+        if self.tune.eager > 0 && self.uring.submission().len() >= self.tune.eager {
+            self.enter();
+        }
     }
 
     /// The slot's socket is closed through the ring, and the slot reused.
@@ -310,6 +386,7 @@ impl Ring {
                 }
                 let mut pause = false;
                 if res > 0 {
+                    self.received += 1;
                     let bid = if own { OWN } else { cqueue::buffer_select(flags).expect("a receive from the ring names its buffer") };
                     if slot.dropped {
                         if bid != OWN {
@@ -337,8 +414,10 @@ impl Ring {
             OP_SEND => {
                 slot.ops -= 1;
                 slot.sending = false;
+                slot.blocked = false;
                 if res == -libc::EAGAIN && !slot.dropped {
                     slot.sending = true;
+                    slot.blocked = true;
                     slot.ops += 1;
                     let entry = opcode::PollAdd::new(Fd(slot.fd), libc::POLLOUT as u32).build().user_data(data(idx, OP_ROOM));
                     self.push(&entry);
@@ -387,9 +466,46 @@ impl Ring {
         }
     }
 
+    /// The connection was dropped: its socket closes once nothing in flight names it.
+    fn abandon(&mut self, idx: u32) {
+        let slot = &mut self.slots[idx as usize];
+        slot.dropped = true;
+        if slot.sending {
+            self.sends = 0;
+        }
+        // A client that does not read would keep the socket open for ever: what it has not made
+        // room for by now is given up, as a closed `TcpStream` gives up what it did not accept.
+        let blocked = slot.blocked;
+        slot.reader = None;
+        slot.writer = None;
+        let held: Vec<u16> = slot.held.drain(..).map(|(bid, _)| bid).filter(|&bid| bid != OWN).collect();
+        let cancel = slot.armed && !slot.canceling;
+        let idle = slot.ops == 0;
+        for bid in held {
+            self.offer(bid);
+        }
+        self.publish();
+        if cancel {
+            self.cancel(idx);
+        }
+        if blocked {
+            let entry = opcode::AsyncCancel::new(data(idx, OP_ROOM)).build().user_data(IGNORED).flags(squeue::Flags::SKIP_SUCCESS);
+            self.push(&entry);
+        }
+        if idle {
+            self.release(idx);
+        }
+    }
+
     /// Takes every completion, leaving the wakers of the tasks they are for in `wakes`.
     fn reap(&mut self) {
         self.sends = 0;
+        self.received = 0;
+        if self.remote.any.swap(false, Ordering::Acquire) {
+            let remote = self.remote.clone();
+            let dropped = std::mem::take(&mut *remote.dropped.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+            dropped.into_iter().for_each(|idx| self.abandon(idx));
+        }
         let mut done = std::mem::take(&mut self.done);
         done.extend(self.uring.completion().map(|cqe| (cqe.user_data(), cqe.result(), cqe.flags())));
         for (user_data, res, flags) in done.drain(..) {
@@ -411,22 +527,35 @@ impl Drop for Ring {
         if busy {
             // The kernel may still write into these until it has canceled what is in flight,
             // which goes on after the ring's descriptor is closed: leaked, never freed.
-            std::mem::forget(std::mem::take(&mut self.bufs));
             std::mem::forget(std::mem::take(&mut self.slots));
         } else {
-            // SAFETY: allocated in `Ring::new` with this layout; no receive is in flight to read it.
-            unsafe { std::alloc::dealloc(self.entries.as_ptr().cast(), entries_layout()) };
+            // SAFETY: allocated in `Ring::new` with these layouts; no receive is in flight to use them.
+            unsafe {
+                std::alloc::dealloc(self.entries.as_ptr().cast(), entries_layout());
+                std::alloc::dealloc(self.bufs.as_ptr(), bufs_layout());
+            }
         }
     }
 }
+
+/// What a connection knows its ring by, and where it says it was dropped on another thread.
+struct Remote {
+    /// Never used twice, unlike a thread's or a ring's address.
+    id: u64,
+    dropped: Mutex<Vec<u32>>,
+    any: AtomicBool,
+    unpark: Unparker,
+}
+
+static RINGS: AtomicU64 = AtomicU64::new(1);
 
 thread_local! {
     static RING: RefCell<Option<Ring>> = const { RefCell::new(None) };
 }
 
 /// Makes this thread's ring, for the loop about to run on it, watching Tokio's epoll descriptor.
-pub(crate) fn start(watched: RawFd) -> io::Result<()> {
-    let ring = Ring::new(watched)?;
+pub(crate) fn start(watched: RawFd, unpark: Unparker, tune: Tune) -> io::Result<()> {
+    let ring = Ring::new(watched, unpark, tune)?;
     RING.with(|cell| *cell.borrow_mut() = Some(ring));
     Ok(())
 }
@@ -447,11 +576,6 @@ pub(crate) fn wait(timeout: Option<Duration>) {
     RING.with(|cell| cell.borrow_mut().as_mut().expect("started with the loop").wait(timeout));
 }
 
-/// The address of this thread's ring cell, which names the ring a connection belongs to.
-fn here() -> usize {
-    RING.with(|cell| cell as *const _ as usize)
-}
-
 /// A TCP connection read and written through its worker's ring, or through Tokio where there
 /// is none (see the module).
 pub enum Stream {
@@ -462,7 +586,7 @@ pub enum Stream {
 /// A connection on its worker's ring.
 pub struct Ringed {
     idx: u32,
-    ring: usize,
+    remote: Arc<Remote>,
 }
 
 impl Stream {
@@ -473,7 +597,7 @@ impl Stream {
             return Ok(Stream::Plain(tcp));
         }
         let fd = tcp.into_std()?.into_raw_fd();
-        let idx = RING.with(|cell| {
+        let ringed = RING.with(|cell| {
             let mut ring = cell.borrow_mut();
             let ring = ring.as_mut().expect("looked for above");
             let idx = match ring.free.pop() {
@@ -487,20 +611,19 @@ impl Stream {
                 }
             };
             ring.arm(idx);
-            idx
+            Ringed { idx, remote: ring.remote.clone() }
         });
-        Ok(Stream::Ring(Ringed { idx, ring: here() }))
+        Ok(Stream::Ring(ringed))
     }
 }
 
 impl Ringed {
     fn with<T>(&self, f: impl FnOnce(&mut Ring, u32) -> T) -> io::Result<T> {
         RING.with(|cell| {
-            if cell as *const _ as usize != self.ring {
-                return Err(io::Error::other("corten::uring: a connection was used off its worker's thread"));
+            match cell.borrow_mut().as_mut() {
+                Some(ring) if ring.remote.id == self.remote.id => Ok(f(ring, self.idx)),
+                _ => Err(io::Error::other("corten::uring: a connection was used off its worker's thread")),
             }
-            let mut ring = cell.borrow_mut();
-            Ok(f(ring.as_mut().expect("a connection's ring outlives it"), self.idx))
         })
     }
 }
@@ -520,7 +643,15 @@ impl AsyncRead for Ringed {
             while buf.remaining() > 0 {
                 let slot = &mut ring.slots[idx as usize];
                 let Some(&(bid, len)) = slot.held.front() else { break };
-                let held = if bid == OWN { &slot.own[..len as usize] } else { &ring.bufs[usize::from(bid) * BUF_LEN..][..len as usize] };
+                let held = if bid == OWN {
+                    &slot.own[..len as usize]
+                } else {
+                    let (at, len) = (ring.bufs.as_ptr(), (len as usize).min(BUF_LEN));
+                    assert!(bid < BUFS);
+                    // SAFETY: inside the allocation; the kernel filled `len` bytes of it and writes
+                    // here again only once the buffer is offered back, below.
+                    unsafe { std::slice::from_raw_parts(at.add(usize::from(bid) * BUF_LEN), len) }
+                };
                 let n = buf.remaining().min(held.len() - slot.at);
                 buf.put_slice(&held[slot.at..slot.at + n]);
                 slot.at += n;
@@ -611,13 +742,11 @@ impl AsyncWrite for Ringed {
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let flushed = self.with(|ring, idx| {
-            let entered = ring.entered;
             let slot = &mut ring.slots[idx as usize];
             if let Some(error) = slot.serr {
                 return Poll::Ready(Err(io::Error::from_raw_os_error(error)));
             }
-            // Handed to the kernel in an enter and not done: it waits on the client.
-            if slot.sending && slot.turn < entered {
+            if slot.blocked {
                 set(&mut slot.writer, cx);
                 ring.sends = 0;
                 return Poll::Pending;
@@ -648,36 +777,20 @@ impl AsyncWrite for Ringed {
 
 impl Drop for Ringed {
     fn drop(&mut self) {
-        // Off its thread, or as the thread ends and its ring is gone, the slot is left: the ring
-        // closes what it holds as it drops.
-        let _ = RING.try_with(|cell| {
-            if cell as *const _ as usize != self.ring {
-                return;
+        let here = RING.try_with(|cell| match cell.try_borrow_mut().as_deref_mut() {
+            Ok(Some(ring)) if ring.remote.id == self.remote.id => {
+                ring.abandon(self.idx);
+                true
             }
-            let Ok(mut ring) = cell.try_borrow_mut() else { return };
-            let Some(ring) = ring.as_mut() else { return };
-            let idx = self.idx;
-            let slot = &mut ring.slots[idx as usize];
-            slot.dropped = true;
-            if slot.sending {
-                ring.sends = 0;
-            }
-            slot.reader = None;
-            slot.writer = None;
-            let held: Vec<u16> = slot.held.drain(..).map(|(bid, _)| bid).filter(|&bid| bid != OWN).collect();
-            let cancel = slot.armed && !slot.canceling;
-            let idle = slot.ops == 0;
-            for bid in held {
-                ring.offer(bid);
-            }
-            ring.publish();
-            if cancel {
-                ring.cancel(idx);
-            }
-            if idle {
-                ring.release(idx);
-            }
+            _ => false,
         });
+        if here != Ok(true) {
+            // Another thread (or the ring is in use up the stack, or gone, which closed it): its
+            // worker closes it at its next turn.
+            self.remote.dropped.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(self.idx);
+            self.remote.any.store(true, Ordering::Release);
+            self.remote.unpark.unpark();
+        }
     }
 }
 
