@@ -27,6 +27,7 @@ corten-protocol = { version = "=0.9.0", path = "crates/corten-protocol" }
 # past it).
 [workspace.lints.rust]
 unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(tokio_unstable)'] }
 
 [profile.release]
 opt-level = 3

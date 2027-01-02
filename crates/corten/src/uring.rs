@@ -221,7 +221,7 @@ impl Ring {
             return self.enter();
         }
         let spec = timeout.map(Timespec::from);
-        let args = spec.as_ref().map_or_else(SubmitArgs::new, |spec| SubmitArgs::new().timespec(spec));
+        let args = match &spec { Some(spec) => SubmitArgs::new().timespec(spec), None => SubmitArgs::new() };
         match self.uring.submitter().submit_with_args(self.sends + 1, &args) {
             Ok(_) => {}
             Err(error) if matches!(error.raw_os_error(), Some(libc::ETIME | libc::EINTR | libc::EAGAIN | libc::EBUSY)) => {}

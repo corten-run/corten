@@ -11,7 +11,8 @@ use std::sync::Arc;
 use std::task::Wake;
 use std::time::Duration;
 
-use tokio::runtime::{Builder, Handle, Unparker};
+use tokio::runtime::event_loop::Unparker;
+use tokio::runtime::{Builder, Handle};
 
 /// Tasks a tick runs: Tokio's own `event_interval`.
 const TASKS: usize = 61;
