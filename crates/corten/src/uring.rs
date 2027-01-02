@@ -87,6 +87,8 @@ impl Tune {
             let value: u32 = value.parse().expect("CORTEN_EXP_TUNE: a number");
             match name {
                 "round" => tune.round = true,
+                // `later.rs`.
+                "later" => {}
                 "gather" => tune.gather = value,
                 "from" => tune.gather_from = value as usize,
                 "bufs" => tune.bufs = (value as u16).clamp(1, BUFS),

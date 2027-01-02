@@ -547,6 +547,7 @@ mod handler;
 #[cfg(all(target_os = "linux", tokio_unstable, feature = "io-uring"))]
 mod host;
 mod html;
+mod later;
 pub mod http;
 pub mod i18n;
 #[cfg(feature = "json")]

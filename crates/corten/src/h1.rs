@@ -3208,6 +3208,9 @@ where
                             break 'closed conn.refuse(refusal).await;
                         }
                     }
+                    if !conn.out.is_empty() && conn.large.is_none() && !conn.stalled && crate::later::wanted() {
+                        crate::later::Later::default().await;
+                    }
                     let ended = poll_fn(|cx| {
                         if R::MAY_WAIT && held.occupied() {
                             return poll_admission::<_, _, R>(&mut conn, &mut service, closing, cx)

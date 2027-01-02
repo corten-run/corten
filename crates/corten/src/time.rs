@@ -483,6 +483,7 @@ impl Drop for Hosted {
 /// Ends the waits that are due. Called inside a tick.
 #[cfg(all(target_os = "linux", tokio_unstable, feature = "io-uring"))]
 pub(crate) fn host_look() {
+    crate::later::waits();
     worker::park();
 }
 
@@ -494,7 +495,10 @@ pub(crate) fn host_next() -> Option<Duration> {
 
 pub(crate) fn worker_hooks(builder: &mut tokio::runtime::Builder) -> &mut tokio::runtime::Builder {
     #[cfg(target_os = "linux")]
-    builder.on_thread_park(worker::park).on_thread_unpark(worker::unpark);
+    builder.on_thread_park(|| {
+        crate::later::waits();
+        worker::park();
+    }).on_thread_unpark(worker::unpark);
     builder
 }
 
