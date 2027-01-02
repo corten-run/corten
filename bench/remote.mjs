@@ -218,7 +218,8 @@ export function job(p) {
   return `#!/bin/bash
 if [[ \${1:-} != run ]]; then
   # Only the first start runs the job: the launcher repeats one that was not acknowledged.
-  mkdir ${remote}/started 2>/dev/null || exit 0
+  # A reboot clears /run, so a start sent after one is not lost to a job that died.
+  mkdir /run/corten-bench-started 2>/dev/null || exit 0
   started=$(date -u +%FT%TZ)
   timeout -k 30s ${p.hours}h bash "$0" run
   code=$?
@@ -504,10 +505,11 @@ export async function run(o, signal, invoke = command, pause = sleep) {
     if (!wire) throw new Error("droplet did not become reachable over SSH");
     await invoke(wire.upload, { signal, timeout: 15 * 60_000 });
     receipt.startedAt = new Date().toISOString();
-    // Save before SSH can dispatch the detached job. After acknowledgment keep the original poll budget.
-    receipt.pollUntil = Date.parse(receipt.startedAt) + p.hours * hour + 60_000;
+    // Save before SSH can dispatch the detached job, with the three minutes that sending it again can take.
+    // After acknowledgment keep the original poll budget.
+    receipt.pollUntil = Date.parse(receipt.startedAt) + p.hours * hour + 4 * 60_000;
     saveReceipt(p, receipt);
-    // A lost connection does not say whether the command arrived, so send it again: the job runs once.
+    // A lost connection does not say whether the command arrived, so send it again: the guest ignores a repeat.
     for (let tries = 1; ; tries++) {
       try { await invoke(wire.start, { signal, timeout: 20_000 }); break; }
       catch (error) {

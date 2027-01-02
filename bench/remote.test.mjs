@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { command, destroy, job, oldIds, options, plan, run, transport } from "./remote.mjs";
 
 import { options as clientHeavyOptions } from "./client-heavy/contract.mjs";
@@ -93,23 +94,30 @@ test("a start sent again neither runs the job twice nor clears its log", { skip:
   const root = mkdtempSync(resolve(tmpdir(), "corten-remote-start-"));
   t.after(() => rmSync(root, { recursive: true }));
   const p = plan(options(["--group", "json-api"]), sha, at);
-  const here = (text) => text.replaceAll("/root/corten-bench", root);
+  const here = (text) => text.replaceAll("/root/corten-bench", root).replaceAll("/run/corten-bench-started", `${root}/started`);
   // The guest's own wrapper, around a stand-in for the group's setup and run.
   const [wrapper] = here(job(p)).split("set -euo pipefail\n");
   writeFileSync(resolve(root, "job.sh"), wrapper + `echo ran >> ${root}/runs\necho logged\nsleep 0.3\n`);
-  const start = here(transport(p, "192.0.2.10").start.at(-1));
-  for (let i = 0; i < 3; i++) execFileSync("bash", ["-c", start]);
-  while (!existsSync(resolve(root, "status"))) await new Promise((done) => setTimeout(done, 20));
-  execFileSync("bash", ["-c", start]);
-  await new Promise((done) => setTimeout(done, 200));
+  // In the foreground, so that every wrapper has ended before its files are read.
+  const command = here(transport(p, "192.0.2.10").start.at(-1)).replace(/ &$/, "");
+  const start = () => promisify(execFile)("bash", ["-c", command], { timeout: 10_000 });
+  await Promise.all([start(), start(), start()]);
+  await start();
   assert.equal(readFileSync(resolve(root, "runs"), "utf8"), "ran\n");
   assert.equal(readFileSync(resolve(root, "run.log"), "utf8"), "logged\n");
   assert.match(readFileSync(resolve(root, "status"), "utf8"), /^0 /);
+  // A reboot clears /run. The start after it runs, so a job that died there still gets a status.
+  rmSync(resolve(root, "status"));
+  rmdirSync(resolve(root, "started"));
+  await start();
+  assert.match(readFileSync(resolve(root, "status"), "utf8"), /^0 /);
 });
 
-for (const [name, failures, error] of [
+for (const [name, failures, error, cancel] of [
   ["is sent again after a lost connection and a timeout", [{ code: 255 }, { code: null, timedOut: true }]],
-  ["that is never acknowledged deletes the droplet", Array(6).fill({ code: 255 }), /start not acknowledged/],
+  ["that is never acknowledged deletes the droplet", Array(6).fill({ code: null, timedOut: true }), /start not acknowledged/],
+  ["that is cancelled while it waits deletes the droplet", [{ code: 255 }], /aborted/, "wait"],
+  ["that is cancelled while it is sent deletes the droplet", [{ code: null }], /aborted/, "send"],
   ["that the guest refuses is not sent again", [{ code: 127 }], /start not acknowledged/],
 ]) {
   test(`a start ${name}`, async (t) => {
@@ -121,9 +129,9 @@ for (const [name, failures, error] of [
       rmSync(output, { recursive: true });
       if (!rootExisted && existsSync(root)) rmdirSync(root);
     });
-    const waits = [];
-    let host, starts = 0, polls = 0, deleted = false;
-    const invoke = async ([bin, ...args]) => {
+    const waits = [], stop = new AbortController();
+    let host, startedAt, starts = 0, polls = 0, deleted = false;
+    const invoke = async ([bin, ...args], { timeout } = {}) => {
       if (bin === "git") return args.includes("rev-parse") ? sha : "";
       if (bin === "doctl") {
         const [verb, target] = args.slice(4);
@@ -135,7 +143,14 @@ for (const [name, failures, error] of [
       }
       if (bin !== "ssh") return "";
       if (args.at(-1).startsWith("nohup")) {
+        assert.equal(timeout, 20_000);
+        // Whichever start arrives, a launcher that dies now can still wait out the guest's limit and grace.
+        const receipt = JSON.parse(readFileSync(resolve(output, "remote.json"), "utf8"));
+        assert.equal(receipt.startedAt, startedAt ??= receipt.startedAt);
+        assert.ok(receipt.pollUntil >= Date.now() + timeout + plan(options(["--group", "hardening"]), sha, at).hours * 3_600_000 + 30_000);
         const failure = failures[starts++];
+        if (failure?.timedOut) await tick(timeout);
+        if (cancel === "send") stop.abort();
         if (failure) throw Object.assign(new Error("start not acknowledged"), failure);
       }
       if (args.at(-1).includes("then cat")) {
@@ -144,12 +159,17 @@ for (const [name, failures, error] of [
       }
       return "";
     };
-    const pause = async (ms) => { waits.push(ms); await tick(ms); };
-    const result = run(options(["--group", "hardening", "--ssh-key", "42"]), new AbortController().signal, invoke, pause);
+    const pause = async (ms) => {
+      waits.push(ms);
+      if (cancel === "wait") stop.abort();
+      stop.signal.throwIfAborted();
+      await tick(ms);
+    };
+    const result = run(options(["--group", "hardening", "--ssh-key", "42"]), stop.signal, invoke, pause);
     if (error) await assert.rejects(result, error);
     else assert.equal(await result, 0);
     assert.equal(starts, error ? failures.length : failures.length + 1);
-    assert.deepEqual(waits, Array(starts - 1).fill(10_000));
+    assert.deepEqual(waits, Array(cancel === "wait" ? 1 : starts - 1).fill(10_000));
     assert.equal(polls, error ? 0 : 1);
     assert.ok(deleted);
   });
@@ -335,7 +355,8 @@ for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "un
       if (bin === "ssh" && args.at(-1).startsWith("nohup")) {
         assert.ok(!recovering);
         const saved = JSON.parse(readFileSync(resolve(output, "remote.json")));
-        assert.deepEqual([saved.ip, saved.pollUntil], [ip, pollUntil]);
+        // Before acknowledgment the deadline also covers sending the start again.
+        assert.deepEqual([saved.ip, saved.pollUntil], [ip, pollUntil + 3 * 60_000]);
       }
       if (bin === "ssh" && args.at(-1).includes("then cat")) {
         assert.equal(opts.timeout, 20_000);
