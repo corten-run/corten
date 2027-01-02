@@ -21,8 +21,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 /// Submission queue entries; the completion queue has [`CQ_ENTRIES`].
 const ENTRIES: u32 = 512;
 const CQ_ENTRIES: u32 = 4096;
-/// Provided buffers a worker, each [`BUF_LEN`] bytes: 2 MiB.
-pub const BUFS: u16 = 512;
+/// Provided buffers a worker, each [`BUF_LEN`] bytes: 8 MiB.
+pub const BUFS: u16 = 2048;
 pub const BUF_LEN: usize = 4096;
 const BGID: u16 = 0;
 /// Buffers a connection holds unread before its receive is paused.
