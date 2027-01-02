@@ -1677,9 +1677,9 @@ dependencies = [
 
 [[package]]
 name = "proa"
-version = "0.4.8"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d544810fb7c77c7673bb39a29cb378cca6e527389981b8b49b7a35d1baed7b9a"
+checksum = "88eb5b2e61767a3910a8a1dd938c2ca6ae9da7a8f3996c0fc799e0895ad64359"
 dependencies = [
  "proa_core",
  "proa_ir",
@@ -1702,9 +1702,9 @@ dependencies = [
 
 [[package]]
 name = "proa_core"
-version = "0.4.8"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bc9e0c385b9f8acbe1acaa385b17e32701764b510fbe9a65e58ccdf8aec878a6"
+checksum = "b0b0a65e7a78140dc35a84143c340a61b54e12a9cf8b6978291130d4186825be"
 dependencies = [
  "bytes",
  "dashmap",
@@ -1742,9 +1742,9 @@ dependencies = [
 
 [[package]]
 name = "proa_framework_axum"
-version = "0.4.8"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "83ce78e9e683049dae0f4cc568f2f8ce2527fe0ec7709fd64ab2aca46468812f"
+checksum = "afca75905109ab84d1bd80f522d1f4eaadc2f1d9e1d791cc943e6b156c32cd7a"
 dependencies = [
  "axum",
  "base16ct",
@@ -1791,9 +1791,9 @@ dependencies = [
 
 [[package]]
 name = "proa_framework_core"
-version = "0.4.8"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b04af7b5a36868d9e86daf5f653efb77b2e1c4b5bf57a33e706f9ec119ecec6f"
+checksum = "666f751c695b9f21406385974a6d7b091738cf3ca8270553dc932fec8091ff08"
 dependencies = [
  "async-stream",
  "base16ct",
@@ -1834,9 +1834,9 @@ dependencies = [
 
 [[package]]
 name = "proa_macros"
-version = "0.4.8"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0cb85783af27f1d4ceaee2f1bb89cb377657b126a0a1b3b36decad1d9b234796"
+checksum = "94c0dc65329b5675f18a9d2c9a1f630006d5b40f12be2eca9ac82f5d0710ab69"
 dependencies = [
  "proa_dsl",
  "proc-macro2",
@@ -1846,9 +1846,9 @@ dependencies = [
 
 [[package]]
 name = "proa_stream"
-version = "0.4.8"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f63ed01f2e6e83ce2105b8315b412ab2e3ec948a3ffeb2db9e704acc81d1c9d6"
+checksum = "9a8d94e832275060e0a0de753713d05ca1e2d700e9ec2f27d862a9a7c5ecb983"
 dependencies = [
  "base64",
  "bytes",
@@ -1999,9 +1999,9 @@ dependencies = [
 
 [[package]]
 name = "rsjs"
-version = "0.4.3"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfa98f6e995451ee7c0f79137988afefcb3c62aa4746c65707c9cfa016d67b17"
+checksum = "23d6055f6a9f27c9d3c368e63874a747fa80b0632145cb603611edfec2435b20"
 dependencies = [
  "base64",
  "linkme",
@@ -2018,9 +2018,9 @@ dependencies = [
 
 [[package]]
 name = "rsjs_ir"
-version = "0.4.2"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5568af86360f0761b5370913cab1918e9dcb293fe12bcb5099beff1e71a150d9"
+checksum = "c33a6033f45326308f3471d8f129016ff97356b7699c1ea67a76900ce565c9e4"
 dependencies = [
  "rsjs_web",
  "serde",
@@ -2030,9 +2030,9 @@ dependencies = [
 
 [[package]]
 name = "rsjs_macros"
-version = "0.4.3"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d1f2eb50ab03fcdaabbf485b368a0a0d43ca880393cfb7fb75e5f0822c2e6117"
+checksum = "9baef9bd375faff4cab55ce3dd543cff7bbb60fe2a0d85d9b7208b91b91cba53"
 dependencies = [
  "proa_dsl",
  "proc-macro2",
@@ -2046,9 +2046,9 @@ dependencies = [
 
 [[package]]
 name = "rsjs_transport"
-version = "0.4.2"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a8971a65ecbe691d04a7aa26a1deee3d090822f75f72f9ab56f18036980cf05a"
+checksum = "463d16f4882275fb5777995c94ea7a7bf0566b4e123c7a7c7dcf14de57f0b7a7"
 dependencies = [
  "serde_json",
  "sha2",
@@ -2056,9 +2056,9 @@ dependencies = [
 
 [[package]]
 name = "rsjs_web"
-version = "0.4.2"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9d18ecb96c425230d4a8515fbe20b8a8567a978c11f120405ec8decf2ea1ce8"
+checksum = "5543b2d1a55193bd1c53782b524a7c77d0a8ab5797d6a7caf0213eb9cf8e5bcd"
 
 [[package]]
 name = "rustc-hash"
@@ -2287,18 +2287,18 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.30"
+version = "2.0.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e72bd5725cd8a3a56d81a92de131c7ee547b4197a9936e3002faa58f2ab4fbf9"
+checksum = "9e8694ddce8283bcba300341399ee0ec1700ca7765170f9b03f85e5ec829a35c"
 dependencies = [
  "thiserror-impl",
 ]
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.30"
+version = "2.0.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ae202eebd806adbad2b4f062a93543f8994f95f6fb710b3a6a57b4b1a3f6b38"
+checksum = "dfb610aeb9fc84e5366be6490386efb0ea1525a3a194ddb143c6b2bfe6478a79"
 dependencies = [
  "proc-macro2",
  "quote",
