@@ -3425,10 +3425,10 @@ where
 mod tests {
     use super::*;
 
-    /// On a per-core worker that has sent [`AT_ONCE`](crate::together::AT_ONCE) answers since it last
-    /// waited, a connection's answer goes out at the task's next poll, behind the handlers of
-    /// the connections that are ready. The first answers, and every answer on another thread, go out in
-    /// the poll that made them, and the count begins again when the worker waits.
+    /// On a per-core worker whose last [`RUN`](crate::together::RUN) answers came quickly, a
+    /// connection's answer goes out at the task's next poll, behind the handlers of the connections
+    /// that are ready. The first run after the worker has waited, one behind a slow run, and every answer on
+    /// another thread go out in the poll that made them.
     #[test]
     fn a_busy_worker_sends_the_answers_of_several_connections_together() {
         use std::cell::RefCell;
@@ -3487,14 +3487,22 @@ mod tests {
                 }
                 std::mem::take(&mut *notes.0.borrow_mut())
             };
-            let at_once = crate::together::AT_ONCE as usize;
-            assert_eq!(round(at_once + 3), "hs".repeat(at_once + 3), "not a worker's thread");
-            crate::together::on_worker_thread();
-            let busy = "hs".repeat(at_once) + "hhh" + "sss";
-            assert_eq!(round(at_once + 3), busy);
+            use crate::together::{on_worker_thread, waits, QUICK, RUN, TAKES};
+            let run = RUN as usize;
+            TAKES.set(Some(QUICK));
+            assert_eq!(round(run + 3), "hs".repeat(run + 3), "not a worker's thread");
+            on_worker_thread();
+            let busy = "hs".repeat(run) + "hhh" + "sss";
+            assert_eq!(round(run + 3), busy);
             assert_eq!(round(3), "hhhsss", "still busy");
-            crate::together::waits();
-            assert_eq!(round(at_once + 3), busy, "after a wait");
+            waits();
+            assert_eq!(round(run + 3), busy, "after a wait");
+            // The run now under way was decided when it began; the next ones are behind slow runs.
+            TAKES.set(Some(QUICK + Duration::from_nanos(1)));
+            assert_eq!(round(run - 3), "h".repeat(run - 3) + &"s".repeat(run - 3));
+            assert_eq!(round(2 * run), "hs".repeat(2 * run), "behind slow handlers");
+            TAKES.set(Some(QUICK));
+            assert_eq!(round(3), "hhhsss", "quick again");
         })
         .join()
         .unwrap();

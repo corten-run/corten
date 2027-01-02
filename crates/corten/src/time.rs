@@ -460,7 +460,7 @@ pub(crate) fn on_worker_thread(runtime: &tokio::runtime::Handle) {
 }
 
 /// A per-core worker's runtime: ends its due waits as it is about to wait for I/O and as it
-/// wakes, and begins its count of answers sent at once (`together`) as it is about to wait.
+/// wakes, and begins anew to count the answers it sends (`together`) as it is about to wait.
 /// Elsewhere it does nothing.
 pub(crate) fn worker_hooks(builder: &mut tokio::runtime::Builder) -> &mut tokio::runtime::Builder {
     #[cfg(target_os = "linux")]
