@@ -2,10 +2,10 @@
   "schema": "benchmark-publication/v1",
   "run": {
     "group": "client-heavy",
-    "commit": "c996d50ee7c0e63e1b0500f2c9967fac0bd16b9d",
+    "commit": "60ecb29397a446f84837365905506401400633c6",
     "size": "c-8",
     "region": "sfo2",
-    "startedAt": "2027-01-01T05:08:39Z",
+    "startedAt": "2027-01-02T05:07:29Z",
     "exitCode": 0,
     "cpuModel": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
     "architecture": "x86_64"
@@ -20,18 +20,18 @@
         "samples": [
           {
             "passed": true,
-            "readyMs": 33.89999999999418,
-            "createMs": 61.20000000001164
+            "readyMs": 30.60000000000582,
+            "createMs": 66
           },
           {
             "passed": true,
-            "readyMs": 32,
-            "createMs": 61.79999999998836
-          },
-          {
-            "passed": true,
-            "readyMs": 38.70000000001164,
+            "readyMs": 29.699999999982538,
             "createMs": 61.5
+          },
+          {
+            "passed": true,
+            "readyMs": 30.39999999999418,
+            "createMs": 60.29999999998836
           }
         ]
       },
@@ -41,18 +41,18 @@
         "samples": [
           {
             "passed": true,
-            "readyMs": 35.10000000000582,
-            "createMs": 77.29999999998836
+            "readyMs": 42,
+            "createMs": 70.60000000000582
           },
           {
             "passed": true,
-            "readyMs": 44,
-            "createMs": 71.5
+            "readyMs": 43.10000000000582,
+            "createMs": 69.69999999998254
           },
           {
             "passed": true,
-            "readyMs": 45.10000000000582,
-            "createMs": 71.30000000001746
+            "readyMs": 49.19999999998254,
+            "createMs": 69.29999999998836
           }
         ]
       },
@@ -62,18 +62,18 @@
         "samples": [
           {
             "passed": true,
-            "readyMs": 56.70000000001164,
-            "createMs": 131.79999999998836
+            "readyMs": 44.30000000001746,
+            "createMs": 125.89999999999418
           },
           {
             "passed": true,
-            "readyMs": 57.10000000000582,
-            "createMs": 124.39999999999418
+            "readyMs": 77.20000000001164,
+            "createMs": 118.70000000001164
           },
           {
             "passed": true,
-            "readyMs": 79.70000000001164,
-            "createMs": 132.29999999998836
+            "readyMs": 49.30000000001746,
+            "createMs": 122.60000000000582
           }
         ]
       },
@@ -83,18 +83,18 @@
         "samples": [
           {
             "passed": true,
-            "readyMs": 62.60000000000582,
-            "createMs": 66.5
+            "readyMs": 62.30000000001746,
+            "createMs": 63.60000000000582
           },
           {
             "passed": true,
-            "readyMs": 50.5,
-            "createMs": 64.30000000001746
+            "readyMs": 49.20000000001164,
+            "createMs": 63.20000000001164
           },
           {
             "passed": true,
-            "readyMs": 44.70000000001164,
-            "createMs": 64.10000000000582
+            "readyMs": 55.89999999999418,
+            "createMs": 63
           }
         ]
       },
@@ -104,17 +104,17 @@
         "samples": [
           {
             "passed": true,
-            "readyMs": 68.30000000001746,
-            "createMs": 80.69999999998254
+            "readyMs": 38.59999999997672,
+            "createMs": 67.60000000000582
           },
           {
             "passed": true,
-            "readyMs": 45.30000000001746,
-            "createMs": 71.40000000002328
+            "readyMs": 50.60000000000582,
+            "createMs": 67.5
           },
           {
             "passed": true,
-            "readyMs": 45.69999999998254,
+            "readyMs": 47.60000000000582,
             "createMs": 68
           }
         ]
@@ -125,18 +125,18 @@
         "samples": [
           {
             "passed": true,
-            "readyMs": 65.39999999999418,
-            "createMs": 177.39999999999418
+            "readyMs": 51,
+            "createMs": 171.10000000000582
           },
           {
             "passed": true,
-            "readyMs": 53.69999999998254,
-            "createMs": 172.70000000001164
+            "readyMs": 69.60000000000582,
+            "createMs": 170
           },
           {
             "passed": true,
-            "readyMs": 56.20000000001164,
-            "createMs": 173
+            "readyMs": 51.60000000000582,
+            "createMs": 171.40000000002328
           }
         ]
       }
