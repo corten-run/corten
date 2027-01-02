@@ -63,9 +63,9 @@ can treat that as a network change and abort requests in flight about two
 seconds later, which failed Rails initial loads ([#3202](https://github.com/corten-run/corten/issues/3202)). The host's
 existing interfaces keep IPv6. The launcher sends the start command up to six
 times while the SSH connection fails or takes more than 20 seconds. The guest
-runs the job at most once, and a repeat reports a failure if that job died. If
-none is acknowledged, the launcher deletes the droplet, even if the job has
-started there. A disconnection during polling does not
+runs the job at most once. If no start is acknowledged, or the job died before a
+repeat arrived, the launcher deletes the droplet; in the first case the job may
+have started there. A disconnection during polling does not
 stop the job. The host packs its results into one archive, which is copied
 back and unpacked under `bench/results-remote/` with `run.log` and `remote.json`.
 A failed copy is retried once. If the launcher still cannot download or unpack

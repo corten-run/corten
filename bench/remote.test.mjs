@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve, sep } from "node:path";
@@ -56,7 +57,7 @@ test("every group selects its standalone entry point, round, placement and resul
     assert.match(wire.pack.at(-1), new RegExp(`^tar -czf /root/corten-bench/results\\.tgz -C '${path}' \\.$`));
     assert.deepEqual(wire.results.slice(-2), ["root@192.0.2.10:/root/corten-bench/results.tgz", `${p.output}/.upload/results.tgz`]);
     assert.deepEqual(wire.unpack, ["tar", "-xzf", `${p.output}/.upload/results.tgz`, "-C", `${p.output}/results`]);
-    assert.match(wire.start.at(-1), /^nohup bash .*run\.log.*&$/);
+    assert.match(wire.start.at(-1), /; nohup bash .*run\.log.*&$/);
   }
 });
 
@@ -109,11 +110,16 @@ test("a start sent again neither runs the job twice nor clears its log", { skip:
   // After the job has ended, also across a reboot, a repeat changes nothing.
   await start();
   assert.deepEqual(files(), ended);
-  // A job that died without a status is not run again: the repeat reports a failure.
+  // A job that died without a status is refused. While a process of it lives, a repeat changes nothing.
   rmSync(resolve(root, "status"));
-  await assert.rejects(start(), { code: 1 });
-  assert.equal(files()[0], "ran\n");
-  assert.match(files()[2], /^1 /);
+  await assert.rejects(start(), { code: 1, stderr: "The job died before it wrote a status\n" });
+  const alive = spawn("flock", [resolve(root, "lock"), "sh", "-c", "echo; read line"], { stdio: ["pipe", "pipe", "inherit"] });
+  await once(alive.stdout, "data");
+  await start();
+  alive.stdin.end();
+  await once(alive, "close");
+  assert.deepEqual([...ended.slice(0, 2), false], [...["runs", "run.log"].map((file) => readFileSync(resolve(root, file), "utf8")),
+    existsSync(resolve(root, "status"))]);
 });
 
 for (const [name, failures, error, cancel] of [
@@ -145,7 +151,7 @@ for (const [name, failures, error, cancel] of [
         return deleted ? "" : JSON.stringify([host]);
       }
       if (bin !== "ssh") return "";
-      if (args.at(-1).startsWith("nohup")) {
+      if (args.at(-1).includes("nohup")) {
         assert.equal(timeout, 20_000);
         // Whichever start arrives, a launcher that dies now can still wait out the guest's limit and grace.
         const receipt = JSON.parse(readFileSync(resolve(output, "remote.json"), "utf8"));
@@ -355,7 +361,7 @@ for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "un
         assert.ok(!recovering);
         writeFileSync(resolve(output, ".upload/known_hosts"), "pinned key");
       }
-      if (bin === "ssh" && args.at(-1).startsWith("nohup")) {
+      if (bin === "ssh" && args.at(-1).includes("nohup")) {
         assert.ok(!recovering);
         const saved = JSON.parse(readFileSync(resolve(output, "remote.json")));
         // Before acknowledgment the deadline also covers sending the start again.

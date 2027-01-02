@@ -217,18 +217,13 @@ export function sourceCommands(p) {
 export function job(p) {
   return `#!/bin/bash
 if [[ \${1:-} != run ]]; then
-  # The launcher repeats a start that was not acknowledged. A repeat does nothing while the job
-  # runs or once it has a status. If the job died without one, the repeat reports a failure.
+  # Only the first start runs the job: the launcher repeats one that was not acknowledged.
+  # The job's processes inherit the lock, so it is held for as long as any of them lives.
   exec 9>${remote}/lock
-  flock -n 9 || exit 0
-  [[ ! -f ${remote}/status ]] || exit 0
+  flock -n 9 && mkdir ${remote}/started 2>/dev/null || exit 0
   started=$(date -u +%FT%TZ)
-  if mkdir ${remote}/started; then
-    timeout -k 30s ${p.hours}h bash "$0" run 9>&-
-    code=$?
-  else
-    code=1
-  fi
+  timeout -k 30s ${p.hours}h bash "$0" run
+  code=$?
   printf '%s %s %s\\n' "$code" "$started" "$(date -u +%FT%TZ)" > ${remote}/status.tmp
   if [[ -f ${remote}/cpu ]]; then
     printf 'CPU %s\\n' "$(<${remote}/cpu)" >> ${remote}/status.tmp
@@ -311,7 +306,10 @@ export function transport(p, ip, pinned = false) {
   return {
     ready: ssh(`umask 077; mkdir -p ${remote}`),
     upload: scp(...["source.tgz", "git.tgz", "job.sh"].map((file) => `${dir}/${file}`), `${login}:${remote}/`),
-    start: ssh(`nohup bash ${remote}/job.sh >>${remote}/run.log 2>&1 </dev/null &`),
+    // Refused when an earlier start's job died without a status: started, its lock free, no status.
+    start: ssh(`cd ${remote}; if test -d started && flock -n lock true && test ! -f status; then ` +
+      "echo 'The job died before it wrote a status' >&2; exit 1; fi; " +
+      `nohup bash ${remote}/job.sh >>${remote}/run.log 2>&1 </dev/null &`),
     status: ssh(`if test -f ${remote}/status; then cat ${remote}/status; else echo running; fi`),
     log: scp(`${login}:${remote}/run.log`, `${p.output}/run.log`),
     // One archive: copying tens of thousands of small files one by one takes hours.
