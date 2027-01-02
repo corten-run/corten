@@ -812,6 +812,19 @@ std::thread_local! {
 #[derive(Default)]
 struct Out(Vec<u8>);
 
+impl Out {
+    #[inline(always)]
+    fn copy_piece(&mut self, piece: &[u8]) {
+        let len = self.len();
+        if piece.len() > self.capacity() - len {
+            // Double what's already in this batch, not the room left by an earlier answer.
+            let room = (len + piece.len().max(len)).next_multiple_of(256);
+            self.reserve_exact(room - len);
+        }
+        self.extend_from_slice(piece);
+    }
+}
+
 impl std::ops::Deref for Out {
     type Target = Vec<u8>;
 
@@ -2514,7 +2527,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             {
                 #[cfg(test)]
                 PLANNED_COPIES.set(PLANNED_COPIES.get() + 1);
-                self.out.extend_from_slice(content);
+                self.out.copy_piece(content);
                 Ok((Coding::Length(0), last))
             }
             written => written,
@@ -2535,7 +2548,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn put(&mut self, piece: Bytes, after: &'static [u8]) {
         let copied = self.copied();
         if piece.len() <= copied {
-            self.out.extend_from_slice(&piece);
+            self.out.copy_piece(&piece);
             self.out.extend_from_slice(after);
         } else {
             debug_assert!(self.large.is_none(), "a large piece goes out before the next is written");
@@ -3902,6 +3915,64 @@ mod tests {
         assert_eq!(unwound.downcast_ref::<&str>(), Some(&"the service panics after the fill"));
         assert_eq!(PLANNED.get(), 0, "no fill is noted for another connection");
         assert!(!deferred());
+    }
+
+    #[test]
+    fn slightly_larger_answers_reuse_the_grown_buffer() {
+        for planned in [false, true] {
+            let mut conn = Conn::new(tokio::io::duplex(64).0, 64 * 1024, None, true);
+            conn.lend();
+            let mut first = None;
+            for size in [5880, 5984] {
+                conn.out.resize(310, b'h');
+                let body = Bytes::from(vec![b'x'; size]);
+                if planned {
+                    let written = conn.planned_content(&body, Ok((Coding::Length(size as u64), false)));
+                    assert!(matches!(written, Ok((Coding::Length(0), false))));
+                } else {
+                    conn.put(body, b"");
+                }
+                assert_eq!(&conn.out[..310], &[b'h'; 310]);
+                assert_eq!(&conn.out[310..], vec![b'x'; size]);
+                assert_eq!(conn.out.capacity(), *first.get_or_insert(conn.out.capacity()));
+                assert!(conn.out.capacity() <= 7 * 1024);
+                conn.out.clear();
+                conn.rest();
+            }
+        }
+    }
+
+    #[test]
+    fn a_batch_or_a_stream_grows_the_answer_buffer_only_a_few_times() {
+        for chunked in [false, true] {
+            let mut conn = Conn::new(tokio::io::duplex(64).0, 64 * 1024, None, true);
+            conn.lend();
+            let mut growths = 0;
+            let mut capacity = conn.out.capacity();
+            let mut count = |out: &Out| {
+                if out.capacity() != capacity {
+                    growths += 1;
+                    capacity = out.capacity();
+                }
+            };
+            if chunked {
+                let mut coding = Coding::Chunked;
+                while conn.out.len() < FLUSH_AT {
+                    assert_eq!(conn.piece(Bytes::from_static(b"x"), false, &mut coding), None);
+                    count(&conn.out);
+                }
+                assert_eq!(*conn.out, b"1\r\nx\r\n".repeat(FLUSH_AT.div_ceil(6)));
+            } else {
+                for _ in 0..AHEAD {
+                    conn.out.extend_from_slice(&[b'h'; 64]);
+                    count(&conn.out);
+                    conn.put(Bytes::from_static(&[b'x'; 896]), b"");
+                    count(&conn.out);
+                }
+                assert_eq!(conn.out.len(), usize::from(AHEAD) * 960);
+            }
+            assert!(growths <= 5, "{growths} growths for chunked={chunked}");
+        }
     }
 
     #[test]

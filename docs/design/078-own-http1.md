@@ -122,6 +122,14 @@ had brought it below hyper's. The current fairness bound is two body pieces per 
 body end not counted as a piece. A piece also takes in the small chunks already read behind it,
 up to `GATHER`, 64 bytes counted with their framing, and then fills the poll's count by itself.
 
+**Growing the answer buffer.** When a copied body piece does not fit, reserve for the larger
+of the new length and twice the bytes already buffered, rounded up to 256 bytes. A batch or
+stream still grows geometrically, but a slightly larger answer need not double the space
+kept for the previous one. With a 310-byte head, the 5,880- and 5,984-byte Marketplace
+replies both fit in 6,400 bytes. Of the powers of two tried from 64 to 4,096 bytes, 256
+was the smallest that needed only one growth from 1 KiB in every rotation of the 500
+fixture replies. Revisit if small increases in reply size cause repeated reallocations.
+
 **Idle connections.** A connection that has waited for a request past `FREE_AFTER`, 6 seconds,
 frees its two buffers where nothing is unread or unsent. The clock thread marks it, so a kept
 request pays only for a look at the mark. Per-thread lists of freed buffers were rejected:
