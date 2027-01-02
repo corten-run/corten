@@ -3887,6 +3887,10 @@ impl WorkerPool {
             let thread = spawn(
                 std::thread::Builder::new().name(format!("corten-core-{n}")),
                 Box::new(move || {
+                    #[cfg(all(target_os = "linux", tokio_unstable, feature = "io-uring"))]
+                    if let Some(mode) = crate::host::mode() {
+                        return crate::host::run(mode, stop, &ready);
+                    }
                     match build(n) {
                         Ok(runtime) => {
                             // `corten::time::sleep` queues its waits made under this runtime on

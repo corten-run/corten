@@ -117,6 +117,8 @@ agent = ["types"]
 # App::zoned_dates dates written in it while Corten renders the request's answer (jiff and its
 # bundled tz database).
 zones = ["dep:jiff"]
+# PROTOTYPE: workers on Tokio's EventLoop (needs --cfg tokio_unstable), chosen by CORTEN_EXP_LOOP.
+io-uring = ["dep:io-uring", "dep:libc"]
 
 # docs.rs documents every module, including the opt-in ones.
 [package.metadata.docs.rs]
@@ -130,6 +132,9 @@ all-features = true
 # (linux-raw-sys), with no libc.
 [target.'cfg(target_os = "linux")'.dependencies]
 rustix = { version = "1", default-features = false, features = ["process", "std", "time"] }
+# PROTOTYPE (src/host.rs, src/uring.rs).
+io-uring = { version = "0.7.17", optional = true }
+libc = { version = "0.2", optional = true }
 
 [dev-dependencies]
 # The HTTP/1.1 differential gate and its Tokio adapter. The gate's expectations are hyper 1.13.1's,

@@ -461,6 +461,25 @@ pub(crate) fn on_worker_thread(runtime: &tokio::runtime::Handle) {
 
 /// A per-core worker's runtime: ends its due waits as it is about to wait for I/O and as it
 /// wakes. Elsewhere it does nothing.
+/// PROTOTYPE (`host.rs`): this thread's loop waits for its queue itself. `waker` ends that wait.
+#[cfg(all(target_os = "linux", tokio_unstable, feature = "io-uring"))]
+pub(crate) fn on_hosted_thread(runtime: &tokio::runtime::Handle, waker: std::task::Waker) {
+    worker::host(waker);
+    worker::mark(runtime.id());
+}
+
+/// Ends the waits that are due. Called inside a tick.
+#[cfg(all(target_os = "linux", tokio_unstable, feature = "io-uring"))]
+pub(crate) fn host_look() {
+    worker::park();
+}
+
+/// How long the loop may wait for this thread's next wait: `None` when nothing waits.
+#[cfg(all(target_os = "linux", tokio_unstable, feature = "io-uring"))]
+pub(crate) fn host_next() -> Option<Duration> {
+    worker::host_next()
+}
+
 pub(crate) fn worker_hooks(builder: &mut tokio::runtime::Builder) -> &mut tokio::runtime::Builder {
     #[cfg(target_os = "linux")]
     builder.on_thread_park(worker::park).on_thread_unpark(worker::unpark);
@@ -595,6 +614,36 @@ mod worker {
         static QUEUE: RefCell<Option<Queue>> = const { RefCell::new(None) };
         /// The clock as this thread last read it for a deadline (`read_for_a_deadline`).
         static LATEST: Cell<Option<Instant>> = const { Cell::new(None) };
+        /// PROTOTYPE: what ends the wait of the loop that runs on this thread and is its queue's timer.
+        static HOST: RefCell<Option<Waker>> = const { RefCell::new(None) };
+    }
+
+    #[cfg(all(tokio_unstable, feature = "io-uring"))]
+    pub(super) fn host(waker: Waker) {
+        HOST.set(Some(waker));
+    }
+
+    #[cfg(all(tokio_unstable, feature = "io-uring"))]
+    pub(super) fn host_next() -> Option<Duration> {
+        QUEUE.with(|slot| {
+            let mut slot = slot.borrow_mut();
+            let queue = slot.as_mut()?;
+            if queue.away.load(Relaxed) {
+                return Some(Duration::ZERO);
+            }
+            if queue.waiting == 0 {
+                queue.armed = None;
+                return None;
+            }
+            let now = queue.now();
+            let next = queue.next()?;
+            if next <= now / STEP_NS {
+                return Some(Duration::ZERO);
+            }
+            let at = next.max(grain(now));
+            queue.armed = Some(at);
+            Some(Duration::from_nanos(at * STEP_NS - now))
+        })
     }
 
     #[cfg(test)]
@@ -859,7 +908,8 @@ mod worker {
         spare: Vec<Waker>,
         /// How many waits are waiting, by step or in the heap.
         waiting: usize,
-        timer: Arc<AsyncFd<OwnedFd>>,
+        /// `None` where the thread's loop waits for the queue itself (`HOST`).
+        timer: Option<Arc<AsyncFd<OwnedFd>>>,
         /// The step the timer is set to go off at, `None` when it is not set.
         armed: Option<u64>,
         /// The steps' start, read once from `START`.
@@ -1043,14 +1093,20 @@ mod worker {
             // in 1.53.0; no safe constructor is left (read in 1.55.0). Here the `OwnedFd` is never
             // replaced, taken back or closed before the `AsyncFd` drops: it is behind an `Arc`, and
             // only `get_ref` reads it, which keeps the contract `register_with_interest` asks for.
+            let host = HOST.with_borrow(Clone::clone);
             #[allow(deprecated)]
-            let timer = Arc::new(AsyncFd::with_interest(timerfd()?, tokio::io::Interest::READABLE)?);
+            let timer = match host {
+                Some(_) => None,
+                None => Some(Arc::new(AsyncFd::with_interest(timerfd()?, tokio::io::Interest::READABLE)?)),
+            };
             let id = QUEUES.fetch_add(1, Relaxed);
             let away = Arc::new(AtomicBool::new(false));
-            self::away().running.push(Running { id, backstop: None, away: away.clone() });
-            tokio::spawn(Backstop { id, timer: timer.clone(), waker: None });
-            #[cfg(test)]
-            BACKSTOPS.set(BACKSTOPS.get() + 1);
+            self::away().running.push(Running { id, backstop: host, away: away.clone() });
+            if let Some(timer) = &timer {
+                tokio::spawn(Backstop { id, timer: timer.clone(), waker: None });
+                #[cfg(test)]
+                BACKSTOPS.set(BACKSTOPS.get() + 1);
+            }
             Ok(Queue {
                 id,
                 places: Vec::new(),
@@ -1326,8 +1382,12 @@ mod worker {
                 self.armed = at;
                 return;
             }
+            let Some(timer) = &self.timer else {
+                self.armed = at;
+                return;
+            };
             let after = at.map_or(Duration::ZERO, |at| Duration::from_nanos((at * STEP_NS).saturating_sub(now).max(1)));
-            match set(self.timer.get_ref(), after) {
+            match set(timer.get_ref(), after) {
                 Ok(()) => {
                     self.armed = at;
                     #[cfg(test)]
