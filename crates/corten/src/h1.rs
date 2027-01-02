@@ -814,14 +814,18 @@ struct Out(Vec<u8>);
 
 impl Out {
     #[inline(always)]
-    fn copy_piece(&mut self, piece: &[u8]) {
+    fn copy_piece(&mut self, piece: &[u8], after: &[u8]) {
         let len = self.len();
-        if piece.len() > self.capacity() - len {
-            // Double what's already in this batch, not the room left by an earlier answer.
-            let room = (len + piece.len().max(len)).next_multiple_of(256);
+        let added = piece.len();
+        if added > self.capacity() - len {
+            // Don't grow a batch that fits past what rest keeps. A partial write can
+            // leave a sent prefix in front of another flush's worth of small pieces.
+            let growth = if len < OUT_KEPT { (2 * len).min(OUT_KEPT) } else { 2 * OUT_KEPT };
+            let room = (len + added + after.len()).max(growth).next_multiple_of(256);
             self.reserve_exact(room - len);
         }
         self.extend_from_slice(piece);
+        self.extend_from_slice(after);
     }
 }
 
@@ -2527,7 +2531,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             {
                 #[cfg(test)]
                 PLANNED_COPIES.set(PLANNED_COPIES.get() + 1);
-                self.out.copy_piece(content);
+                self.out.copy_piece(content, b"");
                 Ok((Coding::Length(0), last))
             }
             written => written,
@@ -2548,8 +2552,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn put(&mut self, piece: Bytes, after: &'static [u8]) {
         let copied = self.copied();
         if piece.len() <= copied {
-            self.out.copy_piece(&piece);
-            self.out.extend_from_slice(after);
+            self.out.copy_piece(&piece, after);
         } else {
             debug_assert!(self.large.is_none(), "a large piece goes out before the next is written");
             self.large = Some(piece);
@@ -3972,6 +3975,69 @@ mod tests {
                 assert_eq!(conn.out.len(), usize::from(AHEAD) * 960);
             }
             assert!(growths <= 5, "{growths} growths for chunked={chunked}");
+        }
+    }
+
+    #[test]
+    fn a_kept_batch_does_not_grow_and_free_its_buffer_on_every_turn() {
+        for (chunked, size) in [(false, 900), (false, 1100), (false, 1400), (true, 1016), (true, 1400)] {
+            let mut conn = Conn::new(tokio::io::duplex(64).0, 64 * 1024, None, true);
+            let body = Bytes::from(vec![b'x'; size]);
+            let mut kept = None;
+            for _ in 0..20 {
+                conn.lend();
+                for i in 0..10 {
+                    if !chunked || i == 0 {
+                        conn.out.extend_from_slice(&[b'h'; 200]);
+                    }
+                    if chunked {
+                        let last = i == 9;
+                        assert_eq!(conn.piece(body.clone(), last, &mut Coding::Chunked), last.then_some(true));
+                    } else {
+                        conn.put(body.clone(), b"");
+                    }
+                }
+                assert!(conn.out.len() <= OUT_KEPT);
+                let capacity = conn.out.capacity();
+                assert_ne!(capacity, 0);
+                conn.out.clear();
+                conn.rest();
+                assert_eq!(conn.out.capacity(), capacity, "chunked={chunked}, size={size}");
+                assert_eq!(capacity, *kept.get_or_insert(capacity));
+            }
+        }
+    }
+
+    #[test]
+    fn small_unframed_pieces_grow_geometrically_even_behind_a_partial_write() {
+        for sent in [0, FLUSH_AT - 1] {
+            let mut conn = Conn::new(tokio::io::duplex(64).0, 64 * 1024, None, true);
+            conn.lend();
+            if sent != 0 {
+                conn.out.resize(FLUSH_AT, b'h');
+                conn.sent = sent;
+            }
+            let mut growths = 0;
+            while conn.out.len() - conn.sent < FLUSH_AT {
+                let capacity = conn.out.capacity();
+                assert_eq!(conn.piece(Bytes::from_static(b"x"), false, &mut Coding::Close), None);
+                growths += usize::from(conn.out.capacity() != capacity);
+            }
+            assert!(growths <= 5, "{growths} growths with {sent} bytes sent");
+        }
+    }
+
+    #[test]
+    fn the_chunk_suffix_fits_in_the_reservation_for_the_piece() {
+        for last in [false, true] {
+            let mut conn = Conn::new(tokio::io::duplex(64).0, 64 * 1024, None, true);
+            conn.lend();
+            conn.out.resize(200, b'h');
+            // The five-byte size line and body end exactly at the 1,280-byte boundary.
+            let body = Bytes::from_static(&[b'x'; 1075]);
+            assert_eq!(conn.piece(body, last, &mut Coding::Chunked), last.then_some(true));
+            assert_eq!(conn.out.len(), 1280 + if last { 7 } else { 2 });
+            assert_eq!(conn.out.capacity(), 1536);
         }
     }
 
