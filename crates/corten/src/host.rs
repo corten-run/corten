@@ -50,12 +50,11 @@ pub(crate) fn run(
     let tune = crate::uring::Tune::read();
     let built = Builder::new_current_thread().enable_all().build_event_loop().and_then(|el| {
         let fd = el.event_fd().ok_or_else(|| io::Error::other("no epoll descriptor"))?;
-        if mode == Mode::Ring {
-            crate::uring::start(fd, el.unparker(), tune)?;
-        }
-        Ok((el, fd))
+        let ending = if mode == Mode::Ring { Some(crate::uring::start(fd, el.unparker(), tune)?) } else { None };
+        Ok((el, fd, ending))
     });
-    let (mut el, fd) = match built {
+    // Dropped last to first: the ring ends before the loop whose descriptor it polls.
+    let (mut el, fd, _ending) = match built {
         Ok(built) => built,
         Err(error) => return drop(ready.send(Err(error))),
     };
@@ -65,13 +64,16 @@ pub(crate) fn run(
         return;
     }
     let mut wakes = Vec::new();
-    while !stopped.is_finished() {
+    loop {
         let (ran, ()) = el.tick_with(TASKS, || {
             if mode == Mode::Ring {
                 crate::uring::deliver(&mut wakes);
             }
             crate::time::host_look();
         });
+        if stopped.is_finished() {
+            return;
+        }
         let mut sleep = el.next_sleep();
         if tune.round {
             sleep = sleep.map(|sleep| Duration::from_millis(sleep.as_nanos().div_ceil(1_000_000).try_into().unwrap_or(u64::MAX)));

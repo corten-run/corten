@@ -1,21 +1,30 @@
-//! PROTOTYPE: a per-core worker's TCP connections read and written through the io_uring its own
-//! loop waits in (`host.rs`, `CORTEN_EXP_LOOP=ring`). From evidence/307c1de3e1, whose ring was
-//! driven by a Tokio task and waited for through epoll; here the loop enters the ring itself, so
-//! the ring defers its task work to that enter (`IORING_SETUP_DEFER_TASKRUN`), and the enter that
-//! submits a turn's sends is the one that waits, with the next timer as its timeout.
+//! PROTOTYPE: a per-core worker's TCP connections received through the io_uring its own loop waits
+//! in (`host.rs`, `CORTEN_EXP_LOOP=ring`).
+//!
+//! The ring receives and waits; it does not send. A write goes to the socket in the call that
+//! makes it, through `std`, so a write, a flush and a close mean what they mean on a `TcpStream`,
+//! and no entry handed to the kernel points at memory of a connection's. What the kernel writes to
+//! is one set of buffers a worker ([`Bufs`]), mapped for the ring and unmapped only once the
+//! kernel has let go of them. An entry names a socket by its descriptor, which stays open until
+//! every entry that names it has completed ([`Slot::busy`]).
+//!
+//! What cannot happen by the kernel's interface (a completion lost, or for a slot or a buffer the
+//! ring does not know of) ends the process: going on could hand one client another's bytes.
 #![allow(unsafe_code)]
 use std::cell::RefCell;
 use std::collections::VecDeque;
-use std::io;
-use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd, RawFd};
+use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::os::fd::{AsRawFd, RawFd};
 use std::pin::Pin;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Waker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use io_uring::types::{BufRingEntry, Fd, SubmitArgs, Timespec};
+use io_uring::register::Restriction;
+use io_uring::types::{BufRingEntry, CancelBuilder, Fd, SubmitArgs, Timespec};
 use io_uring::{cqueue, opcode, squeue, EnterFlags, IoUring};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::runtime::event_loop::Unparker;
@@ -29,32 +38,42 @@ pub const BUF_LEN: usize = 4096;
 const BGID: u16 = 0;
 /// Buffers a connection holds unread before its receive is paused.
 pub const HELD_MOST: usize = 4;
-/// Bytes a connection may have queued to send before a write waits.
-const QUEUED_MOST: usize = 256 * 1024;
-/// A send buffer larger than this is given up once it has gone.
-const SEND_KEPT: usize = 16 * 1024;
-/// The held entry for a single receive into the connection's own buffer.
-const OWN: u16 = u16::MAX;
+/// How long a worker that stops waits for the kernel to let go of its ring.
+const LET_GO: Duration = Duration::from_secs(1);
 
+/// `IORING_UNREGISTER_PBUF_RING` and `IORING_REGISTER_SYNC_CANCEL`, which the crate keeps to itself.
+const UNREGISTER_PBUF_RING: u8 = 23;
+const REGISTER_SYNC_CANCEL: u8 = 24;
+
+/// The connection's multishot receive into the provided buffers.
 const OP_RECV: u64 = 0;
-const OP_SEND: u64 = 1;
-const OP_OWN: u64 = 2;
-/// The socket's buffer was full: waits for room, then sends the rest.
-const OP_ROOM: u64 = 3;
-/// Completions nothing waits for: cancels and closes.
-const IGNORED: u64 = u64::MAX;
+/// A poll for something to read, where the ring had no buffer.
+const OP_READABLE: u64 = 1;
+/// A poll for room to write.
+const OP_ROOM: u64 = 2;
 /// The poll of Tokio's own epoll descriptor.
-const WATCH: u64 = u64::MAX - 1;
+const OP_WATCH: u64 = 3;
+/// A cancel that found nothing to cancel.
+const OP_CANCEL: u64 = 4;
+const OP_BITS: u32 = 3;
+const IDX_BITS: u32 = 32;
+/// A slot used this often is not used again, so a completion names one connection for ever.
+const GENS: u32 = 1 << (64 - OP_BITS - IDX_BITS);
 
-/// What the experiment varies (`CORTEN_EXP_TUNE=round,gather=50,from=4,eager=8`).
+/// Something the kernel's interface rules out: no connection can be trusted after it.
+#[cold]
+fn fatal(what: std::fmt::Arguments<'_>) -> ! {
+    eprintln!("corten::uring: {what}");
+    std::process::abort()
+}
+
+/// What the experiment varies (`CORTEN_EXP_TUNE=round,gather=50,from=4`).
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct Tune {
     /// Tokio's next wait is rounded up to a millisecond, as its own loop rounds it.
     pub(crate) round: bool,
     gather: u32,
     gather_from: usize,
-    /// Sends queued before they are handed over in the middle of a tick, zero for never.
-    eager: usize,
 }
 
 impl Tune {
@@ -67,7 +86,6 @@ impl Tune {
                 "round" => tune.round = true,
                 "gather" => tune.gather = value,
                 "from" => tune.gather_from = value as usize,
-                "eager" => tune.eager = value as usize,
                 _ => panic!("CORTEN_EXP_TUNE: {name}"),
             }
         }
@@ -75,70 +93,149 @@ impl Tune {
     }
 }
 
-const MSG_NOSIGNAL: i32 = libc::MSG_NOSIGNAL;
-/// A send that finds no room fails at once, so every send has completed when the enter that
-/// submits it returns, and the wait can ask for one completion more than those.
-const MSG_DONTWAIT: i32 = libc::MSG_DONTWAIT;
+/// Zeroed pages of this process alone: a child made by `fork` does not get them, which also keeps
+/// a page the kernel has pinned from being copied away from it.
+struct Pages {
+    at: NonNull<u8>,
+    len: usize,
+}
 
-fn data(idx: u32, op: u64) -> u64 {
-    (u64::from(idx) << 2) | op
+impl Pages {
+    fn new(len: usize) -> io::Result<Pages> {
+        assert!(len > 0);
+        // SAFETY: a new private mapping, at an address the kernel chooses.
+        let at = unsafe {
+            libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_PRIVATE | libc::MAP_ANONYMOUS, -1, 0)
+        };
+        if at == libc::MAP_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        let pages = Pages { at: NonNull::new(at.cast()).ok_or(io::ErrorKind::OutOfMemory)?, len };
+        // SAFETY: the mapping made above, and only it: `mmap` maps whole pages.
+        if unsafe { libc::madvise(at, len, libc::MADV_DONTFORK) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(pages)
+    }
+}
+
+impl Drop for Pages {
+    fn drop(&mut self) {
+        // SAFETY: the mapping made in `new`, which nothing refers to any more: `Ring` leaks its
+        // pages instead where the kernel might.
+        unsafe { libc::munmap(self.at.as_ptr().cast(), self.len) };
+    }
+}
+
+/// The buffers the kernel receives into, and the ring of entries that offers them to it. Each is
+/// either the kernel's (offered) or ours (named by a completion and not offered again since), and
+/// only one of ours is read.
+struct Bufs {
+    bytes: Pages,
+    entries: Pages,
+    tail: u16,
+    ours: Box<[bool]>,
+}
+
+impl Bufs {
+    /// Every buffer starts as ours.
+    fn new() -> io::Result<Bufs> {
+        Ok(Bufs {
+            bytes: Pages::new(usize::from(BUFS) * BUF_LEN)?,
+            entries: Pages::new(usize::from(BUFS) * std::mem::size_of::<BufRingEntry>())?,
+            tail: 0,
+            ours: vec![true; usize::from(BUFS)].into(),
+        })
+    }
+
+    fn entries(&self) -> NonNull<BufRingEntry> {
+        self.entries.at.cast()
+    }
+
+    fn at(&self, bid: u16) -> NonNull<u8> {
+        assert!(bid < BUFS);
+        // SAFETY: inside the mapping, as `bid` is one of its `BUFS` buffers.
+        unsafe { self.bytes.at.add(usize::from(bid) * BUF_LEN) }
+    }
+
+    /// Makes buffer `bid` the kernel's, which sees it once the tail is published.
+    fn offer(&mut self, bid: u16) {
+        assert!(std::mem::take(&mut self.ours[usize::from(bid)]), "a buffer is offered once");
+        let addr = self.at(bid).as_ptr() as u64;
+        // SAFETY: the index is masked to the ring's size, and the kernel does not read an entry
+        // past the published tail. The setters leave the tail, which overlays the first entry's
+        // last field, alone.
+        let entry = unsafe { &mut *self.entries().as_ptr().add(usize::from(self.tail & (BUFS - 1))) };
+        entry.set_addr(addr);
+        entry.set_len(BUF_LEN as u32);
+        entry.set_bid(bid);
+        self.tail = self.tail.wrapping_add(1);
+    }
+
+    fn publish(&self) {
+        // SAFETY: the first entry of the ring, and every entry before `tail` has been written.
+        unsafe { BufRingEntry::publish_tail(self.entries().as_ptr(), self.tail) };
+    }
+
+    /// A completion named buffer `bid`: it is ours.
+    fn took(&mut self, bid: u16) {
+        match self.ours.get_mut(usize::from(bid)) {
+            Some(ours) if !*ours => *ours = true,
+            _ => fatal(format_args!("a completion names buffer {bid}, which the kernel does not have")),
+        }
+    }
+
+    /// The first `len` bytes of buffer `bid`, which must be ours.
+    fn bytes(&self, bid: u16, len: u32) -> &[u8] {
+        assert!(self.ours[usize::from(bid)] && len as usize <= BUF_LEN);
+        // SAFETY: inside the mapping, initialized (it started as zeroes), and written by nobody
+        // while it is ours: offering it again takes `&mut self`.
+        unsafe { std::slice::from_raw_parts(self.at(bid).as_ptr(), len as usize) }
+    }
+}
+
+fn data(idx: u32, generation: u32, op: u64) -> u64 {
+    (u64::from(generation) << (IDX_BITS + OP_BITS)) | (u64::from(idx) << OP_BITS) | op
 }
 
 /// One connection's place on its worker's ring.
+#[derive(Default)]
 struct Slot {
-    fd: RawFd,
-    /// Operations the kernel holds that name this slot (receives and sends): it is closed and
-    /// reused only once they have completed.
-    ops: u32,
+    generation: u32,
+    /// Open while anything in flight names it.
+    tcp: Option<TcpStream>,
     dropped: bool,
-    /// A receive is in flight: multishot, or a single one into `own`.
-    armed: bool,
+    /// In flight: the receive, the poll for something to read and the poll for room.
+    receiving: bool,
+    readable: bool,
+    room: bool,
+    /// The receive in flight has been told to end.
     canceling: bool,
-    /// The next receive is a single one into `own`: the ring had no buffer.
+    /// The ring had no buffer: the next read is the socket's own.
     direct: bool,
-    own: Vec<u8>,
-    /// What was received and not read yet, in order: buffer id (or [`OWN`]) and length.
+    /// What was received and not read yet, in order: buffer and length.
     held: VecDeque<(u16, u32)>,
     /// How much of the first has been read.
     at: usize,
     eof: bool,
-    rerr: Option<i32>,
+    failed: Option<i32>,
     reader: Option<Waker>,
-    /// The send in flight found no room: it goes on once the client has read.
-    blocked: bool,
-    /// A send is in flight, of `out[sent..]`.
-    sending: bool,
-    out: Vec<u8>,
-    sent: usize,
-    /// What was written while the send was in flight.
-    more: Vec<u8>,
-    serr: Option<i32>,
     writer: Option<Waker>,
 }
 
 impl Slot {
-    fn new(fd: RawFd) -> Slot {
-        Slot {
-            fd,
-            ops: 0,
-            dropped: false,
-            armed: false,
-            canceling: false,
-            direct: false,
-            own: Vec::new(),
-            held: VecDeque::new(),
-            at: 0,
-            eof: false,
-            rerr: None,
-            reader: None,
-            blocked: false,
-            sending: false,
-            out: Vec::new(),
-            sent: 0,
-            more: Vec::new(),
-            serr: None,
-            writer: None,
-        }
+    /// The kernel holds an entry that names this slot's socket.
+    fn busy(&self) -> bool {
+        self.reading() || self.room
+    }
+
+    /// Something in flight will wake the reader.
+    fn reading(&self) -> bool {
+        self.receiving || self.readable
+    }
+
+    fn tcp(&self) -> &TcpStream {
+        self.tcp.as_ref().expect("open while its connection lives")
     }
 }
 
@@ -146,16 +243,15 @@ struct Ring {
     uring: IoUring,
     slots: Vec<Slot>,
     free: Vec<u32>,
-    /// The provided buffers, `BUFS * BUF_LEN` bytes, and the ring of entries that offers them.
-    /// Reached by pointer alone, never through a reference to it all: the kernel writes here.
-    bufs: NonNull<u8>,
-    entries: NonNull<BufRingEntry>,
-    tail: u16,
-    /// Sends queued since the completions were last taken whose completion nothing waits for: zero
-    /// once a write or a close waits behind one of them, so that one ends the loop's wait.
-    sends: usize,
+    /// `None` once its pages have been left to the kernel for good.
+    bufs: Option<Bufs>,
+    registered: bool,
+    /// What did not fit the submission queue, in order.
+    backlog: VecDeque<squeue::Entry>,
     /// Tokio's epoll descriptor, polled so its readiness ends the wait.
     watched: RawFd,
+    watching: bool,
+    closing: bool,
     remote: Arc<Remote>,
     tune: Tune,
     /// Receives taken at the last look.
@@ -166,40 +262,30 @@ struct Ring {
     done: Vec<(u64, i32, u32)>,
 }
 
-fn bufs_layout() -> std::alloc::Layout {
-    std::alloc::Layout::from_size_align(usize::from(BUFS) * BUF_LEN, 4096).expect("a valid layout")
-}
-
-/// `layout` of zeroes, never empty.
-fn zeroed(layout: std::alloc::Layout) -> io::Result<NonNull<u8>> {
-    assert!(layout.size() > 0);
-    // SAFETY: the layout's size is not zero.
-    NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) }).ok_or_else(|| io::ErrorKind::OutOfMemory.into())
-}
-
-fn entries_layout() -> std::alloc::Layout {
-    std::alloc::Layout::from_size_align(usize::from(BUFS) * std::mem::size_of::<BufRingEntry>(), 4096).expect("a valid layout")
-}
-
 impl Ring {
     fn new(watched: RawFd, unpark: Unparker, tune: Tune) -> io::Result<Ring> {
         let uring = IoUring::builder()
+            .dontfork()
+            .setup_r_disabled()
             .setup_single_issuer()
             .setup_defer_taskrun()
+            .setup_submit_all()
             .setup_cqsize(CQ_ENTRIES)
             .build(ENTRIES)?;
+        if !uring.params().is_feature_nodrop() {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, "this kernel's io_uring can lose a completion"));
+        }
         let gathers = uring.params().is_feature_min_timeout();
-        let bufs = zeroed(bufs_layout())?;
-        let entries = zeroed(entries_layout())?.cast::<BufRingEntry>();
         let mut ring = Ring {
             uring,
             slots: Vec::new(),
             free: Vec::new(),
-            bufs,
-            entries,
-            tail: 0,
-            sends: 0,
+            bufs: Some(Bufs::new()?),
+            registered: false,
+            backlog: VecDeque::new(),
             watched,
+            watching: false,
+            closing: false,
             remote: Arc::new(Remote {
                 id: RINGS.fetch_add(1, Ordering::Relaxed),
                 dropped: Mutex::new(Vec::new()),
@@ -212,256 +298,225 @@ impl Ring {
             wakes: Vec::new(),
             done: Vec::new(),
         };
-        // SAFETY: the entries stay allocated, and are leaked rather than freed while the kernel may
-        // still read them (`Drop`), until the ring is gone.
-        unsafe { ring.uring.submitter().register_buf_ring_with_flags(entries.as_ptr() as u64, BUFS, BGID, 0)? };
+        let entries = ring.bufs().entries().as_ptr() as u64;
+        // SAFETY: page-aligned pages of `BUFS` entries, unmapped only once they have been
+        // unregistered (`Drop`), and left mapped for good where that fails.
+        unsafe { ring.uring.submitter().register_buf_ring_with_flags(entries, BUFS, BGID, 0)? };
+        ring.registered = true;
         for bid in 0..BUFS {
-            ring.offer(bid);
+            ring.bufs().offer(bid);
         }
-        ring.publish();
+        ring.bufs().publish();
+        // From here the ring does these things and no others, whatever is written to its queue.
+        ring.uring.submitter().register_restrictions(&mut [
+            Restriction::sqe_op(opcode::RecvMulti::CODE),
+            Restriction::sqe_op(opcode::PollAdd::CODE),
+            Restriction::sqe_op(opcode::AsyncCancel::CODE),
+            Restriction::sqe_flags_allowed((squeue::Flags::BUFFER_SELECT | squeue::Flags::SKIP_SUCCESS).bits()),
+            Restriction::register_op(UNREGISTER_PBUF_RING),
+            Restriction::register_op(REGISTER_SYNC_CANCEL),
+        ])?;
+        ring.uring.submitter().register_enable_rings()?;
         ring.watch();
         Ok(ring)
     }
 
+    fn bufs(&mut self) -> &mut Bufs {
+        self.bufs.as_mut().expect("kept until the ring is dropped")
+    }
+
     fn watch(&mut self) {
-        let entry = opcode::PollAdd::new(Fd(self.watched), libc::POLLIN as u32).multi(true).build().user_data(WATCH);
-        self.push(&entry);
+        self.watching = true;
+        let entry = opcode::PollAdd::new(Fd(self.watched), libc::POLLIN as u32).multi(true).build();
+        self.push(entry.user_data(data(0, 0, OP_WATCH)));
     }
 
-    fn buf(&self, bid: u16) -> NonNull<u8> {
-        assert!(bid < BUFS);
-        // SAFETY: inside the allocation, as `bid` is one of its `BUFS` buffers.
-        unsafe { self.bufs.add(usize::from(bid) * BUF_LEN) }
+    /// Queues `entry`, behind what did not fit before it.
+    fn push(&mut self, entry: squeue::Entry) {
+        self.backlog.push_back(entry);
+        self.pump();
     }
 
-    /// Puts buffer `bid` back in the ring; the kernel sees it once the tail is published.
-    fn offer(&mut self, bid: u16) {
-        let addr = self.buf(bid).as_ptr() as u64;
-        // SAFETY: the index is masked to the ring's size; the setters leave the tail, which
-        // overlays the first entry's last field, alone.
-        let entry = unsafe { &mut *self.entries.as_ptr().add(usize::from(self.tail & (BUFS - 1))) };
-        entry.set_addr(addr);
-        entry.set_len(BUF_LEN as u32);
-        entry.set_bid(bid);
-        self.tail = self.tail.wrapping_add(1);
-    }
-
-    fn publish(&self) {
-        // SAFETY: the tail is an aligned `u16` in the ring's first entry, which the kernel reads
-        // with acquire ordering.
-        unsafe { (*BufRingEntry::tail(self.entries.as_ptr()).cast::<AtomicU16>()).store(self.tail, Ordering::Release) };
-    }
-
-    fn recycle(&mut self, bid: u16) {
-        self.offer(bid);
-        self.publish();
-    }
-
-    fn push(&mut self, entry: &squeue::Entry) {
-        // SAFETY: every buffer an entry names belongs to a slot that is neither reused nor freed
-        // until the kernel has completed it (`Slot::ops`), or to the provided buffers.
-        while unsafe { self.uring.submission().push(entry) }.is_err() {
-            // Full: what is queued goes now; its completions wait for the next turn.
-            self.enter();
+    fn pump(&mut self) {
+        let mut queue = self.uring.submission();
+        while let Some(entry) = self.backlog.front() {
+            // SAFETY: no entry of this ring's holds a pointer. The descriptor it names is Tokio's,
+            // open until the ring has ended, or a slot's, open until the entry has completed.
+            if unsafe { queue.push(entry) }.is_err() {
+                return;
+            }
+            self.backlog.pop_front();
         }
     }
 
-    /// Hands the kernel what is queued.
-    fn enter(&mut self) {
-        let queued = self.uring.submission().len() as u32;
-        // SAFETY: no argument.
-        match unsafe { self.uring.submitter().enter::<libc::sigset_t>(queued, 0, EnterFlags::GETEVENTS.bits(), None) } {
-            Ok(_) => {}
-            Err(error) if matches!(error.raw_os_error(), Some(libc::EINTR | libc::EAGAIN | libc::EBUSY)) => {}
-            Err(error) => panic!("corten::uring: io_uring_enter failed: {error}"),
+    /// Hands the kernel what is queued and waits for `want` completions as `args` says.
+    fn enter(&mut self, want: usize, args: &SubmitArgs<'_, '_>) {
+        let result = if want == 0 {
+            let queued = self.uring.submission().len() as u32;
+            // SAFETY: no argument.
+            unsafe { self.uring.submitter().enter::<libc::sigset_t>(queued, 0, EnterFlags::GETEVENTS.bits(), None) }
+        } else {
+            self.uring.submitter().submit_with_args(want, args)
+        };
+        match result.map_err(|error| error.raw_os_error()) {
+            Ok(_) | Err(Some(libc::ETIME | libc::EINTR)) => {}
+            // The kernel is short of something: what is done makes room, or else time does.
+            Err(Some(libc::EAGAIN | libc::EBUSY | libc::ENOMEM)) => {
+                if self.uring.completion().is_empty() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            }
+            Err(error) => fatal(format_args!("io_uring_enter failed: {error:?}")),
         }
     }
 
     /// Hands the kernel what is queued and waits for a completion, for `timeout` at most.
     fn wait(&mut self, timeout: Option<Duration>) {
+        if !self.backlog.is_empty() {
+            self.enter(0, &SubmitArgs::new());
+            self.pump();
+            if !self.backlog.is_empty() {
+                // The next turn takes the completions and comes back with the rest.
+                return;
+            }
+        }
         if timeout == Some(Duration::ZERO) {
-            return self.enter();
+            return self.enter(0, &SubmitArgs::new());
         }
         let spec = timeout.map(Timespec::from);
         let mut args = match &spec {
             Some(spec) => SubmitArgs::new().timespec(spec),
             None => SubmitArgs::new(),
         };
-        let mut want = self.sends + 1;
-        // A turn that did `gather_from` things or more is followed by more of the same: wait for
-        // half as many, for `gather` microseconds at most, and then for one.
-        let did = self.sends.max(self.received);
-        if self.gathers && self.tune.gather > 0 && did >= self.tune.gather_from && (self.sends > 0 || self.received > 0) {
+        let mut want = 1;
+        // A turn that received `gather_from` times or more is followed by more of the same: wait
+        // for half as many, for `gather` microseconds at most, and then for one.
+        if self.gathers && self.tune.gather > 0 && self.received >= self.tune.gather_from.max(1) {
             let most = timeout.map_or(u128::MAX, |timeout| timeout.as_micros()).min(self.tune.gather.into());
             if most > 0 {
-                want = self.sends + (did / 2).max(1);
+                want = (self.received / 2).max(1);
                 args = args.min_wait_usec(most as u32);
             }
         }
-        match self.uring.submitter().submit_with_args(want, &args) {
-            Ok(_) => {}
-            Err(error) if matches!(error.raw_os_error(), Some(libc::ETIME | libc::EINTR | libc::EAGAIN | libc::EBUSY)) => {}
-            Err(error) => panic!("corten::uring: io_uring_enter failed: {error}"),
-        }
+        self.enter(want, &args);
     }
 
-    fn arm(&mut self, idx: u32) {
+    fn receive(&mut self, idx: u32) {
         let slot = &mut self.slots[idx as usize];
-        slot.armed = true;
-        slot.ops += 1;
-        let fd = Fd(slot.fd);
-        let entry = if slot.direct {
-            slot.own.resize(BUF_LEN, 0);
-            opcode::Recv::new(fd, slot.own.as_mut_ptr(), BUF_LEN as u32).build().user_data(data(idx, OP_OWN))
-        } else {
-            opcode::RecvMulti::new(fd, BGID).build().user_data(data(idx, OP_RECV))
+        assert!(!slot.reading());
+        slot.receiving = true;
+        slot.canceling = false;
+        let entry = opcode::RecvMulti::new(Fd(slot.tcp().as_raw_fd()), BGID).build();
+        let entry = entry.user_data(data(idx, slot.generation, OP_RECV));
+        self.push(entry);
+    }
+
+    fn poll(&mut self, idx: u32, op: u64) {
+        let slot = &mut self.slots[idx as usize];
+        let (flying, events) = match op {
+            OP_ROOM => (&mut slot.room, libc::POLLOUT),
+            _ => (&mut slot.readable, libc::POLLIN | libc::POLLRDHUP),
         };
-        self.push(&entry);
+        assert!(!std::mem::replace(flying, true));
+        let entry = opcode::PollAdd::new(Fd(slot.tcp().as_raw_fd()), events as u32).build();
+        let entry = entry.user_data(data(idx, slot.generation, op));
+        self.push(entry);
     }
 
-    fn cancel(&mut self, idx: u32) {
-        let slot = &mut self.slots[idx as usize];
-        slot.canceling = true;
-        let op = if slot.direct { OP_OWN } else { OP_RECV };
-        let entry = opcode::AsyncCancel::new(data(idx, op)).build().user_data(IGNORED).flags(squeue::Flags::SKIP_SUCCESS);
-        self.push(&entry);
+    fn cancel(&mut self, idx: u32, op: u64) {
+        let entry = opcode::AsyncCancel::new(data(idx, self.slots[idx as usize].generation, op)).build();
+        self.push(entry.user_data(data(0, 0, OP_CANCEL)).flags(squeue::Flags::SKIP_SUCCESS));
     }
 
-    fn send(&mut self, idx: u32) {
-        let slot = &mut self.slots[idx as usize];
-        slot.sending = true;
-        slot.ops += 1;
-        let waited = slot.writer.is_some() || !slot.more.is_empty() || slot.dropped;
-        self.sends = if waited { 0 } else { self.sends + 1 };
-        let rest = &slot.out[slot.sent..];
-        let entry = opcode::Send::new(Fd(slot.fd), rest.as_ptr(), rest.len() as u32)
-            .flags(MSG_NOSIGNAL | MSG_DONTWAIT)
-            .build()
-            .user_data(data(idx, OP_SEND));
-        self.push(&entry);
-        if self.tune.eager > 0 && self.uring.submission().len() >= self.tune.eager {
-            self.enter();
-        }
-    }
-
-    /// The slot's socket is closed through the ring, and the slot reused.
+    /// Closes the slot's socket, which nothing in flight names, and lets the slot be used again.
     fn release(&mut self, idx: u32) {
         let slot = &mut self.slots[idx as usize];
-        let fd = std::mem::replace(&mut slot.fd, -1);
-        let mut out = std::mem::take(&mut slot.out);
-        *slot = Slot::new(-1);
-        if out.capacity() <= SEND_KEPT {
-            out.clear();
-            slot.out = out;
+        assert!(slot.dropped && !slot.busy() && slot.held.is_empty());
+        let generation = slot.generation + 1;
+        let held = std::mem::take(&mut slot.held);
+        *slot = Slot { generation, held, ..Slot::default() };
+        if generation < GENS {
+            self.free.push(idx);
         }
-        self.free.push(idx);
-        let entry = opcode::Close::new(Fd(fd)).build().user_data(IGNORED).flags(squeue::Flags::SKIP_SUCCESS);
-        self.push(&entry);
     }
 
     fn complete(&mut self, user_data: u64, res: i32, flags: u32) {
-        if user_data == IGNORED {
-            return;
+        let op = user_data & ((1 << OP_BITS) - 1);
+        let idx = (user_data >> OP_BITS) as u32;
+        let more = cqueue::more(flags);
+        // Whatever else it says, a buffer it names is no longer the kernel's.
+        let bid = cqueue::buffer_select(flags);
+        if let Some(bid) = bid {
+            self.bufs().took(bid);
         }
-        if user_data == WATCH {
-            // The tick this completion is delivered in looks at Tokio's epoll itself.
-            if !cqueue::more(flags) {
-                self.watch();
-            }
-            return;
-        }
-        let idx = (user_data >> 2) as u32;
-        let slot = &mut self.slots[idx as usize];
-        match user_data & 3 {
-            OP_RECV | OP_OWN => {
-                let own = user_data & 3 == OP_OWN;
-                let more = !own && cqueue::more(flags);
-                if !more {
-                    slot.armed = false;
-                    slot.canceling = false;
-                    slot.ops -= 1;
-                    if own {
-                        slot.direct = false;
-                    }
+        match op {
+            OP_CANCEL => return,
+            OP_WATCH => {
+                // The tick this is taken in looks at Tokio's epoll itself.
+                if res < 0 && !self.closing {
+                    fatal(format_args!("the poll of Tokio's epoll descriptor failed: {res}"));
                 }
-                let mut pause = false;
-                if res > 0 {
+                self.watching = more;
+                if !more && !self.closing {
+                    self.watch();
+                }
+                return;
+            }
+            _ => {}
+        }
+        let generation = (user_data >> (OP_BITS + IDX_BITS)) as u32;
+        let Some(slot) = self.slots.get_mut(idx as usize).filter(|slot| slot.generation == generation) else {
+            fatal(format_args!("a completion for connection {idx}, use {generation}, which is gone"));
+        };
+        let flying = match op {
+            OP_RECV => &mut slot.receiving,
+            OP_READABLE => &mut slot.readable,
+            OP_ROOM => &mut slot.room,
+            _ => fatal(format_args!("a completion of operation {op}")),
+        };
+        if !std::mem::replace(flying, more) {
+            fatal(format_args!("operation {op} of connection {idx} completed twice"));
+        }
+        // A receive ended for no news of the client's goes on by itself where a read waits for it:
+        // waking the task for nothing would count as progress for a write that waits.
+        let ended = op == OP_RECV && (-res == libc::ECANCELED || -res == libc::EINTR);
+        if op == OP_ROOM {
+            // Room, or an error the next write finds.
+            self.wakes.extend(slot.writer.take());
+        } else if !ended {
+            self.wakes.extend(slot.reader.take());
+        }
+        let again = ended && !more && !slot.dropped && slot.reader.is_some();
+        if op == OP_RECV {
+            let keep = res > 0 && !slot.dropped;
+            match (res, bid) {
+                (1.., Some(bid)) if res as usize <= BUF_LEN => {
                     self.received += 1;
-                    let bid = if own { OWN } else { cqueue::buffer_select(flags).expect("a receive from the ring names its buffer") };
-                    if slot.dropped {
-                        if bid != OWN {
-                            self.recycle(bid);
-                        }
-                    } else {
+                    if keep {
                         slot.held.push_back((bid, res as u32));
-                        pause = more && !slot.canceling && slot.held.len() >= HELD_MOST;
-                    }
-                } else if res == 0 {
-                    slot.eof = true;
-                } else if -res == libc::ENOBUFS {
-                    slot.direct = true;
-                } else if -res != libc::ECANCELED {
-                    slot.rerr = Some(-res);
-                }
-                let slot = &mut self.slots[idx as usize];
-                if let Some(reader) = slot.reader.take() {
-                    self.wakes.push(reader);
-                }
-                if pause {
-                    self.cancel(idx);
-                }
-            }
-            OP_SEND => {
-                slot.ops -= 1;
-                slot.sending = false;
-                slot.blocked = false;
-                if res == -libc::EAGAIN && !slot.dropped {
-                    slot.sending = true;
-                    slot.blocked = true;
-                    slot.ops += 1;
-                    let entry = opcode::PollAdd::new(Fd(slot.fd), libc::POLLOUT as u32).build().user_data(data(idx, OP_ROOM));
-                    self.push(&entry);
-                    return;
-                }
-                if res < 0 {
-                    slot.serr = Some(-res);
-                    slot.out.clear();
-                    slot.more.clear();
-                    slot.sent = 0;
-                } else {
-                    slot.sent += res as usize;
-                    if slot.sent < slot.out.len() && !slot.dropped {
-                        self.send(idx);
-                        return;
-                    }
-                    slot.out.clear();
-                    slot.sent = 0;
-                    if !slot.more.is_empty() {
-                        std::mem::swap(&mut slot.out, &mut slot.more);
-                        if slot.more.capacity() > SEND_KEPT {
-                            slot.more = Vec::new();
-                        }
-                        self.send(idx);
-                    } else if slot.out.capacity() > SEND_KEPT {
-                        slot.out = Vec::new();
                     }
                 }
-                let slot = &mut self.slots[idx as usize];
-                if let Some(writer) = slot.writer.take() {
-                    self.wakes.push(writer);
-                }
+                (1.., _) => fatal(format_args!("a receive of {res} bytes into buffer {bid:?}")),
+                (0, _) => slot.eof = true,
+                _ if -res == libc::ENOBUFS => slot.direct = true,
+                _ if ended => {}
+                _ => slot.failed = Some(-res),
             }
-            _ => {
-                slot.ops -= 1;
-                slot.sending = false;
-                if !slot.dropped {
-                    self.send(idx);
-                    return;
-                }
+            let pause = more && !slot.canceling && slot.held.len() >= HELD_MOST;
+            slot.canceling |= pause;
+            if let (false, Some(bid)) = (keep, bid) {
+                self.bufs().offer(bid);
+                self.bufs().publish();
             }
+            if pause {
+                self.cancel(idx, OP_RECV);
+            }
+        }
+        if again {
+            return self.receive(idx);
         }
         let slot = &self.slots[idx as usize];
-        if slot.dropped && slot.ops == 0 {
+        if slot.dropped && !slot.busy() {
             self.release(idx);
         }
     }
@@ -469,71 +524,187 @@ impl Ring {
     /// The connection was dropped: its socket closes once nothing in flight names it.
     fn abandon(&mut self, idx: u32) {
         let slot = &mut self.slots[idx as usize];
-        slot.dropped = true;
-        if slot.sending {
-            self.sends = 0;
+        if std::mem::replace(&mut slot.dropped, true) {
+            return;
         }
-        // A client that does not read would keep the socket open for ever: what it has not made
-        // room for by now is given up, as a closed `TcpStream` gives up what it did not accept.
-        let blocked = slot.blocked;
-        slot.reader = None;
-        slot.writer = None;
-        let held: Vec<u16> = slot.held.drain(..).map(|(bid, _)| bid).filter(|&bid| bid != OWN).collect();
-        let cancel = slot.armed && !slot.canceling;
-        let idle = slot.ops == 0;
-        for bid in held {
-            self.offer(bid);
+        let wakers = (slot.reader.take(), slot.writer.take());
+        let held: Vec<(u16, u32)> = slot.held.drain(..).collect();
+        let receiving = slot.receiving && !std::mem::replace(&mut slot.canceling, true);
+        let (readable, room) = (slot.readable, slot.room);
+        if !held.is_empty() {
+            held.iter().for_each(|&(bid, _)| self.bufs().offer(bid));
+            self.bufs().publish();
         }
-        self.publish();
-        if cancel {
-            self.cancel(idx);
+        for (flying, op) in [(receiving, OP_RECV), (readable, OP_READABLE), (room, OP_ROOM)] {
+            if flying {
+                self.cancel(idx, op);
+            }
         }
-        if blocked {
-            let entry = opcode::AsyncCancel::new(data(idx, OP_ROOM)).build().user_data(IGNORED).flags(squeue::Flags::SKIP_SUCCESS);
-            self.push(&entry);
-        }
-        if idle {
+        if !self.slots[idx as usize].busy() {
             self.release(idx);
         }
+        // Last: a task this was the last to know of is dropped with them.
+        drop(wakers);
     }
 
     /// Takes every completion, leaving the wakers of the tasks they are for in `wakes`.
     fn reap(&mut self) {
-        self.sends = 0;
         self.received = 0;
         if self.remote.any.swap(false, Ordering::Acquire) {
             let remote = self.remote.clone();
-            let dropped = std::mem::take(&mut *remote.dropped.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+            let dropped = std::mem::take(&mut *remote.dropped.lock().unwrap_or_else(PoisonError::into_inner));
             dropped.into_iter().for_each(|idx| self.abandon(idx));
         }
         let mut done = std::mem::take(&mut self.done);
-        done.extend(self.uring.completion().map(|cqe| (cqe.user_data(), cqe.result(), cqe.flags())));
+        let mut queue = self.uring.completion();
+        done.extend(queue.by_ref().map(|cqe| (cqe.user_data(), cqe.result(), cqe.flags())));
+        let lost = queue.overflow();
+        drop(queue);
+        if lost != 0 {
+            fatal(format_args!("the kernel lost {lost} completions"));
+        }
         for (user_data, res, flags) in done.drain(..) {
             self.complete(user_data, res, flags);
         }
         self.done = done;
     }
+
+    fn take(&mut self, tcp: TcpStream) -> u32 {
+        let idx = self.free.pop().unwrap_or_else(|| {
+            self.slots.push(Slot::default());
+            (self.slots.len() - 1).try_into().expect("fewer connections than descriptors")
+        });
+        self.slots[idx as usize].tcp = Some(tcp);
+        self.receive(idx);
+        idx
+    }
+
+    fn read(&mut self, idx: u32, cx: &Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        let bufs = self.bufs.as_mut().expect("kept until the ring is dropped");
+        let slot = &mut self.slots[idx as usize];
+        let (mut took, mut offered) = (false, false);
+        while let (1.., Some(&(bid, len))) = (buf.remaining(), slot.held.front()) {
+            let rest = &bufs.bytes(bid, len)[slot.at..];
+            let n = buf.remaining().min(rest.len());
+            buf.put_slice(&rest[..n]);
+            slot.at += n;
+            took = true;
+            if slot.at == len as usize {
+                slot.held.pop_front();
+                slot.at = 0;
+                bufs.offer(bid);
+                offered = true;
+            }
+        }
+        if offered {
+            bufs.publish();
+        }
+        if took {
+            // A receive paused for what was held goes on once that has been read.
+            let ended = slot.eof || slot.failed.is_some();
+            if slot.held.is_empty() && !slot.reading() && !slot.direct && !ended {
+                self.receive(idx);
+            }
+            return Poll::Ready(Ok(()));
+        }
+        if let Some(error) = slot.failed {
+            return Poll::Ready(Err(io::Error::from_raw_os_error(error)));
+        }
+        if slot.eof || buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        if slot.direct && !slot.reading() {
+            match slot.tcp().read(buf.initialize_unfilled()) {
+                Ok(n) => {
+                    buf.advance(n);
+                    slot.eof = n == 0;
+                    slot.direct = false;
+                    return Poll::Ready(Ok(()));
+                }
+                Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => {
+                    set(&mut slot.reader, cx);
+                    self.poll(idx, OP_READABLE);
+                    return Poll::Pending;
+                }
+                Err(error) => {
+                    slot.failed = error.raw_os_error();
+                    return Poll::Ready(Err(error));
+                }
+            }
+        }
+        set(&mut slot.reader, cx);
+        if !slot.reading() {
+            self.receive(idx);
+        }
+        Poll::Pending
+    }
+
+    fn write(&mut self, idx: u32, cx: &Context<'_>, parts: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
+        let slot = &mut self.slots[idx as usize];
+        while !slot.room {
+            let wrote = match parts {
+                [part] => slot.tcp().write(part),
+                _ => slot.tcp().write_vectored(parts),
+            };
+            match wrote {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    set(&mut slot.writer, cx);
+                    self.poll(idx, OP_ROOM);
+                    return Poll::Pending;
+                }
+                wrote => return Poll::Ready(wrote),
+            }
+        }
+        set(&mut slot.writer, cx);
+        Poll::Pending
+    }
+
+    /// Ends everything in flight: `true` once the kernel holds no entry of this ring's.
+    fn let_go(&mut self) -> bool {
+        self.closing = true;
+        for idx in 0..self.slots.len() {
+            if self.slots[idx].tcp.is_some() {
+                self.abandon(idx as u32);
+            }
+        }
+        let end = Instant::now() + LET_GO;
+        let mut canceled = false;
+        loop {
+            self.reap();
+            self.wakes.clear();
+            let handed = self.backlog.is_empty() && self.uring.submission().is_empty();
+            if handed && !self.watching && self.slots.iter().all(|slot| slot.tcp.is_none()) {
+                return true;
+            }
+            if Instant::now() >= end {
+                return false;
+            }
+            if !handed {
+                self.pump();
+                self.enter(0, &SubmitArgs::new());
+            } else if !canceled {
+                // The poll of Tokio's descriptor, and whatever the cancels above did not find.
+                canceled = true;
+                let _ = self.uring.submitter().register_sync_cancel(Some(Timespec::from(LET_GO)), CancelBuilder::any());
+                self.enter(0, &SubmitArgs::new());
+            } else {
+                let step = Timespec::from(Duration::from_millis(10));
+                self.enter(1, &SubmitArgs::new().timespec(&step));
+            }
+        }
+    }
 }
 
 impl Drop for Ring {
     fn drop(&mut self) {
-        let busy = self.slots.iter().any(|slot| slot.ops > 0);
-        for slot in &self.slots {
-            if slot.fd >= 0 {
-                // SAFETY: the slot owns its descriptor; nothing else closes it.
-                drop(unsafe { OwnedFd::from_raw_fd(slot.fd) });
-            }
+        if !self.registered {
+            return;
         }
-        if busy {
-            // The kernel may still write into these until it has canceled what is in flight,
-            // which goes on after the ring's descriptor is closed: leaked, never freed.
-            std::mem::forget(std::mem::take(&mut self.slots));
-        } else {
-            // SAFETY: allocated in `Ring::new` with these layouts; no receive is in flight to use them.
-            unsafe {
-                std::alloc::dealloc(self.entries.as_ptr().cast(), entries_layout());
-                std::alloc::dealloc(self.bufs.as_ptr(), bufs_layout());
-            }
+        let gone = self.let_go() && self.uring.submitter().unregister_buf_ring(BGID).is_ok();
+        if !gone {
+            // The kernel may still write to the buffers: their pages stay mapped for good.
+            std::mem::forget(self.bufs.take());
         }
     }
 }
@@ -553,14 +724,25 @@ thread_local! {
     static RING: RefCell<Option<Ring>> = const { RefCell::new(None) };
 }
 
-/// Makes this thread's ring, for the loop about to run on it, watching Tokio's epoll descriptor.
-pub(crate) fn start(watched: RawFd, unpark: Unparker, tune: Tune) -> io::Result<()> {
-    let ring = Ring::new(watched, unpark, tune)?;
-    RING.with(|cell| *cell.borrow_mut() = Some(ring));
-    Ok(())
+/// Ends the thread's ring when dropped, which must be before Tokio's epoll descriptor closes:
+/// every connection still open on it is closed.
+pub(crate) struct Ending;
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        let ring = RING.with(|cell| cell.borrow_mut().take());
+        drop(ring);
+    }
 }
 
-/// Wakes the tasks whose reads and writes have completed. Called inside a tick.
+/// Makes this thread's ring, for the loop about to run on it, watching Tokio's epoll descriptor.
+pub(crate) fn start(watched: RawFd, unpark: Unparker, tune: Tune) -> io::Result<Ending> {
+    let ring = Ring::new(watched, unpark, tune)?;
+    RING.with(|cell| *cell.borrow_mut() = Some(ring));
+    Ok(Ending)
+}
+
+/// Wakes the tasks whose reads and writes can go on. Called inside a tick.
 pub(crate) fn deliver(wakes: &mut Vec<Waker>) {
     RING.with(|cell| {
         let mut ring = cell.borrow_mut();
@@ -576,14 +758,15 @@ pub(crate) fn wait(timeout: Option<Duration>) {
     RING.with(|cell| cell.borrow_mut().as_mut().expect("started with the loop").wait(timeout));
 }
 
-/// A TCP connection read and written through its worker's ring, or through Tokio where there
-/// is none (see the module).
+/// A TCP connection received through its worker's ring, or through Tokio where there is none
+/// (see the module).
 pub enum Stream {
     Ring(Ringed),
     Plain(tokio::net::TcpStream),
 }
 
-/// A connection on its worker's ring.
+/// A connection on its worker's ring. Used on another thread, a read or a write is an error;
+/// dropped on another, it closes at its worker's next turn.
 pub struct Ringed {
     idx: u32,
     remote: Arc<Remote>,
@@ -596,34 +779,21 @@ impl Stream {
         if !RING.with(|cell| cell.borrow().is_some()) {
             return Ok(Stream::Plain(tcp));
         }
-        let fd = tcp.into_std()?.into_raw_fd();
-        let ringed = RING.with(|cell| {
+        // Still non-blocking, which its reads and writes count on.
+        let tcp = tcp.into_std()?;
+        Ok(Stream::Ring(RING.with(|cell| {
             let mut ring = cell.borrow_mut();
             let ring = ring.as_mut().expect("looked for above");
-            let idx = match ring.free.pop() {
-                Some(idx) => {
-                    ring.slots[idx as usize].fd = fd;
-                    idx
-                }
-                None => {
-                    ring.slots.push(Slot::new(fd));
-                    (ring.slots.len() - 1) as u32
-                }
-            };
-            ring.arm(idx);
-            Ringed { idx, remote: ring.remote.clone() }
-        });
-        Ok(Stream::Ring(ringed))
+            Ringed { idx: ring.take(tcp), remote: ring.remote.clone() }
+        })))
     }
 }
 
 impl Ringed {
     fn with<T>(&self, f: impl FnOnce(&mut Ring, u32) -> T) -> io::Result<T> {
-        RING.with(|cell| {
-            match cell.borrow_mut().as_mut() {
-                Some(ring) if ring.remote.id == self.remote.id => Ok(f(ring, self.idx)),
-                _ => Err(io::Error::other("corten::uring: a connection was used off its worker's thread")),
-            }
+        RING.with(|cell| match cell.borrow_mut().as_mut() {
+            Some(ring) if ring.remote.id == self.remote.id => Ok(f(ring, self.idx)),
+            _ => Err(io::Error::other("corten::uring: a connection was used off its worker's thread")),
         })
     }
 }
@@ -637,141 +807,30 @@ fn set(slot: &mut Option<Waker>, cx: &Context<'_>) {
 
 impl AsyncRead for Ringed {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        let read = self.with(|ring, idx| {
-            let mut took = false;
-            let mut freed = false;
-            while buf.remaining() > 0 {
-                let slot = &mut ring.slots[idx as usize];
-                let Some(&(bid, len)) = slot.held.front() else { break };
-                let held = if bid == OWN {
-                    &slot.own[..len as usize]
-                } else {
-                    let (at, len) = (ring.bufs.as_ptr(), (len as usize).min(BUF_LEN));
-                    assert!(bid < BUFS);
-                    // SAFETY: inside the allocation; the kernel filled `len` bytes of it and writes
-                    // here again only once the buffer is offered back, below.
-                    unsafe { std::slice::from_raw_parts(at.add(usize::from(bid) * BUF_LEN), len) }
-                };
-                let n = buf.remaining().min(held.len() - slot.at);
-                buf.put_slice(&held[slot.at..slot.at + n]);
-                slot.at += n;
-                took = true;
-                if slot.at == len as usize {
-                    slot.held.pop_front();
-                    slot.at = 0;
-                    if bid != OWN {
-                        ring.offer(bid);
-                        freed = true;
-                    }
-                }
-            }
-            if freed {
-                ring.publish();
-            }
-            let slot = &mut ring.slots[idx as usize];
-            if took {
-                // A receive paused for what it held goes on once that has been read.
-                if slot.held.is_empty() && !slot.armed && !slot.eof && slot.rerr.is_none() {
-                    ring.arm(idx);
-                }
-                return Poll::Ready(Ok(()));
-            }
-            if let Some(error) = slot.rerr.take() {
-                return Poll::Ready(Err(io::Error::from_raw_os_error(error)));
-            }
-            if slot.eof || buf.remaining() == 0 {
-                return Poll::Ready(Ok(()));
-            }
-            set(&mut slot.reader, cx);
-            if !slot.armed {
-                ring.arm(idx);
-            }
-            Poll::Pending
-        });
-        read.unwrap_or_else(|error| Poll::Ready(Err(error)))
-    }
-}
-
-impl Ringed {
-    fn write(&self, cx: &Context<'_>, parts: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
-        let len: usize = parts.iter().map(|part| part.len()).sum();
-        let wrote = self.with(|ring, idx| {
-            let slot = &mut ring.slots[idx as usize];
-            if let Some(error) = slot.serr {
-                return Poll::Ready(Err(io::Error::from_raw_os_error(error)));
-            }
-            if len == 0 {
-                return Poll::Ready(Ok(0));
-            }
-            if slot.sending {
-                if !slot.more.is_empty() && slot.more.len() + slot.out.len() - slot.sent + len > QUEUED_MOST {
-                    set(&mut slot.writer, cx);
-                ring.sends = 0;
-                    return Poll::Pending;
-                }
-                for part in parts {
-                    slot.more.extend_from_slice(part);
-                }
-                ring.sends = 0;
-            } else {
-                slot.out.clear();
-                slot.sent = 0;
-                for part in parts {
-                    slot.out.extend_from_slice(part);
-                }
-                ring.send(idx);
-            }
-            Poll::Ready(Ok(len))
-        });
-        wrote.unwrap_or_else(|error| Poll::Ready(Err(error)))
+        self.with(|ring, idx| ring.read(idx, cx, buf)).unwrap_or_else(|error| Poll::Ready(Err(error)))
     }
 }
 
 impl AsyncWrite for Ringed {
     fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
-        self.write(cx, &[io::IoSlice::new(data)])
+        self.poll_write_vectored(cx, &[io::IoSlice::new(data)])
     }
 
     fn poll_write_vectored(self: Pin<&mut Self>, cx: &mut Context<'_>, parts: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
-        self.write(cx, parts)
+        self.with(|ring, idx| ring.write(idx, cx, parts)).unwrap_or_else(|error| Poll::Ready(Err(error)))
     }
 
     fn is_write_vectored(&self) -> bool {
         true
     }
 
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let flushed = self.with(|ring, idx| {
-            let slot = &mut ring.slots[idx as usize];
-            if let Some(error) = slot.serr {
-                return Poll::Ready(Err(io::Error::from_raw_os_error(error)));
-            }
-            if slot.blocked {
-                set(&mut slot.writer, cx);
-                ring.sends = 0;
-                return Poll::Pending;
-            }
-            Poll::Ready(Ok(()))
-        });
-        flushed.unwrap_or_else(|error| Poll::Ready(Err(error)))
+    /// Nothing is held back: what a write took is the socket's.
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
     }
 
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let shut = self.with(|ring, idx| {
-            let slot = &mut ring.slots[idx as usize];
-            if let Some(error) = slot.serr {
-                return Poll::Ready(Err(io::Error::from_raw_os_error(error)));
-            }
-            if slot.sending {
-                set(&mut slot.writer, cx);
-                ring.sends = 0;
-                return Poll::Pending;
-            }
-            // SAFETY: a plain system call on the slot's own descriptor.
-            let shut = unsafe { libc::shutdown(slot.fd, libc::SHUT_WR) };
-            Poll::Ready(if shut == 0 { Ok(()) } else { Err(io::Error::last_os_error()) })
-        });
-        shut.unwrap_or_else(|error| Poll::Ready(Err(error)))
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(self.with(|ring, idx| ring.slots[idx as usize].tcp().shutdown(Shutdown::Write)).flatten())
     }
 }
 
@@ -787,13 +846,12 @@ impl Drop for Ringed {
         if here != Ok(true) {
             // Another thread (or the ring is in use up the stack, or gone, which closed it): its
             // worker closes it at its next turn.
-            self.remote.dropped.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(self.idx);
+            self.remote.dropped.lock().unwrap_or_else(PoisonError::into_inner).push(self.idx);
             self.remote.any.store(true, Ordering::Release);
             self.remote.unpark.unpark();
         }
     }
 }
-
 impl AsyncRead for Stream {
     fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
         match self.get_mut() {
