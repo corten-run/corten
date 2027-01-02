@@ -39,6 +39,9 @@
 //! 3. when it has finished [`AHEAD`] answers (one in strict mode) since the last successful drain and flush, before
 //!    it parses the next head or asks the service for another answer.
 //!
+//! On a busy per-core worker the first of these comes after the tasks that are ready at that
+//! moment have run ([`crate::together`]).
+//!
 //! So a byte is never held while the server is idle, whatever the client sent behind the request
 //! (the rest of a pipeline, a stray CRLF, half a head), and the answers to requests that arrived
 //! together can leave together. Nothing here looks at the bytes the client has sent to decide;
@@ -3208,6 +3211,12 @@ where
                             break 'closed conn.refuse(refusal).await;
                         }
                     }
+                    // Nothing more to answer: the answers go out as the next head is waited for
+                    // ([`Conn::poll_head`]), on a busy worker among those of other connections.
+                    if !conn.out.is_empty() && conn.large.is_none() && !conn.stalled && crate::together::put_off() {
+                        crate::together::later().await;
+                        conn.waits(true);
+                    }
                     let ended = poll_fn(|cx| {
                         if R::MAY_WAIT && held.occupied() {
                             return poll_admission::<_, _, R>(&mut conn, &mut service, closing, cx)
@@ -3416,6 +3425,80 @@ where
 mod tests {
     use super::*;
 
+    /// On a per-core worker that has sent [`AT_ONCE`](crate::together::AT_ONCE) answers since it last
+    /// waited, a connection's answer goes out at the task's next poll, behind the handlers of
+    /// the connections that are ready. The first answers, and every answer on another thread, go out in
+    /// the poll that made them, and the count begins again when the worker waits.
+    #[test]
+    fn a_busy_worker_sends_the_answers_of_several_connections_together() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        use std::task::Waker;
+
+        #[derive(Clone)]
+        struct Notes(Rc<RefCell<String>>);
+        impl tower_service::Service<http::Request<Body>> for Notes {
+            type Response = http::Response<Answered>;
+            type Error = Infallible;
+            type Future = crate::watch::Answer<std::future::Ready<Result<http::Response<Body>, Infallible>>>;
+
+            fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+                Poll::Ready(Ok(()))
+            }
+
+            fn call(&mut self, _: http::Request<Body>) -> Self::Future {
+                self.0.borrow_mut().push('h');
+                let inner = std::future::ready(Ok(http::Response::new(Body::from("ok"))));
+                crate::watch::Answer { inner, watch: None, connect: false }
+            }
+        }
+
+        std::thread::spawn(|| {
+            let notes = Notes(Rc::default());
+            let stopping = AtomicBool::new(false);
+            let round = |connections: usize| {
+                let mut open: Vec<_> = (0..connections)
+                    .map(|_| {
+                        let (mut client, server) = tokio::io::duplex(1024);
+                        let mut cx = Context::from_waker(Waker::noop());
+                        let head = b"GET / HTTP/1.1\r\nhost: a\r\n\r\n";
+                        assert!(Pin::new(&mut client).poll_write(&mut cx, head).is_ready());
+                        let http = crate::app::OwnHttp1 {
+                            head: 32 * 1024,
+                            clock: false,
+                            ahead: AHEAD,
+                            closes: false,
+                            server: crate::task::Serves::NONE,
+                        };
+                        (client, Box::pin(serve(server, notes.clone(), http, None, false, &stopping)))
+                    })
+                    .collect();
+                for _ in 0..2 {
+                    for (client, serving) in &mut open {
+                        let mut cx = Context::from_waker(Waker::noop());
+                        assert!(serving.as_mut().poll(&mut cx).is_pending());
+                        let mut bytes = [0; 512];
+                        let mut read = ReadBuf::new(&mut bytes);
+                        if Pin::new(client).poll_read(&mut cx, &mut read).is_ready() {
+                            assert!(read.filled().ends_with(b"\r\n\r\nok"));
+                            notes.0.borrow_mut().push('s');
+                        }
+                    }
+                }
+                std::mem::take(&mut *notes.0.borrow_mut())
+            };
+            let at_once = crate::together::AT_ONCE as usize;
+            assert_eq!(round(at_once + 3), "hs".repeat(at_once + 3), "not a worker's thread");
+            crate::together::on_worker_thread();
+            let busy = "hs".repeat(at_once) + "hhh" + "sss";
+            assert_eq!(round(at_once + 3), busy);
+            assert_eq!(round(3), "hhhsss", "still busy");
+            crate::together::waits();
+            assert_eq!(round(at_once + 3), busy, "after a wait");
+        })
+        .join()
+        .unwrap();
+    }
     #[tokio::test]
     async fn a_closing_tcp_probe_sees_queued_bytes_before_tokio_is_notified() {
         use std::mem::MaybeUninit;

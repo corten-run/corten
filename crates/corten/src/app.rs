@@ -3892,6 +3892,8 @@ impl WorkerPool {
                             // `corten::time::sleep` queues its waits made under this runtime on
                             // this worker's own timer, which starts at the worker's first wait.
                             crate::time::on_worker_thread(runtime.handle());
+                            #[cfg(target_os = "linux")]
+                            crate::together::on_worker_thread();
                             if ready.send(Ok(runtime.handle().clone())).is_ok() {
                                 runtime.block_on(async {
                                     let _ = stop.wait_for(|&stop| stop).await;
