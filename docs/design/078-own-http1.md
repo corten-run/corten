@@ -122,6 +122,20 @@ had brought it below hyper's. The current fairness bound is two body pieces per 
 body end not counted as a piece. A piece also takes in the small chunks already read behind it,
 up to `GATHER`, 64 bytes counted with their framing, and then fills the poll's count by itself.
 
+**Growing the answer buffer.** When a copied piece does not fit, reserve for the new length
+or twice the bytes already buffered, whichever is larger, rounding up to 256 bytes.
+Leave the chunk ending out of the reservation to keep ordinary copies cheap, even though
+appending those last two or seven bytes can double the buffer at a rounding boundary.
+Cap the doubling at `OUT_KEPT` (16 KiB) so that `rest` need not free a buffer
+that body pieces grew for a batch that fits. An answer's head is still written through
+`Vec`, whose own doubling can pass 16 KiB and lose the buffer of some batches that fit. With a 310-byte head the 5,880- and 5,984-byte Marketplace
+replies both fit in 6,400 bytes. Doubling the previous answer's room took 12,380 instead.
+
+`FLUSH_AT` bounds **unsent** bytes before the next piece, not the length of the vector.
+A partial write can leave a sent prefix shorter than `FLUSH_AT` until `poll_out` drains it.
+Once the buffered length reaches 16 KiB, grow to room for two flushes or the actual need,
+whichever is larger. Small pieces then reach the flush without growing every 256 bytes.
+
 **Idle connections.** A connection that has waited for a request past `FREE_AFTER`, 6 seconds,
 frees its two buffers where nothing is unread or unsent. The clock thread marks it, so a kept
 request pays only for a look at the mark. Per-thread lists of freed buffers were rejected:
@@ -170,7 +184,11 @@ does not always: by the counts above, losing `poll_body`'s attribute adds 27 ins
 holds the run history, including superseded experiments, exact seed traces and per-pull
 measurements.
 
-Stands on: measured (the hosted Request Cost comparison at `3064be1fda`: fewer
+Stands on: measured (at `200d049db6`, model one pass from each of the 500 starting
+positions in `bench/marketplace/fixtures.mjs`, with a 310-byte head and 1 KiB to start.
+Of powers of two from 64 to 4,096 bytes, 256 was the smallest rounding with one growth
+in every pass: 500 growths in all against 635 at 128 bytes);
+measured (the hosted Request Cost comparison at `3064be1fda`: fewer
 instructions in `get`, `post`, `pipeline` and `close`, fewer allocations in `get`, and
 fewer live bytes over 5,000 idle connections); measured (the earlier dedicated-host
 placement run at `4614847263`: `post` and `switch` cost fewer cycles, and that run had no
@@ -275,7 +293,9 @@ that comes back after the mark, and the few instructions a kept request pays to 
 and work that every new connection pays, set against work that only a connection back after
 six idle seconds saves, which decided against the thread's lists).
 
-Revisit when: an app needs CONNECT across HTTP versions or the differential gate finds a
+Revisit when: any rotation of those 500 replies needs more than one growth, or the
+one-byte unframed stream needs more than five growths before a flush;
+an app needs CONNECT across HTTP versions or the differential gate finds a
 different tunnel boundary; an app is found to rely on a handler's own `101` where the client
 offered no switch (the looser rule is weighed again for App and standalone at once); a tunnel's
 handler needs something that its `Connect` and a reader of the head cannot give it; the
@@ -369,7 +389,8 @@ read, or the tick its clear is checked against (the look without a waker, which 
 without a waker that clears readiness after a short read (use it instead); an app is found
 to need the plain look on a kqueue platform (read Tokio's guard there and measure it).
 
-Last checked: 2026-12-29, RFC 9110 section 7.8 for the one rule for a `101`, as built at
+Last checked: 2027-01-02, answer-buffer rounding over the Marketplace fixture at
+`200d049db6`; 2026-12-29, RFC 9110 section 7.8 for the one rule for a `101`, as built at
 `733793ce7e`; 2026-12-29, an offer that nothing takes, counted at `3fd35f1782`; 2026-12-26, the
 two always-inlined reads at `b955dc5a11`, each attribute alone,
 the cost by function and the sizes at `d639d3f344`, and how long a `live_watch` stream
