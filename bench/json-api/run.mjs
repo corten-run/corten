@@ -97,6 +97,24 @@ export async function run(args) {
   const previous = { ids: new Set(), reads: {}, lives: {}, workers: {}, end: Date.parse(summary.startedAt) };
   const argsFor = (name, profile, imageId) => c.appArgs({ name, profile, imageId, network, upstream: `http://${upstreams[profile.payload].name}:8080`, fixtures: fixtureDirs[profile.payload], cpus });
 
+  async function prime(payload) {
+    const upstream = upstreams[payload], k6 = `${runId}-prime`, seconds = 5, vus = 64;
+    const before = (await upstreamSnapshot(payload)).upstreamControl;
+    log(`Untimed upstream priming: ${payload}, ${seconds}s at ${vus} users`);
+    await phaseCapture.withPhaseCleanup(() => own(["run", "--network", network, ...cpus.load.args, "--memory", "2g", ...mount,
+      summary.tools.k6.imageId, "run", "--quiet", "--no-usage-report", "-e", `DURATION=${seconds}s`, "-e", `BASE=http://${upstream.name}:8080`,
+      "-e", `VUS=${vus}`, "-e", "MODE=prime", "-e", `PAYLOAD=${payload}`, "/bench/json-api/load.js"], k6),
+    () => remove(k6), cleanupFailure(k6));
+    const primed = (await upstreamSnapshot(payload)).upstreamControl;
+    const response = await fetch(`${upstream.url}/__${c.payloads[payload].path}/control`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: "{}", redirect: "manual", signal: AbortSignal.timeout(5000) });
+    assert.equal(response.status, 200);
+    const reset = await response.json();
+    summary.untimedPriming[payload] = { seconds, vus, workerReads: evidence.verifyPriming(before, primed, reset) };
+    save();
+    return reset;
+  }
+
   async function cold(name, profile, image, expected, path) {
     const probe = `${name}-probe`;
     const upstreamBefore = await upstreamSnapshot(profile.payload);
@@ -256,12 +274,15 @@ export async function run(args) {
         summary.checksPassed = qualified; save();
         if (!qualified) log("Full JSON matrix unqualified: no timing runs will start; all selected rows retained.");
         else if (!options.checkOnly) {
-          previous.end = Date.now();
+          summary.untimedPriming = {};
           // Every timed case, also the one after a failed first case, must find these same upstreams.
           for (const payload of group.payloads) {
+            const reset = await prime(payload);
             previous.lives[payload] = production.life(await inspect(upstreams[payload].name));
             previous.workers[payload] = { control: (await upstreamSnapshot(payload)).upstreamControl };
+            assert.deepEqual(previous.workers[payload].control, reset, "upstream changed after priming reset");
           }
+          previous.end = Date.now();
           await own(["run", "-d", "--network", "none", "--cpus", "1", ...(probeCpus.cpuset ? ["--cpuset-cpus", probeCpus.cpuset] : []), "--memory", "128m", "--cgroupns=host",
             "-v", "/sys/fs/cgroup:/sys/fs/cgroup:ro", ...mount, summary.tools.node.imageId, "node", "-e", "setInterval(() => {}, 1000)"], cpuName);
         }

@@ -18,6 +18,20 @@ function verifyEmptyReset(body) {
   return ids;
 }
 
+export function verifyPriming(before, primed, reset) {
+  const ids = verifyEmptyReset(before);
+  assert.deepEqual(verifyWorkerReset(primed), ids, "upstream changed during priming");
+  assert.equal(primed.epoch, before.epoch, "upstream reset during priming");
+  const reads = primed.workers.map(w => {
+    const count = upstreamReadDelta({ before: {}, after: w.requests });
+    assert.ok(count > 0 && successfulUpstream(w, w.requests), "each upstream worker must complete priming reads");
+    return count;
+  });
+  assert.deepEqual(verifyEmptyReset(reset), ids, "upstream changed after priming");
+  assert.equal(reset.epoch, before.epoch + 1, "missing upstream reset after priming");
+  return reads;
+}
+
 // The configuration digest the upstream answers for a control body (bench/json-api/upstream.mjs).
 function controlConfiguration({ record, pretty, status = 200 }) {
   const override = record ? { id: record.id, body: JSON.stringify(record, null, pretty ? 2 : undefined) } : null;

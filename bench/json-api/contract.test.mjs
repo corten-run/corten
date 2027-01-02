@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { runInNewContext } from "node:vm";
 import test from "node:test";
 import { definition, selectedApps } from "../workloads/registry.mjs";
 import { appArgs, buildPlan, cpuSettings, descriptor, loadConfig, parseArgs, route, runtimeContext, runtimeReceipt, scheduledProducerSchema, summarizeResourceWindow, timingPlan, verifyRuntime } from "./contract.mjs";
@@ -120,6 +121,21 @@ test("timing plan covers every native app, payload and source without any HTML t
   const load = readFileSync(join(here, "load.js"), "utf8");
   assert.ok(load.includes('"/api/catalog/record_"') && load.includes('"/api/marketplace/item_"'));
   assert.ok(!/browser|text\/html|FormData/.test(load));
+});
+
+test("only untimed priming sends the JSON load directly to the payload's upstream", () => {
+  const source = readFileSync(join(here, "load.js"), "utf8")
+    .replace('import http from "k6/http";', "").replace('import { check } from "k6";', "")
+    .replace("export default function ()", "function iteration()").replaceAll("export ", "");
+  for (const [payload, path, id] of [["catalog-v1", "catalog", "record_1"], ["marketplace-v2", "marketplace", "item_1"]]) {
+    for (const mode of ["prime", "fixed", "closed"]) {
+      const url = runInNewContext(`${source}\niteration()`, {
+        __ENV: { PAYLOAD: payload, BASE: "http://target", MODE: mode, VUS: "64", DURATION: "5s" },
+        Math: { random: () => 0, pow: Math.pow, floor: Math.floor }, http: { get: (url) => url }, check() {},
+      });
+      assert.equal(url, mode === "prime" ? `http://target/${path}/records/${id}` : `http://target/api/${path}/${id}`);
+    }
+  }
 });
 
 test("opt-in pacing changes only API warmup, not the timed phases or the fixture warmup", () => {

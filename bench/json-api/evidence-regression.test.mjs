@@ -8,9 +8,28 @@ import { join } from "node:path";
 import { catalogServer } from "../catalog/upstream.mjs";
 import { marketplaceServer } from "../marketplace/upstream.mjs";
 import { descriptor, loadConfig, participantReceipt, payloads, runtimeContext, runtimeReceipt } from "./contract.mjs";
-import { functionalVerifier } from "./evidence.mjs";
+import { functionalVerifier, verifyPriming } from "./evidence.mjs";
 import { captureJson } from "./check.mjs";
-import { functional, observations, result, runtimeInfo } from "./test-fixtures.mjs";
+import { functional, observations, result, runtimeInfo, workerControl } from "./test-fixtures.mjs";
+
+test("priming must reach both workers and reset the same pair before the first cold probe", () => {
+  const before = workerControl({ epoch: 8 }), reset = workerControl({ epoch: 9 });
+  const one = workerControl({ epoch: 8, requests: { record_1: 3 }, completed: { 200: 3 } });
+  const both = structuredClone(one);
+  both.requests = { record_1: 5 };
+  Object.assign(both.workers[1], { requests: { record_1: 2 }, completed: { 200: 2 } });
+  assert.deepEqual(verifyPriming(before, both, reset), [3, 2]);
+  assert.throws(() => verifyPriming(before, one, reset), /each upstream worker/);
+  assert.throws(() => verifyPriming(one, both, reset), /not empty/);
+  assert.throws(() => verifyPriming(before, both, one), /not empty/);
+  assert.throws(() => verifyPriming(before, both, before), /missing upstream reset/);
+  assert.throws(() => verifyPriming(workerControl({ epoch: 7 }), both, reset), /reset during priming/);
+  const replacement = structuredClone(reset);
+  replacement.workers[0].identity.pid = 42;
+  assert.throws(() => verifyPriming(before, both, replacement), /changed after priming/);
+  both.workers[1].completed = { 200: 1 };
+  assert.throws(() => verifyPriming(before, both, reset), /each upstream worker/);
+});
 
 test("prepared functional replay preserves exact, reformatted and typed complete-record checks", () => {
   for (const profile of descriptor().cases) {

@@ -88,6 +88,16 @@ Each payload uses [Catalog's fixed pair of Node workers](../catalog/README.md#fi
 and coordinator inside that same upstream budget. No extra runner flag is needed.
 Low app utilization or a busy upstream can limit throughput, not establish app capacity.
 
+After all functional checks pass and before the first cold probe, k6 reads each
+payload's upstream directly for five seconds with 64 users, once per pair. This
+untimed load warms both workers before any app has to supply sustained traffic.
+The low-rate API warmup and fixed traffic alone can leave one worker cold. The
+runner records the duration, users and completed reads per worker in
+`summary.untimedPriming`. Both workers must serve reads, finish every read with
+200 and return empty counters in the next epoch on the same processes. No app
+is running during priming. It adds ten seconds of load plus container overhead,
+not a measured phase or a change to the 80% per-worker limit. Check-only runs skip it.
+
 #### Remote c-32 load placement
 
 The preserved r93 c-16 fixture warmups for Corten and axum reached k6 CPU upper
