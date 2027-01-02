@@ -1,10 +1,10 @@
 {
   "group": "localized-marketplace",
-  "commit": "c996d50ee7c0e63e1b0500f2c9967fac0bd16b9d",
+  "commit": "60ecb29397a446f84837365905506401400633c6",
   "size": "c-8",
   "region": "sfo2",
-  "startedAt": "2027-01-01T05:04:28Z",
+  "startedAt": "2027-01-02T05:06:44Z",
   "exitCode": 0,
-  "cpuModel": "Intel(R) Xeon(R) Platinum 8280 CPU @ 2.70GHz",
+  "cpuModel": "Intel(R) Xeon(R) Platinum 8168 CPU @ 2.70GHz",
   "architecture": "x86_64"
 }

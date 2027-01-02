@@ -57,7 +57,8 @@ pub struct Group {
 
 const SHARED_RUN: Run = Run { measures: "", commit: "2c95a9b3685a", date: "2026-12-20", host: "c-8" };
 /// The nightly run the speed groups' latest results come from.
-const NIGHTLY_RUN: Run = Run { measures: "", commit: "c996d50ee7c0", date: "2027-01-01", host: "c-8" };
+const NIGHTLY_RUN: Run = Run { measures: "", commit: "60ecb29397a4", date: "2027-01-02", host: "c-8" };
+const JSON_API_RUN: Run = Run { measures: "", commit: "c996d50ee7c0", date: "2027-01-01", host: "c-32" };
 /// Recoverable Live is a weekly group and remains on its last run.
 const RECOVERABLE_RUN: Run = Run { measures: "", commit: "ba28a7d6c1c4", date: "2026-12-22", host: "c-8" };
 /// Fullstack Browser is the weekly group and remains on its last run.
@@ -68,13 +69,13 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::CatalogPage,
         name: "Catalog Page",
         run: Run { measures: "Lean HTML rendering from memory and an HTTP upstream", host: "c-32", ..NIGHTLY_RUN },
-        corten: "At 64 users, 43,856 successful requests a second from memory and 13,257 over HTTP, ahead of axum + Maud's 37,313 and 12,430. FastAPI timed out over HTTP at 256 users, so the report is not a complete baseline.",
+        corten: "At 64 users, 43,602 successful requests a second from memory and 13,257 over HTTP, ahead of axum + Maud's 38,135 and 12,260. FastAPI timed out over HTTP at 256 users, so the report is not a complete baseline.",
     },
     Group {
         workload: Workload::LocalizedMarketplace,
         name: "Localized Marketplace",
         run: Run { measures: "Localized HTML and neutral JSON under production load", ..NIGHTLY_RUN },
-        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 9,863 against Topcoat's 2,395, HTML over HTTP 4,307 against Topcoat's 1,835, JSON from memory 20,726 against ASP.NET's 6,620, JSON over HTTP 7,367 against ASP.NET's 3,153. Failed a load profile: none.",
+        corten: "At 64 users with a browser's Accept-Encoding, the highest median requests a second in all four cases: HTML from memory 9,943 against Topcoat's 2,215, HTML over HTTP 4,014 against Topcoat's 1,712, JSON from memory 18,785 against ASP.NET's 6,462, JSON over HTTP 6,530 against ASP.NET's 3,075. Failed a load profile: none.",
     },
     Group {
         workload: Workload::Hardening,
@@ -85,7 +86,7 @@ pub const GROUPS: [Group; 9] = [
     Group {
         workload: Workload::JsonApi,
         name: "JSON API",
-        run: Run { measures: "JSON API throughput, request latency, and server cost", host: "c-32", ..NIGHTLY_RUN },
+        run: Run { measures: "JSON API throughput, request latency, and server cost", ..JSON_API_RUN },
         corten: "At 64 users, the highest requests a second in all four cases: from memory, catalog-v1 58,230 requests a second against ntex's 50,704 and marketplace-v2 48,866 against ntex's 38,101; over an HTTP upstream, catalog-v1 20,078 against axum + Maud's 17,921 and marketplace-v2 14,093 against axum + Maud's 10,580. No app had a failed request.",
     },
     Group {
@@ -104,13 +105,13 @@ pub const GROUPS: [Group; 9] = [
         workload: Workload::ClientHeavy,
         name: "Client Heavy",
         run: Run { measures: "Mounting and updating interactive browser screens", ..NIGHTLY_RUN },
-        corten: "Corten created 1000 rows in 61.5 ms against Solid's 64.3 ms. Corten's mount-ready time was 33.9 ms against React's 44.0 ms. Three samples per adapter, not a ranking.",
+        corten: "Corten created 1000 rows in 61.5 ms against Solid's 63.2 ms. Corten's mount-ready time was 30.4 ms against React's 43.1 ms. Three samples per adapter, not a ranking.",
     },
     Group {
         workload: Workload::LiveDelivery,
         name: "Live Delivery",
         run: Run { measures: "Updates to 1,000 and 10,000 clients, and every client reconnecting at once", ..NIGHTLY_RUN },
-        corten: "With 10,000 clients on one core, 99,858 updates delivered a second of the 100,000 sent, with median p99 delay of 234.4 ms (Leptos 271.0; Gin 558.0), and 114 MiB (Drogon 122). When every client dropped at once, all were back in 2,048 ms with nothing missed (Leptos 2,312 ms). These are medians of five passes; overlapping ranges are not rankings.",
+        corten: "With 10,000 clients on one core, 99,950 updates delivered a second of the 100,000 sent, with median p99 delay of 183.8 ms (Leptos 257.9; Gin 493.9), and 115 MiB (Drogon 122). When every client dropped at once, all were back in 1,996 ms with nothing missed (Leptos 2,249 ms). These are medians of five passes; overlapping ranges are not rankings.",
     },
     Group {
         workload: Workload::RecoverableLive,
