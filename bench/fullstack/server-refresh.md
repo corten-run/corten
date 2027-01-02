@@ -5,6 +5,17 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Client Heavy Svelte, 2027-01-02
+
+Client Heavy takes Svelte 5.63.0 to
+[5.64.0](https://github.com/sveltejs/svelte/releases/tag/svelte%405.64.0), published
+December 30 at 13:57:52 UTC. Unlike the container-only SvelteKit app, Client Heavy installs
+its compiler and runtime on the host, so it kept the [three-day wait](../../CONTRIBUTING.md#waiting-period).
+The lock drops aria-query and axobject-query and adds no package or install script.
+
+Vue stays at 3.5.48 until 3.5.49 clears the wait on January 4 at 01:39 UTC. The Babel packages
+stay on 7. The new Svelte input applies to future builds, not the published measurements.
+
 ## Proa, Leptos, ntex and Rust locks, 2027-01-02
 
 These seven [comparison apps](../../CONTRIBUTING.md#comparison-apps) take new releases without
