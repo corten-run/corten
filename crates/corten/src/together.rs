@@ -7,10 +7,11 @@
 //! handler, and those of a send, stay in the CPU's caches from one to the next.
 //!
 //! The first [`RUN`] answers after the worker has waited are sent at once: a worker with little to do
-//! has no run of sends to gain from. So are those behind a run that took longer than [`QUICK`]: where
-//! handlers compute for long, an answer would wait behind them for a gain too small to see. An
-//! answer that is put off waits for tasks that are ready, never for time to pass or for the
-//! worker to be idle.
+//! has no run of sends to gain from. So are all of them until [`STREAK`] runs have each taken no longer than
+//! [`QUICK`] since one that did: an answer does not wait behind handlers that compute for long, and a
+//! worker whose handlers sometimes do does not change its ways from run to run, which would make some
+//! answers wait for two rounds of its tasks where the others wait for one. An answer that is put off waits
+//! for tasks that are ready, never for time to pass or for the worker to be idle.
 //!
 //! Only on a worker of `per_core` ([`on_worker_thread`]), whose connections stay on its thread.
 use std::cell::Cell;
@@ -21,7 +22,10 @@ use std::time::{Duration, Instant};
 
 /// How many answers a worker counts before it decides about as many more.
 pub(crate) const RUN: u32 = 16;
-/// The longest a run may take for the next one to be sent together: 31 microseconds an answer.
+/// How many quick runs in a row come before one that is sent together: a few milliseconds of a
+/// busy worker's time.
+pub(crate) const STREAK: u32 = 32;
+/// The longest a quick run takes: 31 microseconds an answer.
 /// A small answer takes about half of that, its handler, its system calls and the network's work
 /// on the same CPU included.
 pub(crate) const QUICK: Duration = Duration::from_micros(500);
@@ -34,9 +38,9 @@ struct Worker {
     began: Option<Instant>,
     /// This run's answers are put off.
     together: bool,
+    /// Quick runs since the last slow one, as many as [`STREAK`]. A wait leaves it as it is.
+    quick: u32,
 }
-
-const WAITED: Worker = Worker { left: 0, began: None, together: false };
 
 thread_local! {
     /// `None` on a thread that is no worker of `per_core`.
@@ -49,14 +53,14 @@ thread_local! {
 /// Marks the calling thread as a per-core worker's.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn on_worker_thread() {
-    WORKER.set(Some(WAITED));
+    WORKER.set(Some(Worker { left: 0, began: None, together: false, quick: 0 }));
 }
 
 /// This thread's runtime has no task ready and is about to wait.
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn waits() {
-    if WORKER.get().is_some() {
-        WORKER.set(Some(WAITED));
+    if let Some(worker) = WORKER.get() {
+        WORKER.set(Some(Worker { left: 0, began: None, together: false, ..worker }));
     }
 }
 
@@ -67,12 +71,13 @@ pub(crate) fn put_off() -> bool {
     let Some(mut worker) = WORKER.get() else { return false };
     if worker.left == 0 {
         let now = Instant::now();
-        worker.together = worker.began.is_some_and(|began| {
+        if let Some(began) = worker.began {
             let took = now.duration_since(began);
             #[cfg(test)]
             let took = TAKES.get().unwrap_or(took);
-            took <= QUICK
-        });
+            worker.quick = if took <= QUICK { (worker.quick + 1).min(STREAK) } else { 0 };
+            worker.together = worker.quick == STREAK;
+        }
         worker.began = Some(now);
         worker.left = RUN;
     }

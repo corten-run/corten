@@ -3425,10 +3425,10 @@ where
 mod tests {
     use super::*;
 
-    /// On a per-core worker whose last [`RUN`](crate::together::RUN) answers came quickly, a
-    /// connection's answer goes out at the task's next poll, behind the handlers of the connections
-    /// that are ready. The first run after the worker has waited, one behind a slow run, and every answer on
-    /// another thread go out in the poll that made them.
+    /// On a per-core worker whose last [`STREAK`](crate::together::STREAK) runs of answers came
+    /// quickly, a connection's answer goes out at the task's next poll, behind the handlers of the
+    /// connections that are ready. The first run after the worker has waited, those less than a streak behind
+    /// a slow run, and every answer on another thread go out in the poll that made them.
     #[test]
     fn a_busy_worker_sends_the_answers_of_several_connections_together() {
         use std::cell::RefCell;
@@ -3487,22 +3487,22 @@ mod tests {
                 }
                 std::mem::take(&mut *notes.0.borrow_mut())
             };
-            use crate::together::{on_worker_thread, waits, QUICK, RUN, TAKES};
-            let run = RUN as usize;
+            use crate::together::{on_worker_thread, waits, QUICK, RUN, STREAK, TAKES};
+            let (run, streak) = (RUN as usize, (RUN * STREAK) as usize);
             TAKES.set(Some(QUICK));
             assert_eq!(round(run + 3), "hs".repeat(run + 3), "not a worker's thread");
             on_worker_thread();
-            let busy = "hs".repeat(run) + "hhh" + "sss";
-            assert_eq!(round(run + 3), busy);
+            assert_eq!(round(streak + 3), "hs".repeat(streak) + "hhh" + "sss");
             assert_eq!(round(3), "hhhsss", "still busy");
             waits();
-            assert_eq!(round(run + 3), busy, "after a wait");
+            assert_eq!(round(run + 3), "hs".repeat(run) + "hhh" + "sss", "after a wait");
             // The run now under way was decided when it began; the next ones are behind slow runs.
             TAKES.set(Some(QUICK + Duration::from_nanos(1)));
             assert_eq!(round(run - 3), "h".repeat(run - 3) + &"s".repeat(run - 3));
             assert_eq!(round(2 * run), "hs".repeat(2 * run), "behind slow handlers");
             TAKES.set(Some(QUICK));
-            assert_eq!(round(3), "hhhsss", "quick again");
+            assert_eq!(round(streak), "hs".repeat(streak), "quick again, but not for long enough");
+            assert_eq!(round(3), "hhhsss", "quick for long enough");
         })
         .join()
         .unwrap();
