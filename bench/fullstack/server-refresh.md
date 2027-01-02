@@ -5,6 +5,46 @@ inputs, not performance measurements or changes to published baselines. Worker
 counts, native transports and benchmark gates stay unchanged. The refresh includes
 native Rails, Phoenix and Laravel marketplace alerts and correctness repairs.
 
+## Client Heavy Svelte, 2027-01-02
+
+Client Heavy takes Svelte 5.63.0 to
+[5.64.0](https://github.com/sveltejs/svelte/releases/tag/svelte%405.64.0), published
+December 30 at 13:57:52 UTC. Unlike the container-only SvelteKit app, Client Heavy installs
+its compiler and runtime on the host, so it kept the [three-day wait](../../CONTRIBUTING.md#waiting-period).
+The lock drops aria-query and axobject-query and adds no package or install script.
+
+Vue stays at 3.5.48 until 3.5.49 clears the wait on January 4 at 01:39 UTC. The Babel packages
+stay on 7. The new Svelte input applies to future builds, not the published measurements.
+
+## Proa, Leptos, ntex and Rust locks, 2027-01-02
+
+These seven [comparison apps](../../CONTRIBUTING.md#comparison-apps) take new releases without
+the three-day wait. Publication times are UTC.
+
+- **Proa** 0.4.8 to [0.4.9](https://github.com/proa-labs/proa/releases/tag/proa-v0.4.9), including
+  core, macros, stream, framework core and the Axum adapter. rsjs and rsjs_macros move from
+  0.4.3 to 0.4.4, and rsjs_ir, rsjs_transport and rsjs_web from 0.4.2 to 0.4.4 (January 2,
+  03:21 to 03:26). Catalog uses synchronous rendering, not independent Suspense sections.
+- **Leptos** 0.8.23 to [0.8.24](https://github.com/leptos-rs/leptos/releases/tag/v0.8.24) in
+  Fullstack and Live, with leptos_integration_utils 0.8.10, reactive_graph 0.2.17 and
+  reactive_stores_macro 0.4.5 (January 1, 15:05 to 15:11). The macro now uses the locked
+  syn 3 instead of syn 2. Live reports the new version at configuration and in its inventory.
+- **ntex** stays at 4.13.5. Its lock takes [ntex-io 4.12.0](https://crates.io/crates/ntex-io/4.12.0),
+  ntex-net 4.16.0, ntex-dispatcher 4.8.0, ntex-error 3.2.0, ntex-bytes 1.18.2 and ntex-rt 4.12.2
+  (January 2, 09:28 to 09:45), plus cc 1.17.0 and find-msvc-tools 0.1.19 (January 1, 14:38).
+  ntex-error adds a direct dependency on the existing pin-project-lite. ntex-net and ntex-rt
+  switch to the locked windows-sys 0.101.0.
+- All but axum + Maud take thiserror and thiserror-impl 2.0.32 (January 2, 06:29).
+  axum + Maud, Fullstack Leptos and both Topcoat apps take brotli-decompressor 6.4.3
+  (January 1, 21:06).
+
+Still held: leptos_axum 0.8.10 needs tower-http 0.6, Axum 0.8.9 pins matchit 0.8.4,
+and Live Topcoat and topcoat-core 0.12.1 require base64 0.22. crypto-common 0.1.7 pins
+generic-array 0.14.7 and Proa's oxc_allocator 0.160.0 pins allocator-api2 0.2.21.
+
+No package enters or leaves the locks. These are future build inputs, not new measurements.
+Published results keep their measured versions.
+
 ## Proa, FastAPI, Astro, Vue, bootsnap and Rust locks, 2027-01-01
 
 These [comparison apps](../../CONTRIBUTING.md#comparison-apps) take the releases available on

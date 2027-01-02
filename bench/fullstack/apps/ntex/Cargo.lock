@@ -187,9 +187,9 @@ checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
 
 [[package]]
 name = "cc"
-version = "1.16.0"
+version = "1.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
+checksum = "355a626255fbe048b67062f9259b69c73477cf818a1e6a2d106bc5a02759bf6d"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -423,9 +423,9 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.18"
+version = "0.1.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
+checksum = "0d1b9ec354a411fa7d951de8ee54c378126d56a67bb89840242de8472ee9322c"
 
 [[package]]
 name = "flate2"
@@ -988,9 +988,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-bytes"
-version = "1.18.1"
+version = "1.18.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d45eb65dd12b423b6aa05c6523921a278805df647b6d2eeaa65de73fee272948"
+checksum = "a3a2f9b03e20c1f1cd7651b091f46e92cdeacf500e68d0bf65fffced1e881eca"
 dependencies = [
  "bytes",
  "serde",
@@ -1008,9 +1008,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-dispatcher"
-version = "4.7.0"
+version = "4.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc5a7842ca63f3a1f82472183e03cc6160a5f746a656344a96837cdbffa89e81"
+checksum = "d27cbe710122d9d11b3a8e056220b946ae1561d5beae18e74d1915acbfa5d5e4"
 dependencies = [
  "log",
  "ntex-codec",
@@ -1021,13 +1021,14 @@ dependencies = [
 
 [[package]]
 name = "ntex-error"
-version = "3.1.0"
+version = "3.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a5084e8e0fd1987da4222b70d882805cf07aa0e33cae247efe853ae7b7089231"
+checksum = "16260b3a9dcef58722b4751249555066cd1ebcb122405604ac19ce6fe8b1c5cd"
 dependencies = [
  "backtrace",
  "foldhash",
  "ntex-bytes",
+ "pin-project-lite",
  "thiserror",
 ]
 
@@ -1082,9 +1083,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-io"
-version = "4.11.1"
+version = "4.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e87a85ae6257672c9ff621ff7c093e043a950e74cff0a715fb942583ac0b9217"
+checksum = "7a9c82198b97e4c41d23402437b9e93bec66fb31c2ec33d953da83bf49febae2"
 dependencies = [
  "bitflags",
  "log",
@@ -1123,9 +1124,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-net"
-version = "4.15.3"
+version = "4.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a7273aceb677b0ddbb7cb0ec9bb4d9a9ce48835bd49c9d6399f6d9722f75e5b7"
+checksum = "ebb305f36dea3ac2cda639140aaf9d0bae93dd4ccde442f0ea91856be3c1ab52"
 dependencies = [
  "bitflags",
  "cfg-if",
@@ -1146,7 +1147,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "urly",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1178,9 +1179,9 @@ dependencies = [
 
 [[package]]
 name = "ntex-rt"
-version = "4.12.1"
+version = "4.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fc91d05a264987a6ba26a26555f0abab40494d01c2d12c2b82711850f73c1484"
+checksum = "c9bbac5724cca8618c4d807645d90d48138968f0befcb113eb527434da5f80b9"
 dependencies = [
  "async-channel",
  "atomic-waker",
@@ -1201,7 +1202,7 @@ dependencies = [
  "signal-hook",
  "slab",
  "tokio",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1826,18 +1827,18 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.30"
+version = "2.0.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e72bd5725cd8a3a56d81a92de131c7ee547b4197a9936e3002faa58f2ab4fbf9"
+checksum = "9e8694ddce8283bcba300341399ee0ec1700ca7765170f9b03f85e5ec829a35c"
 dependencies = [
  "thiserror-impl",
 ]
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.30"
+version = "2.0.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8ae202eebd806adbad2b4f062a93543f8994f95f6fb710b3a6a57b4b1a3f6b38"
+checksum = "dfb610aeb9fc84e5366be6490386efb0ea1525a3a194ddb143c6b2bfe6478a79"
 dependencies = [
  "proc-macro2",
  "quote",
