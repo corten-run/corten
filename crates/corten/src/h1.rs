@@ -814,18 +814,16 @@ struct Out(Vec<u8>);
 
 impl Out {
     #[inline(always)]
-    fn copy_piece(&mut self, piece: &[u8], after: &[u8]) {
+    fn copy_piece(&mut self, piece: &[u8]) {
         let len = self.len();
-        let added = piece.len();
-        if added > self.capacity() - len {
+        if piece.len() > self.capacity() - len {
             // Don't grow a batch that fits past what rest keeps. A partial write can
             // leave a sent prefix in front of another flush's worth of small pieces.
             let growth = if len < OUT_KEPT { (2 * len).min(OUT_KEPT) } else { 2 * OUT_KEPT };
-            let room = (len + added + after.len()).max(growth).next_multiple_of(256);
+            let room = (len + piece.len()).max(growth).next_multiple_of(256);
             self.reserve_exact(room - len);
         }
         self.extend_from_slice(piece);
-        self.extend_from_slice(after);
     }
 }
 
@@ -2531,7 +2529,7 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
             {
                 #[cfg(test)]
                 PLANNED_COPIES.set(PLANNED_COPIES.get() + 1);
-                self.out.copy_piece(content, b"");
+                self.out.copy_piece(content);
                 Ok((Coding::Length(0), last))
             }
             written => written,
@@ -2552,7 +2550,8 @@ impl<I: AsyncRead + AsyncWrite + Unpin + 'static> Conn<I> {
     fn put(&mut self, piece: Bytes, after: &'static [u8]) {
         let copied = self.copied();
         if piece.len() <= copied {
-            self.out.copy_piece(&piece, after);
+            self.out.copy_piece(&piece);
+            self.out.extend_from_slice(after);
         } else {
             debug_assert!(self.large.is_none(), "a large piece goes out before the next is written");
             self.large = Some(piece);
@@ -4010,34 +4009,24 @@ mod tests {
 
     #[test]
     fn small_unframed_pieces_grow_geometrically_even_behind_a_partial_write() {
-        for sent in [0, FLUSH_AT - 1] {
-            let mut conn = Conn::new(tokio::io::duplex(64).0, 64 * 1024, None, true);
+        for (partial, piece) in [(false, b"x".as_slice()), (true, &[b'x'; 128])] {
+            let (io, _peer) = tokio::io::duplex(8192);
+            let mut conn = Conn::new(io, 64 * 1024, None, true);
             conn.lend();
-            if sent != 0 {
-                conn.out.resize(FLUSH_AT, b'h');
-                conn.sent = sent;
+            if partial {
+                // The body pauses at 12 KiB. Only 8 KiB go out before more pieces arrive.
+                conn.out.resize(12 * 1024, b'h');
+                let mut cx = Context::from_waker(std::task::Waker::noop());
+                assert!(conn.poll_out(&mut cx).is_pending());
+                assert_eq!(conn.sent, 8192);
             }
             let mut growths = 0;
             while conn.out.len() - conn.sent < FLUSH_AT {
                 let capacity = conn.out.capacity();
-                assert_eq!(conn.piece(Bytes::from_static(b"x"), false, &mut Coding::Close), None);
+                assert_eq!(conn.piece(Bytes::from_static(piece), false, &mut Coding::Close), None);
                 growths += usize::from(conn.out.capacity() != capacity);
             }
-            assert!(growths <= 5, "{growths} growths with {sent} bytes sent");
-        }
-    }
-
-    #[test]
-    fn the_chunk_suffix_fits_in_the_reservation_for_the_piece() {
-        for last in [false, true] {
-            let mut conn = Conn::new(tokio::io::duplex(64).0, 64 * 1024, None, true);
-            conn.lend();
-            conn.out.resize(200, b'h');
-            // The five-byte size line and body end exactly at the 1,280-byte boundary.
-            let body = Bytes::from_static(&[b'x'; 1075]);
-            assert_eq!(conn.piece(body, last, &mut Coding::Chunked), last.then_some(true));
-            assert_eq!(conn.out.len(), 1280 + if last { 7 } else { 2 });
-            assert_eq!(conn.out.capacity(), 1536);
+            assert!(growths <= 5, "{growths} growths with {} bytes sent", conn.sent);
         }
     }
 

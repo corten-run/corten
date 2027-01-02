@@ -123,8 +123,9 @@ body end not counted as a piece. A piece also takes in the small chunks already 
 up to `GATHER`, 64 bytes counted with their framing, and then fills the poll's count by itself.
 
 **Growing the answer buffer.** When a copied piece does not fit, reserve for the new length
-including any chunk suffix or twice the bytes already buffered, whichever is larger, rounding
-up to 256 bytes. Leave the fit test alone: if only the suffix spills, `Vec` grows as before.
+or twice the bytes already buffered, whichever is larger, rounding up to 256 bytes.
+Leave the chunk ending out of the reservation to keep ordinary copies cheap, even though
+appending those last two or seven bytes can double the buffer at a rounding boundary.
 Cap the doubling at `OUT_KEPT` (16 KiB) so that `rest` need not free a buffer
 grown for a batch that fits. With a 310-byte head the 5,880- and 5,984-byte Marketplace
 replies both fit in 6,400 bytes. Doubling the previous answer's room took 12,380 instead.
