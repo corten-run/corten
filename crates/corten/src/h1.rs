@@ -3501,12 +3501,15 @@ mod tests {
             assert_eq!(round(run - 3), "h".repeat(run - 3) + &"s".repeat(run - 3));
             assert_eq!(round(2 * run), "hs".repeat(2 * run), "behind slow handlers");
             TAKES.set(Some(QUICK));
-            assert_eq!(round(streak), "hs".repeat(streak), "quick again, but not for long enough");
+            // The last of those runs ends now, and is the first quick one.
+            let short = streak - run;
+            assert_eq!(round(short), "hs".repeat(short), "quick again, but not for long enough");
             assert_eq!(round(3), "hhhsss", "quick for long enough");
         })
         .join()
         .unwrap();
     }
+
     #[tokio::test]
     async fn a_closing_tcp_probe_sees_queued_bytes_before_tokio_is_notified() {
         use std::mem::MaybeUninit;
