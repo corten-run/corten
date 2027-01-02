@@ -134,7 +134,7 @@ async fn main() -> std::io::Result<()> {
     });
     let _ = FAR.set(tasks.collect());
     let policy = corten::security::Policy::new().without_security_headers().without_default_cache_control();
-    let app = App::new(Routes::new()).api(url::api).policy(policy).per_core();
+    let app = App::new(Routes::new()).api(url::api).policy(policy).per_core().per_core_sockets(true);
     let listeners = corten::listeners(8080).await?;
     #[cfg(feature = "hosted")]
     if std::env::var("CORTEN_EXP_LOOP").as_deref() == Ok("ring") {
