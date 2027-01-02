@@ -58,9 +58,9 @@ export async function run(args) {
   const active = new Set(), upstreams = {}, fixtureDirs = {}, mount = ["-v", `${join(repo, "bench")}:/bench:ro`];
   const write = artifacts.writer(folder);
   const inspect = async (name, cleanup = false) => JSON.parse(await docker(["inspect", name], { cleanup }))[0];
-  const own = async (args, name) => {
+  const own = (args, name, opts) => {
     active.add(name);
-    await docker([args[0], "--name", name, "--label", `${label}=${runId}`, "--label", "agent.owner=codex", "--label", `agent.task=${runId}`, ...args.slice(1)]);
+    return docker([args[0], "--name", name, "--label", `${label}=${runId}`, "--label", "agent.owner=codex", "--label", `agent.task=${runId}`, ...args.slice(1)], opts);
   };
   const remove = async (name) => {
     if (await docker(["ps", "-a", "--filter", `name=^/${name}$`, "--format", "{{.ID}}"], { cleanup: true })) {
@@ -256,15 +256,22 @@ export async function run(args) {
         summary.checksPassed = qualified; save();
         if (!qualified) log("Full JSON matrix unqualified: no timing runs will start; all selected rows retained.");
         else if (!options.checkOnly) {
-          previous.end = Date.now();
+          summary.untimedPriming = {};
           // Every timed case, also the one after a failed first case, must find these same upstreams.
           for (const payload of group.payloads) {
             previous.lives[payload] = production.life(await inspect(upstreams[payload].name));
             previous.workers[payload] = { control: (await upstreamSnapshot(payload)).upstreamControl };
           }
+          previous.end = Date.now();
           await own(["run", "-d", "--network", "none", "--cpus", "1", ...(probeCpus.cpuset ? ["--cpuset-cpus", probeCpus.cpuset] : []), "--memory", "128m", "--cgroupns=host",
             "-v", "/sys/fs/cgroup:/sys/fs/cgroup:ro", ...mount, summary.tools.node.imageId, "node", "-e", "setInterval(() => {}, 1000)"], cpuName);
         }
+      },
+      async prime(payload) {
+        log(`Untimed upstream priming: ${payload}`);
+        await matrix.primeUpstream(payload, { summary, previous, upstreams, active, network, loadArgs: cpus.load.args,
+          mount, upstreamSnapshot, inspect, own, remove, cleanupFailure });
+        save();
       },
       async measure({ app, pass, profile }) {
         const entry = summary.apps[app], expected = { ...c.identity(summary, app, profile), pass }, name = `${runId}-app`;
@@ -321,10 +328,7 @@ export async function run(args) {
         if (Object.keys(upstreams).length === group.payloads.length) {
           const reads = Object.fromEntries(await Promise.all(group.payloads.map(async (p) => [p, await apiReads(p)])));
           write("read-tail.json", { at: Date.now(), reads });
-          if (summary.checksPassed && !options.checkOnly) {
-            assert.ok(Date.now() >= previous.end, "final read precedes app teardown");
-            assert.deepEqual(reads, previous.reads, "upstream reads after final app teardown");
-          }
+          evidence.verifyTerminalReads(previous, reads);
         }
       },
       async cleanup() {

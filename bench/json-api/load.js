@@ -2,7 +2,9 @@ import http from "k6/http";
 import { check } from "k6";
 const payload = __ENV.PAYLOAD;
 if (!["catalog-v1", "marketplace-v2"].includes(payload)) throw new Error("explicit JSON payload required");
-const prefix = payload === "catalog-v1" ? "/api/catalog/record_" : "/api/marketplace/item_";
+const prefix = __ENV.MODE === "prime"
+  ? (payload === "catalog-v1" ? "/catalog/records/record_" : "/marketplace/records/item_")
+  : (payload === "catalog-v1" ? "/api/catalog/record_" : "/api/marketplace/item_");
 export const options = {
   discardResponseBodies: true,
   summaryTrendStats: ["avg", "p(50)", "p(95)", "p(99)", "max"],
