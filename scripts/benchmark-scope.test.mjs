@@ -250,17 +250,22 @@ test("the server refresh note keeps Corten, JSON and the affected apps without w
     assert.deepEqual(selectScope(allApps, [note, shared]), { apps: allApps, json: true });
 });
 
-test("only Corten consumes its Live and Marketplace Cargo locks; shared inputs still select every app", () => {
+test("only Corten consumes its Live and Marketplace Cargo manifests and locks", () => {
   for (const dir of ["bench/live/apps/corten", "bench/marketplace/corten"]) {
-    const lock = `${dir}/Cargo.lock`;
-    assert.deepEqual(selectScope(allApps, [lock]), { apps: ["corten"], json: true });
-    assert.equal(selectKernel([lock]), true);
-    assert.equal(selectEvidence([lock]), true);
-    assert.deepEqual(selectScope(allApps, [lock, "bench/fullstack/apps/rails/Gemfile.lock"]), { apps: ["corten", "rails"], json: true });
-    for (const shared of [`${dir}/Cargo.toml`, `${lock}.bak`, "bench/marketplace/corten/tests/deadline-contract.mjs"]) {
-      assert.deepEqual(selectScope(allApps, [lock, shared]), { apps: allApps, json: true });
+    for (const file of ["Cargo.toml", "Cargo.lock"]) {
+      const path = `${dir}/${file}`;
+      assert.deepEqual(selectScope(allApps, [path]), { apps: ["corten"], json: true }, path);
+      assert.equal(selectKernel([path]), true);
+      assert.equal(selectEvidence([path]), true);
+      assert.deepEqual(selectScope(allApps, [path, "bench/fullstack/apps/rails/Gemfile.lock"]), { apps: ["corten", "rails"], json: true });
+      for (const shared of [`${path}.bak`, `${dir}/src/main.rs`, "bench/marketplace/corten/tests/deadline-contract.mjs"]) {
+        assert.deepEqual(selectScope(allApps, [path, shared]), { apps: allApps, json: true }, shared);
+      }
     }
   }
+  const refresh = ["bench/catalog/corten/Cargo.toml", "bench/catalog/corten/Cargo.lock", "bench/fullstack/server-refresh.md",
+    "bench/marketplace/corten/Cargo.toml", "bench/marketplace/corten/Cargo.lock"];
+  assert.deepEqual(selectScope(allApps, refresh), { apps: ["corten"], json: true });
 });
 
 test("only the Catalog locks for Leptos and Topcoat select their Catalog adapters", () => {

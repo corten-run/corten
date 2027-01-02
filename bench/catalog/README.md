@@ -564,7 +564,7 @@ paths changed since the most recent eligible successful Catalog push run, so an 
 unchecked change can still select an app. A change to the directory of an app the matrix lists selects that app
 and the apps that share a driver it changed (`aspnet-aot` runs the JSON jobs instead), a change
 to the framework's Rust inputs (`crates`, `Cargo.toml`, `Cargo.lock`, `.cargo`, the toolchain
-files) or to `bench/catalog/corten` selects Corten. The standalone Corten Cargo locks under
+files) or to `bench/catalog/corten` selects Corten. The standalone Corten Cargo manifests and locks under
 `bench/marketplace/corten` and `bench/live/apps/corten`, and this guide
 select Corten and both JSON jobs. The standalone multicore topology checker
 (`bench/workloads/multicore/topology.mjs`) and its dedicated `multicore-topology.test.mjs`
@@ -604,7 +604,7 @@ Laravel `composer.lock`, `Dockerfile`, `README.md` and `test/inputs.mjs` under
 They do not select the Catalog harness, parity or JSON jobs; the scope job still runs.
 The corresponding locks under `bench/fullstack/apps` still select their adapters.
 Benchmark Evidence and the kernel checks still see these files. Other files under
-`bench/live` use the shared-input rule except the Corten lock listed above and
+`bench/live` use the shared-input rule except the Corten manifest and lock listed above and
 `bench/live/review.test.mjs`. That review test keeps the Catalog harness, Corten
 parity and both JSON jobs, not other adapter builds. It runs in
 `npm run check:groups:host` and still selects the kernel checks.
