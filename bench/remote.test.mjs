@@ -96,13 +96,14 @@ test("a start sent again neither runs the job twice nor clears its log", { skip:
   const here = (text) => text.replaceAll("/root/corten-bench", root);
   // The guest's own wrapper, around a stand-in for the group's setup and run.
   const [wrapper] = here(job(p)).split("set -euo pipefail\n");
-  writeFileSync(resolve(root, "job.sh"), wrapper + 'echo "ran $$"\nsleep 0.3\n');
+  writeFileSync(resolve(root, "job.sh"), wrapper + `echo ran >> ${root}/runs\necho logged\nsleep 0.3\n`);
   const start = here(transport(p, "192.0.2.10").start.at(-1));
   for (let i = 0; i < 3; i++) execFileSync("bash", ["-c", start]);
   while (!existsSync(resolve(root, "status"))) await new Promise((done) => setTimeout(done, 20));
   execFileSync("bash", ["-c", start]);
   await new Promise((done) => setTimeout(done, 200));
-  assert.match(readFileSync(resolve(root, "run.log"), "utf8"), /^ran \d+\n$/);
+  assert.equal(readFileSync(resolve(root, "runs"), "utf8"), "ran\n");
+  assert.equal(readFileSync(resolve(root, "run.log"), "utf8"), "logged\n");
   assert.match(readFileSync(resolve(root, "status"), "utf8"), /^0 /);
 });
 
