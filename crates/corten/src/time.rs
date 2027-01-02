@@ -463,9 +463,21 @@ pub(crate) fn on_worker_thread(runtime: &tokio::runtime::Handle) {
 /// wakes. Elsewhere it does nothing.
 /// PROTOTYPE (`host.rs`): this thread's loop waits for its queue itself. `waker` ends that wait.
 #[cfg(all(target_os = "linux", tokio_unstable, feature = "io-uring"))]
-pub(crate) fn on_hosted_thread(runtime: &tokio::runtime::Handle, waker: std::task::Waker) {
+pub(crate) fn on_hosted_thread(runtime: &tokio::runtime::Handle, waker: std::task::Waker) -> Hosted {
     worker::host(waker);
     worker::mark(runtime.id());
+    Hosted
+}
+
+/// Ends the thread's queue when dropped, as the end of a runtime's backstop task does elsewhere.
+#[cfg(all(target_os = "linux", tokio_unstable, feature = "io-uring"))]
+pub(crate) struct Hosted;
+
+#[cfg(all(target_os = "linux", tokio_unstable, feature = "io-uring"))]
+impl Drop for Hosted {
+    fn drop(&mut self) {
+        worker::unhost();
+    }
 }
 
 /// Ends the waits that are due. Called inside a tick.
@@ -621,6 +633,20 @@ mod worker {
     #[cfg(all(tokio_unstable, feature = "io-uring"))]
     pub(super) fn host(waker: Waker) {
         HOST.set(Some(waker));
+    }
+
+    /// The loop has ended: what still waits is woken to go on with Tokio's timer, and the queue
+    /// leaves `AWAY`.
+    #[cfg(all(tokio_unstable, feature = "io-uring"))]
+    pub(super) fn unhost() {
+        let _ = HOST.try_with(|host| host.take());
+        let mut wakers = Vec::new();
+        let _ = QUEUE.try_with(|slot| {
+            if let Some(queue) = slot.try_borrow_mut().ok().and_then(|mut slot| slot.take()) {
+                let _ = queue.close(&mut wakers);
+            }
+        });
+        wakers.into_iter().for_each(Waker::wake);
     }
 
     #[cfg(all(tokio_unstable, feature = "io-uring"))]

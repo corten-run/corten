@@ -14,6 +14,7 @@
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::io::{self, Read, Write};
+use std::mem::ManuallyDrop;
 use std::net::{Shutdown, TcpStream};
 use std::os::fd::{AsRawFd, RawFd};
 use std::pin::Pin;
@@ -124,8 +125,8 @@ impl Pages {
 
 impl Drop for Pages {
     fn drop(&mut self) {
-        // SAFETY: the mapping made in `new`, which nothing refers to any more: `Ring` leaks its
-        // pages instead where the kernel might.
+        // SAFETY: the mapping made in `new`, which nothing refers to any more: `Ring` does not
+        // drop its pages where the kernel might.
         unsafe { libc::munmap(self.at.as_ptr().cast(), self.len) };
     }
 }
@@ -208,10 +209,13 @@ struct Slot {
     /// Open while anything in flight names it.
     tcp: Option<TcpStream>,
     dropped: bool,
-    /// In flight: the receive, the poll for something to read and the poll for room.
+    /// In flight: the receive, the poll for something to read and the poll for room, which once
+    /// made goes on reporting for as long as the connection lives.
     receiving: bool,
     readable: bool,
     room: bool,
+    /// The socket took no more: nothing is written until the poll for room says it does.
+    full: bool,
     /// The receive in flight has been told to end.
     canceling: bool,
     /// The ring had no buffer: the next read is the socket's own.
@@ -246,8 +250,9 @@ struct Ring {
     uring: IoUring,
     slots: Vec<Slot>,
     free: Vec<u32>,
-    /// `None` once its pages have been left to the kernel for good.
-    bufs: Option<Bufs>,
+    /// Left mapped for good unless the kernel is known to have let go of them (`Drop`), however
+    /// the ring comes to an end.
+    bufs: ManuallyDrop<Bufs>,
     registered: bool,
     /// What did not fit the submission queue, in order.
     backlog: VecDeque<squeue::Entry>,
@@ -283,7 +288,7 @@ impl Ring {
             uring,
             slots: Vec::new(),
             free: Vec::new(),
-            bufs: Some(Bufs::new()?),
+            bufs: ManuallyDrop::new(Bufs::new()?),
             registered: false,
             backlog: VecDeque::new(),
             watched,
@@ -301,15 +306,15 @@ impl Ring {
             wakes: Vec::new(),
             done: Vec::new(),
         };
-        let entries = ring.bufs().entries().as_ptr() as u64;
+        let entries = ring.bufs.entries().as_ptr() as u64;
         // SAFETY: page-aligned pages of `BUFS` entries, unmapped only once they have been
         // unregistered (`Drop`), and left mapped for good where that fails.
         unsafe { ring.uring.submitter().register_buf_ring_with_flags(entries, BUFS, BGID, 0)? };
         ring.registered = true;
         for bid in 0..tune.bufs {
-            ring.bufs().offer(bid);
+            ring.bufs.offer(bid);
         }
-        ring.bufs().publish();
+        ring.bufs.publish();
         // From here the ring does these things and no others, whatever is written to its queue.
         ring.uring.submitter().register_restrictions(&mut [
             Restriction::sqe_op(opcode::RecvMulti::CODE),
@@ -322,10 +327,6 @@ impl Ring {
         ring.uring.submitter().register_enable_rings()?;
         ring.watch();
         Ok(ring)
-    }
-
-    fn bufs(&mut self) -> &mut Bufs {
-        self.bufs.as_mut().expect("kept until the ring is dropped")
     }
 
     fn watch(&mut self) {
@@ -416,12 +417,15 @@ impl Ring {
 
     fn poll(&mut self, idx: u32, op: u64) {
         let slot = &mut self.slots[idx as usize];
-        let (flying, events) = match op {
-            OP_ROOM => (&mut slot.room, libc::POLLOUT),
-            _ => (&mut slot.readable, libc::POLLIN | libc::POLLRDHUP),
+        // The kernel adds `POLLRDHUP` to what any poll asks for, so a poll for room made anew at each
+        // full socket would end at once, every time, for a client that has closed its side. One
+        // that stays (`multi`) reports only what changes.
+        let (flying, events, multi) = match op {
+            OP_ROOM => (&mut slot.room, libc::POLLOUT, true),
+            _ => (&mut slot.readable, libc::POLLIN, false),
         };
         assert!(!std::mem::replace(flying, true));
-        let entry = opcode::PollAdd::new(Fd(slot.tcp().as_raw_fd()), events as u32).build();
+        let entry = opcode::PollAdd::new(Fd(slot.tcp().as_raw_fd()), events as u32).multi(multi).build();
         let entry = entry.user_data(data(idx, slot.generation, op));
         self.push(entry);
     }
@@ -450,7 +454,7 @@ impl Ring {
         // Whatever else it says, a buffer it names is no longer the kernel's.
         let bid = cqueue::buffer_select(flags);
         if let Some(bid) = bid {
-            self.bufs().took(bid);
+            self.bufs.took(bid);
         }
         match op {
             OP_CANCEL => return,
@@ -484,8 +488,14 @@ impl Ring {
         // waking the task for nothing would count as progress for a write that waits.
         let ended = op == OP_RECV && (-res == libc::ECANCELED || -res == libc::EINTR);
         if op == OP_ROOM {
-            // Room, or an error the next write finds.
-            self.wakes.extend(slot.writer.take());
+            // Room, or an error the next write finds: a client that closes its side is neither.
+            if res < 0 || res & i32::from(libc::POLLOUT | libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+                slot.full = false;
+                self.wakes.extend(slot.writer.take());
+            } else if !more && !slot.dropped {
+                self.poll(idx, OP_ROOM);
+                return;
+            }
         } else if !ended {
             self.wakes.extend(slot.reader.take());
         }
@@ -508,8 +518,8 @@ impl Ring {
             let pause = more && !slot.canceling && slot.held.len() >= HELD_MOST;
             slot.canceling |= pause;
             if let (false, Some(bid)) = (keep, bid) {
-                self.bufs().offer(bid);
-                self.bufs().publish();
+                self.bufs.offer(bid);
+                self.bufs.publish();
             }
             if pause {
                 self.cancel(idx, OP_RECV);
@@ -535,8 +545,8 @@ impl Ring {
         let receiving = slot.receiving && !std::mem::replace(&mut slot.canceling, true);
         let (readable, room) = (slot.readable, slot.room);
         if !held.is_empty() {
-            held.iter().for_each(|&(bid, _)| self.bufs().offer(bid));
-            self.bufs().publish();
+            held.iter().for_each(|&(bid, _)| self.bufs.offer(bid));
+            self.bufs.publish();
         }
         for (flying, op) in [(receiving, OP_RECV), (readable, OP_READABLE), (room, OP_ROOM)] {
             if flying {
@@ -583,7 +593,7 @@ impl Ring {
     }
 
     fn read(&mut self, idx: u32, cx: &Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
-        let bufs = self.bufs.as_mut().expect("kept until the ring is dropped");
+        let bufs = &mut self.bufs;
         let slot = &mut self.slots[idx as usize];
         let (mut took, mut offered) = (false, false);
         while let (1.., Some(&(bid, len))) = (buf.remaining(), slot.held.front()) {
@@ -644,7 +654,7 @@ impl Ring {
 
     fn write(&mut self, idx: u32, cx: &Context<'_>, parts: &[io::IoSlice<'_>]) -> Poll<io::Result<usize>> {
         let slot = &mut self.slots[idx as usize];
-        while !slot.room {
+        while !slot.full {
             let wrote = match parts {
                 [part] => slot.tcp().write(part),
                 _ => slot.tcp().write_vectored(parts),
@@ -653,7 +663,10 @@ impl Ring {
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     set(&mut slot.writer, cx);
-                    self.poll(idx, OP_ROOM);
+                    slot.full = true;
+                    if !slot.room {
+                        self.poll(idx, OP_ROOM);
+                    }
                     return Poll::Pending;
                 }
                 wrote => return Poll::Ready(wrote),
@@ -701,13 +714,10 @@ impl Ring {
 
 impl Drop for Ring {
     fn drop(&mut self) {
-        if !self.registered {
-            return;
-        }
-        let gone = self.let_go() && self.uring.submitter().unregister_buf_ring(BGID).is_ok();
-        if !gone {
-            // The kernel may still write to the buffers: their pages stay mapped for good.
-            std::mem::forget(self.bufs.take());
+        if !self.registered || (self.let_go() && self.uring.submitter().unregister_buf_ring(BGID).is_ok()) {
+            // SAFETY: dropped once, here, and not used after. The kernel never had the buffers, or
+            // holds no entry that could use them and has taken the ring of them off its books.
+            unsafe { ManuallyDrop::drop(&mut self.bufs) };
         }
     }
 }

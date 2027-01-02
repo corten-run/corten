@@ -58,7 +58,7 @@ pub(crate) fn run(
         Ok(built) => built,
         Err(error) => return drop(ready.send(Err(error))),
     };
-    crate::time::on_hosted_thread(el.handle(), Arc::new(Unpark(el.unparker())).into());
+    let _hosted = crate::time::on_hosted_thread(el.handle(), Arc::new(Unpark(el.unparker())).into());
     let stopped = el.handle().spawn(async move { drop(stop.wait_for(|&stop| stop).await) });
     if ready.send(Ok(el.handle().clone())).is_err() {
         return;
