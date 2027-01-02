@@ -114,10 +114,14 @@ test("a start sent again neither runs the job twice nor clears its log", { skip:
   rmSync(resolve(root, "status"));
   await assert.rejects(start(), { code: 1, stderr: "The job died before it wrote a status\n" });
   const alive = spawn("flock", [resolve(root, "lock"), "sh", "-c", "echo; read line"], { stdio: ["pipe", "pipe", "inherit"] });
-  await once(alive.stdout, "data");
-  await start();
-  alive.stdin.end();
-  await once(alive, "close");
+  const closed = once(alive, "close");
+  try {
+    await once(alive.stdout, "data");
+    await start();
+  } finally {
+    alive.stdin.end();
+    await closed;
+  }
   assert.deepEqual([...ended.slice(0, 2), false], [...["runs", "run.log"].map((file) => readFileSync(resolve(root, file), "utf8")),
     existsSync(resolve(root, "status"))]);
 });
