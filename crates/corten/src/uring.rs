@@ -257,7 +257,8 @@ impl Ring {
         let slot = &mut self.slots[idx as usize];
         slot.sending = true;
         slot.ops += 1;
-        self.sends += 1;
+        let waited = slot.writer.is_some() || !slot.more.is_empty() || slot.dropped;
+        self.sends = if waited { 0 } else { self.sends + 1 };
         slot.turn = self.entered;
         let rest = &slot.out[slot.sent..];
         let entry = opcode::Send::new(Fd(slot.fd), rest.as_ptr(), rest.len() as u32)
@@ -658,6 +659,9 @@ impl Drop for Ringed {
             let idx = self.idx;
             let slot = &mut ring.slots[idx as usize];
             slot.dropped = true;
+            if slot.sending {
+                ring.sends = 0;
+            }
             slot.reader = None;
             slot.writer = None;
             let held: Vec<u16> = slot.held.drain(..).map(|(bid, _)| bid).filter(|&bid| bid != OWN).collect();
