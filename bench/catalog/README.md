@@ -564,7 +564,7 @@ paths changed since the most recent eligible successful Catalog push run, so an 
 unchecked change can still select an app. A change to the directory of an app the matrix lists selects that app
 and the apps that share a driver it changed (`aspnet-aot` runs the JSON jobs instead), a change
 to the framework's Rust inputs (`crates`, `Cargo.toml`, `Cargo.lock`, `.cargo`, the toolchain
-files) or to `bench/catalog/corten` selects Corten. The standalone Corten Cargo locks under
+files) or to `bench/catalog/corten` selects Corten. The standalone Corten Cargo manifests and locks under
 `bench/marketplace/corten` and `bench/live/apps/corten`, and this guide
 select Corten and both JSON jobs. The standalone multicore topology checker
 (`bench/workloads/multicore/topology.mjs`) and its dedicated `multicore-topology.test.mjs`

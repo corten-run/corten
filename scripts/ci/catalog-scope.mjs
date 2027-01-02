@@ -5,6 +5,10 @@ const fullstackStandaloneFiles = new Set(["README.md", "count-pairs.mjs", "count
 // These tests are not Catalog driver inputs. Keep checks that build from the root context.
 const liveTestsForCortenOnly = new Set(["bench/live/review.test.mjs"]);
 const browserFilesForCortenOnly = new Set(["bench/fullstack-browser/README.md", "bench/fullstack-browser/runner.test.mjs"]);
+const standaloneCortenCargo = new Set([
+  "bench/live/apps/corten/Cargo.toml", "bench/live/apps/corten/Cargo.lock",
+  "bench/marketplace/corten/Cargo.toml", "bench/marketplace/corten/Cargo.lock",
+]);
 // These exact files belong to separate Live builds or workload tests, not Catalog.
 // Evidence and kernel still see all of them.
 const notCatalogInputs = new Set([
@@ -43,7 +47,7 @@ export function selectCatalog(allApps, paths, { tooling, rustInputs, matches }) 
       || path === "bench/catalog/README.md"
       || path === "bench/catalog/cleanup.test.mjs"
       || path === "bench/fullstack/server-refresh.md"
-      || path === "bench/live/apps/corten/Cargo.lock" || path === "bench/marketplace/corten/Cargo.lock") {
+      || standaloneCortenCargo.has(path)) {
       // Only Corten builds from the root context. Keep the harness and both JSON jobs.
       // The harness runs the cleanup test; neighboring Catalog files can be shared parity drivers.
       selected.add("corten");

@@ -261,7 +261,7 @@ for remote groups, or run each group’s own local entry point.
 changes run the harness and the affected apps, including consumers of shared drivers.
 The Catalog guide (`bench/catalog/README.md`), the server dependency refresh note
 (`bench/fullstack/server-refresh.md`), the workload overview
-(`bench/workloads/README.md`), and the Corten Live and Marketplace apps' `Cargo.lock` files
+(`bench/workloads/README.md`), and the Corten Live and Marketplace apps' `Cargo.toml` and `Cargo.lock` files
 keep the harness, Corten's root-context build and both JSON jobs, but do not select unrelated
 app builds. Changes to the workload registry still select all adapters.
 Browser CI omits the workload fixture suite, Marketplace browser oracle and
@@ -272,7 +272,7 @@ It still runs the ordinary Rust and example-browser gates and remaining host fix
 The Fullstack guide and the
 paired-counter files listed in the [Catalog guide](bench/catalog/README.md) have the same scope;
 the counter tests run in `npm run check`. Unlisted workload files can be shared parity inputs. Other files
-beside the locks can be shared drivers. Benchmark Evidence selection is unchanged.
+beside these Cargo files can be shared drivers. Benchmark Evidence selection is unchanged.
 The [listed standalone Live app files](bench/catalog/README.md#running-it) do not select Catalog
 harness, parity or JSON jobs; the scope job still runs. The separate `bench/fullstack/apps`
 locks still select their respective adapters.
