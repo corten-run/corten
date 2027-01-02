@@ -74,11 +74,13 @@ pub(crate) struct Tune {
     pub(crate) round: bool,
     gather: u32,
     gather_from: usize,
+    /// Buffers offered to the kernel, fewer than there are to test what happens without one.
+    bufs: u16,
 }
 
 impl Tune {
     pub(crate) fn read() -> Tune {
-        let mut tune = Tune { gather_from: 4, ..Tune::default() };
+        let mut tune = Tune { gather_from: 4, bufs: BUFS, ..Tune::default() };
         for part in std::env::var("CORTEN_EXP_TUNE").unwrap_or_default().split(',').filter(|part| !part.is_empty()) {
             let (name, value) = part.split_once('=').unwrap_or((part, "0"));
             let value: u32 = value.parse().expect("CORTEN_EXP_TUNE: a number");
@@ -86,6 +88,7 @@ impl Tune {
                 "round" => tune.round = true,
                 "gather" => tune.gather = value,
                 "from" => tune.gather_from = value as usize,
+                "bufs" => tune.bufs = (value as u16).clamp(1, BUFS),
                 _ => panic!("CORTEN_EXP_TUNE: {name}"),
             }
         }
@@ -303,7 +306,7 @@ impl Ring {
         // unregistered (`Drop`), and left mapped for good where that fails.
         unsafe { ring.uring.submitter().register_buf_ring_with_flags(entries, BUFS, BGID, 0)? };
         ring.registered = true;
-        for bid in 0..BUFS {
+        for bid in 0..tune.bufs {
             ring.bufs().offer(bid);
         }
         ring.bufs().publish();
