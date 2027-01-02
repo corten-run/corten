@@ -94,7 +94,7 @@ test("a start sent again neither runs the job twice nor clears its log", { skip:
   const root = mkdtempSync(resolve(tmpdir(), "corten-remote-start-"));
   t.after(() => rmSync(root, { recursive: true }));
   const p = plan(options(["--group", "json-api"]), sha, at);
-  const here = (text) => text.replaceAll("/root/corten-bench", root).replaceAll("/run/corten-bench-started", `${root}/started`);
+  const here = (text) => text.replaceAll("/root/corten-bench", root);
   // The guest's own wrapper, around a stand-in for the group's setup and run.
   const [wrapper] = here(job(p)).split("set -euo pipefail\n");
   writeFileSync(resolve(root, "job.sh"), wrapper + `echo ran >> ${root}/runs\necho logged\nsleep 0.3\n`);
@@ -102,15 +102,18 @@ test("a start sent again neither runs the job twice nor clears its log", { skip:
   const command = here(transport(p, "192.0.2.10").start.at(-1)).replace(/ &$/, "");
   const start = () => promisify(execFile)("bash", ["-c", command], { timeout: 10_000 });
   await Promise.all([start(), start(), start()]);
+  const files = () => ["runs", "run.log", "status"].map((file) => readFileSync(resolve(root, file), "utf8"));
+  const ended = files();
+  assert.deepEqual(ended.slice(0, 2), ["ran\n", "logged\n"]);
+  assert.match(ended[2], /^0 /);
+  // After the job has ended, also across a reboot, a repeat changes nothing.
   await start();
-  assert.equal(readFileSync(resolve(root, "runs"), "utf8"), "ran\n");
-  assert.equal(readFileSync(resolve(root, "run.log"), "utf8"), "logged\n");
-  assert.match(readFileSync(resolve(root, "status"), "utf8"), /^0 /);
-  // A reboot clears /run. The start after it runs, so a job that died there still gets a status.
+  assert.deepEqual(files(), ended);
+  // A job that died without a status is not run again: the repeat reports a failure.
   rmSync(resolve(root, "status"));
-  rmdirSync(resolve(root, "started"));
-  await start();
-  assert.match(readFileSync(resolve(root, "status"), "utf8"), /^0 /);
+  await assert.rejects(start(), { code: 1 });
+  assert.equal(files()[0], "ran\n");
+  assert.match(files()[2], /^1 /);
 });
 
 for (const [name, failures, error, cancel] of [
@@ -159,10 +162,10 @@ for (const [name, failures, error, cancel] of [
       }
       return "";
     };
-    const pause = async (ms) => {
+    const pause = async (ms, _, opts) => {
       waits.push(ms);
       if (cancel === "wait") stop.abort();
-      stop.signal.throwIfAborted();
+      opts?.signal?.throwIfAborted();
       await tick(ms);
     };
     const result = run(options(["--group", "hardening", "--ssh-key", "42"]), stop.signal, invoke, pause);

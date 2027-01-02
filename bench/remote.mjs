@@ -217,12 +217,18 @@ export function sourceCommands(p) {
 export function job(p) {
   return `#!/bin/bash
 if [[ \${1:-} != run ]]; then
-  # Only the first start runs the job: the launcher repeats one that was not acknowledged.
-  # A reboot clears /run, so a start sent after one is not lost to a job that died.
-  mkdir /run/corten-bench-started 2>/dev/null || exit 0
+  # The launcher repeats a start that was not acknowledged. A repeat does nothing while the job
+  # runs or once it has a status. If the job died without one, the repeat reports a failure.
+  exec 9>${remote}/lock
+  flock -n 9 || exit 0
+  [[ ! -f ${remote}/status ]] || exit 0
   started=$(date -u +%FT%TZ)
-  timeout -k 30s ${p.hours}h bash "$0" run
-  code=$?
+  if mkdir ${remote}/started; then
+    timeout -k 30s ${p.hours}h bash "$0" run 9>&-
+    code=$?
+  else
+    code=1
+  fi
   printf '%s %s %s\\n' "$code" "$started" "$(date -u +%FT%TZ)" > ${remote}/status.tmp
   if [[ -f ${remote}/cpu ]]; then
     printf 'CPU %s\\n' "$(<${remote}/cpu)" >> ${remote}/status.tmp
