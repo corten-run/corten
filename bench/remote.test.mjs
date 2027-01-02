@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { command, destroy, job, oldIds, options, plan, run, transport } from "./remote.mjs";
 
 import { options as clientHeavyOptions } from "./client-heavy/contract.mjs";
@@ -54,7 +57,7 @@ test("every group selects its standalone entry point, round, placement and resul
     assert.match(wire.pack.at(-1), new RegExp(`^tar -czf /root/corten-bench/results\\.tgz -C '${path}' \\.$`));
     assert.deepEqual(wire.results.slice(-2), ["root@192.0.2.10:/root/corten-bench/results.tgz", `${p.output}/.upload/results.tgz`]);
     assert.deepEqual(wire.unpack, ["tar", "-xzf", `${p.output}/.upload/results.tgz`, "-C", `${p.output}/results`]);
-    assert.match(wire.start.at(-1), /^nohup bash .*run\.log.*&$/);
+    assert.match(wire.start.at(-1), /; nohup bash .*run\.log.*&$/);
   }
 });
 
@@ -87,6 +90,103 @@ printf 'ClientAliveInterval 30\nClientAliveCountMax 2\n' > /etc/ssh/sshd_config.
 systemctl reload ssh.service
 `));
 });
+
+test("a start sent again neither runs the job twice nor clears its log", { skip: process.platform === "win32" }, async (t) => {
+  const root = mkdtempSync(resolve(tmpdir(), "corten-remote-start-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const p = plan(options(["--group", "json-api"]), sha, at);
+  const here = (text) => text.replaceAll("/root/corten-bench", root);
+  // The guest's own wrapper, around a stand-in for the group's setup and run.
+  const [wrapper] = here(job(p)).split("set -euo pipefail\n");
+  writeFileSync(resolve(root, "job.sh"), wrapper + `echo ran >> ${root}/runs\necho logged\nsleep 0.3\n`);
+  // In the foreground, so that every wrapper has ended before its files are read.
+  const command = here(transport(p, "192.0.2.10").start.at(-1)).replace(/ &$/, "");
+  const start = () => promisify(execFile)("bash", ["-c", command], { timeout: 10_000 });
+  await Promise.all([start(), start(), start()]);
+  const files = () => ["runs", "run.log", "status"].map((file) => readFileSync(resolve(root, file), "utf8"));
+  const ended = files();
+  assert.deepEqual(ended.slice(0, 2), ["ran\n", "logged\n"]);
+  assert.match(ended[2], /^0 /);
+  // After the job has ended, also across a reboot, a repeat changes nothing.
+  await start();
+  assert.deepEqual(files(), ended);
+  // A job that died without a status is refused. While a process of it lives, a repeat changes nothing.
+  rmSync(resolve(root, "status"));
+  await assert.rejects(start(), { code: 1, stderr: "The job died before it wrote a status\n" });
+  const alive = spawn("flock", [resolve(root, "lock"), "sh", "-c", "echo; read line"], { stdio: ["pipe", "pipe", "inherit"] });
+  const closed = once(alive, "close");
+  try {
+    await once(alive.stdout, "data");
+    await start();
+  } finally {
+    alive.stdin.end();
+    await closed;
+  }
+  assert.deepEqual([...ended.slice(0, 2), false], [...["runs", "run.log"].map((file) => readFileSync(resolve(root, file), "utf8")),
+    existsSync(resolve(root, "status"))]);
+});
+
+for (const [name, failures, error, cancel] of [
+  ["is sent again after a lost connection and a timeout", [{ code: 255 }, { code: null, timedOut: true }]],
+  ["that is never acknowledged deletes the droplet", Array(6).fill({ code: null, timedOut: true }), /start not acknowledged/],
+  ["that is cancelled while it waits deletes the droplet", [{ code: 255 }], /aborted/, "wait"],
+  ["that is cancelled while it is sent deletes the droplet", [{ code: null }], /aborted/, "send"],
+  ["that the guest refuses is not sent again", [{ code: 127 }], /start not acknowledged/],
+]) {
+  test(`a start ${name}`, async (t) => {
+    const tick = fakeClock(t);
+    const root = resolve(repo, "bench/results-remote"), rootExisted = existsSync(root);
+    const output = resolve(repo, plan(options(["--group", "hardening"]), sha, at).output);
+    assert.ok(!existsSync(output));
+    t.after(() => {
+      rmSync(output, { recursive: true });
+      if (!rootExisted && existsSync(root)) rmdirSync(root);
+    });
+    const waits = [], stop = new AbortController();
+    let host, startedAt, starts = 0, polls = 0, deleted = false;
+    const invoke = async ([bin, ...args], { timeout } = {}) => {
+      if (bin === "git") return args.includes("rev-parse") ? sha : "";
+      if (bin === "doctl") {
+        const [verb, target] = args.slice(4);
+        if (verb === "create") host = { id: 7, name: target, tags: ["corten-bench-remote"], status: "active",
+          networks: { v4: [{ type: "public", ip_address: "192.0.2.1" }] } };
+        if (verb === "delete") deleted = true;
+        if (deleted && verb === "get") throw gone(7);
+        return deleted ? "" : JSON.stringify([host]);
+      }
+      if (bin !== "ssh") return "";
+      if (args.at(-1).includes("nohup")) {
+        assert.equal(timeout, 20_000);
+        // Whichever start arrives, a launcher that dies now can still wait out the guest's limit and grace.
+        const receipt = JSON.parse(readFileSync(resolve(output, "remote.json"), "utf8"));
+        assert.equal(receipt.startedAt, startedAt ??= receipt.startedAt);
+        assert.ok(receipt.pollUntil >= Date.now() + timeout + plan(options(["--group", "hardening"]), sha, at).hours * 3_600_000 + 30_000);
+        const failure = failures[starts++];
+        if (failure?.timedOut) await tick(timeout);
+        if (cancel === "send") stop.abort();
+        if (failure) throw Object.assign(new Error("start not acknowledged"), failure);
+      }
+      if (args.at(-1).includes("then cat")) {
+        polls++;
+        return "0 2026-12-10T01:02:03Z 2026-12-10T01:03:04Z";
+      }
+      return "";
+    };
+    const pause = async (ms, _, opts) => {
+      waits.push(ms);
+      if (cancel === "wait") stop.abort();
+      opts?.signal?.throwIfAborted();
+      await tick(ms);
+    };
+    const result = run(options(["--group", "hardening", "--ssh-key", "42"]), stop.signal, invoke, pause);
+    if (error) await assert.rejects(result, error);
+    else assert.equal(await result, 0);
+    assert.equal(starts, error ? failures.length : failures.length + 1);
+    assert.deepEqual(waits, Array(cancel === "wait" ? 1 : starts - 1).fill(10_000));
+    assert.equal(polls, error ? 0 : 1);
+    assert.ok(deleted);
+  });
+}
 
 test("a command deadline kills the direct child and waits for it to close", async () => {
   await assert.rejects(command([process.execPath, "-e", "setTimeout(() => process.exit(13), 2_000)"],
@@ -265,10 +365,11 @@ for (const mode of ["normal", "interrupted", "late", "cancel", "copy fails", "un
         assert.ok(!recovering);
         writeFileSync(resolve(output, ".upload/known_hosts"), "pinned key");
       }
-      if (bin === "ssh" && args.at(-1).startsWith("nohup")) {
+      if (bin === "ssh" && args.at(-1).includes("nohup")) {
         assert.ok(!recovering);
         const saved = JSON.parse(readFileSync(resolve(output, "remote.json")));
-        assert.deepEqual([saved.ip, saved.pollUntil], [ip, pollUntil]);
+        // Before acknowledgment the deadline also covers sending the start again.
+        assert.deepEqual([saved.ip, saved.pollUntil], [ip, pollUntil + 3 * 60_000]);
       }
       if (bin === "ssh" && args.at(-1).includes("then cat")) {
         assert.equal(opts.timeout, 20_000);

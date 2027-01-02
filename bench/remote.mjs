@@ -217,6 +217,10 @@ export function sourceCommands(p) {
 export function job(p) {
   return `#!/bin/bash
 if [[ \${1:-} != run ]]; then
+  # Only the first start runs the job: the launcher repeats one that was not acknowledged.
+  # The job's processes inherit the lock, so it is held for as long as any of them lives.
+  exec 9>${remote}/lock
+  flock -n 9 && mkdir ${remote}/started 2>/dev/null || exit 0
   started=$(date -u +%FT%TZ)
   timeout -k 30s ${p.hours}h bash "$0" run
   code=$?
@@ -302,7 +306,10 @@ export function transport(p, ip, pinned = false) {
   return {
     ready: ssh(`umask 077; mkdir -p ${remote}`),
     upload: scp(...["source.tgz", "git.tgz", "job.sh"].map((file) => `${dir}/${file}`), `${login}:${remote}/`),
-    start: ssh(`nohup bash ${remote}/job.sh >${remote}/run.log 2>&1 </dev/null &`),
+    // Refused when an earlier start's job died without a status: started, its lock free, no status.
+    start: ssh(`cd ${remote}; if test -d started && flock -n lock true && test ! -f status; then ` +
+      "echo 'The job died before it wrote a status' >&2; exit 1; fi; " +
+      `nohup bash ${remote}/job.sh >>${remote}/run.log 2>&1 </dev/null &`),
     status: ssh(`if test -f ${remote}/status; then cat ${remote}/status; else echo running; fi`),
     log: scp(`${login}:${remote}/run.log`, `${p.output}/run.log`),
     // One archive: copying tens of thousands of small files one by one takes hours.
@@ -502,10 +509,19 @@ export async function run(o, signal, invoke = command, pause = sleep) {
     if (!wire) throw new Error("droplet did not become reachable over SSH");
     await invoke(wire.upload, { signal, timeout: 15 * 60_000 });
     receipt.startedAt = new Date().toISOString();
-    // Save before SSH can dispatch the detached job. After acknowledgment keep the original poll budget.
-    receipt.pollUntil = Date.parse(receipt.startedAt) + p.hours * hour + 60_000;
+    // Save before SSH can dispatch the detached job, with the three minutes that sending it again can take.
+    // After acknowledgment keep the original poll budget.
+    receipt.pollUntil = Date.parse(receipt.startedAt) + p.hours * hour + 4 * 60_000;
     saveReceipt(p, receipt);
-    await invoke(wire.start, { signal });
+    // A lost connection does not say whether the command arrived, so send it again: the guest ignores a repeat.
+    for (let tries = 1; ; tries++) {
+      try { await invoke(wire.start, { signal, timeout: 20_000 }); break; }
+      catch (error) {
+        signal.throwIfAborted();
+        if ((error.code !== 255 && !error.timedOut) || tries === 6) throw error;
+      }
+      await pause(10_000, undefined, { signal });
+    }
     downloading = true;
     receipt.pollUntil = Date.now() + p.hours * hour + 60_000;
     saveReceipt(p, receipt);
