@@ -118,7 +118,8 @@ struct Ring {
     bufs: Box<[u8]>,
     entries: NonNull<BufRingEntry>,
     tail: u16,
-    /// Sends queued since the completions were last taken.
+    /// Sends queued since the completions were last taken whose completion nothing waits for: zero
+    /// once a write or a close waits behind one of them, so that one ends the loop's wait.
     sends: usize,
     /// Enters made so far.
     entered: u64,
@@ -573,11 +574,13 @@ impl Ringed {
             if slot.sending {
                 if !slot.more.is_empty() && slot.more.len() + slot.out.len() - slot.sent + len > QUEUED_MOST {
                     set(&mut slot.writer, cx);
+                ring.sends = 0;
                     return Poll::Pending;
                 }
                 for part in parts {
                     slot.more.extend_from_slice(part);
                 }
+                ring.sends = 0;
             } else {
                 slot.out.clear();
                 slot.sent = 0;
@@ -615,6 +618,7 @@ impl AsyncWrite for Ringed {
             // Handed to the kernel in an enter and not done: it waits on the client.
             if slot.sending && slot.turn < entered {
                 set(&mut slot.writer, cx);
+                ring.sends = 0;
                 return Poll::Pending;
             }
             Poll::Ready(Ok(()))
@@ -630,6 +634,7 @@ impl AsyncWrite for Ringed {
             }
             if slot.sending {
                 set(&mut slot.writer, cx);
+                ring.sends = 0;
                 return Poll::Pending;
             }
             // SAFETY: a plain system call on the slot's own descriptor.
