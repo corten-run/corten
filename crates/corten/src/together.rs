@@ -75,8 +75,8 @@ pub(crate) fn put_off() -> bool {
             let took = now.duration_since(began);
             #[cfg(test)]
             let took = TAKES.get().unwrap_or(took);
-            worker.quick = if took <= QUICK { (worker.quick + 1).min(STREAK) } else { 0 };
-            worker.together = worker.quick == STREAK;
+            worker.quick = if took <= TUNE.0 { (worker.quick + 1).min(TUNE.1) } else { 0 };
+            worker.together = worker.quick == TUNE.1;
         }
         worker.began = Some(now);
         worker.left = RUN;
@@ -105,3 +105,10 @@ impl Future for Later {
         Poll::Pending
     }
 }
+
+/// PROTOTYPE: `QUICK` and `STREAK` as the tuning run set them, `CORTEN_EXP_TUNE=<us>,<runs>`.
+static TUNE: std::sync::LazyLock<(Duration, u32)> = std::sync::LazyLock::new(|| {
+    let tune = std::env::var("CORTEN_EXP_TUNE").unwrap_or_default();
+    let (us, runs) = tune.split_once(',').expect("CORTEN_EXP_TUNE=<us>,<runs>");
+    (Duration::from_micros(us.parse().expect("a number")), runs.parse().expect("a number"))
+});
