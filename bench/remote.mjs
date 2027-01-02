@@ -217,6 +217,8 @@ export function sourceCommands(p) {
 export function job(p) {
   return `#!/bin/bash
 if [[ \${1:-} != run ]]; then
+  # Only the first start runs the job: the launcher repeats one that was not acknowledged.
+  mkdir ${remote}/started 2>/dev/null || exit 0
   started=$(date -u +%FT%TZ)
   timeout -k 30s ${p.hours}h bash "$0" run
   code=$?
@@ -302,7 +304,7 @@ export function transport(p, ip, pinned = false) {
   return {
     ready: ssh(`umask 077; mkdir -p ${remote}`),
     upload: scp(...["source.tgz", "git.tgz", "job.sh"].map((file) => `${dir}/${file}`), `${login}:${remote}/`),
-    start: ssh(`nohup bash ${remote}/job.sh >${remote}/run.log 2>&1 </dev/null &`),
+    start: ssh(`nohup bash ${remote}/job.sh >>${remote}/run.log 2>&1 </dev/null &`),
     status: ssh(`if test -f ${remote}/status; then cat ${remote}/status; else echo running; fi`),
     log: scp(`${login}:${remote}/run.log`, `${p.output}/run.log`),
     // One archive: copying tens of thousands of small files one by one takes hours.
@@ -505,7 +507,15 @@ export async function run(o, signal, invoke = command, pause = sleep) {
     // Save before SSH can dispatch the detached job. After acknowledgment keep the original poll budget.
     receipt.pollUntil = Date.parse(receipt.startedAt) + p.hours * hour + 60_000;
     saveReceipt(p, receipt);
-    await invoke(wire.start, { signal });
+    // A lost connection does not say whether the command arrived, so send it again: the job runs once.
+    for (let tries = 1; ; tries++) {
+      try { await invoke(wire.start, { signal, timeout: 20_000 }); break; }
+      catch (error) {
+        signal.throwIfAborted();
+        if ((error.code !== 255 && !error.timedOut) || tries === 6) throw error;
+      }
+      await pause(10_000, undefined, { signal });
+    }
     downloading = true;
     receipt.pollUntil = Date.now() + p.hours * hour + 60_000;
     saveReceipt(p, receipt);

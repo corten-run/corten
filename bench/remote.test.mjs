@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { resolve, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -87,6 +88,71 @@ printf 'ClientAliveInterval 30\nClientAliveCountMax 2\n' > /etc/ssh/sshd_config.
 systemctl reload ssh.service
 `));
 });
+
+test("a start sent again neither runs the job twice nor clears its log", { skip: process.platform === "win32" }, async (t) => {
+  const root = mkdtempSync(resolve(tmpdir(), "corten-remote-start-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const p = plan(options(["--group", "json-api"]), sha, at);
+  const here = (text) => text.replaceAll("/root/corten-bench", root);
+  // The guest's own wrapper, around a stand-in for the group's setup and run.
+  const [wrapper] = here(job(p)).split("set -euo pipefail\n");
+  writeFileSync(resolve(root, "job.sh"), wrapper + 'echo "ran $$"\nsleep 0.3\n');
+  const start = here(transport(p, "192.0.2.10").start.at(-1));
+  for (let i = 0; i < 3; i++) execFileSync("bash", ["-c", start]);
+  while (!existsSync(resolve(root, "status"))) await new Promise((done) => setTimeout(done, 20));
+  execFileSync("bash", ["-c", start]);
+  await new Promise((done) => setTimeout(done, 200));
+  assert.match(readFileSync(resolve(root, "run.log"), "utf8"), /^ran \d+\n$/);
+  assert.match(readFileSync(resolve(root, "status"), "utf8"), /^0 /);
+});
+
+for (const [name, failures, error] of [
+  ["is sent again after a lost connection and a timeout", [{ code: 255 }, { code: null, timedOut: true }]],
+  ["that is never acknowledged deletes the droplet", Array(6).fill({ code: 255 }), /start not acknowledged/],
+  ["that the guest refuses is not sent again", [{ code: 127 }], /start not acknowledged/],
+]) {
+  test(`a start ${name}`, async (t) => {
+    const tick = fakeClock(t);
+    const root = resolve(repo, "bench/results-remote"), rootExisted = existsSync(root);
+    const output = resolve(repo, plan(options(["--group", "hardening"]), sha, at).output);
+    assert.ok(!existsSync(output));
+    t.after(() => {
+      rmSync(output, { recursive: true });
+      if (!rootExisted && existsSync(root)) rmdirSync(root);
+    });
+    const waits = [];
+    let host, starts = 0, polls = 0, deleted = false;
+    const invoke = async ([bin, ...args]) => {
+      if (bin === "git") return args.includes("rev-parse") ? sha : "";
+      if (bin === "doctl") {
+        const [verb, target] = args.slice(4);
+        if (verb === "create") host = { id: 7, name: target, tags: ["corten-bench-remote"], status: "active",
+          networks: { v4: [{ type: "public", ip_address: "192.0.2.1" }] } };
+        if (verb === "delete") deleted = true;
+        if (deleted && verb === "get") throw gone(7);
+        return deleted ? "" : JSON.stringify([host]);
+      }
+      if (bin !== "ssh") return "";
+      if (args.at(-1).startsWith("nohup")) {
+        const failure = failures[starts++];
+        if (failure) throw Object.assign(new Error("start not acknowledged"), failure);
+      }
+      if (args.at(-1).includes("then cat")) {
+        polls++;
+        return "0 2026-12-10T01:02:03Z 2026-12-10T01:03:04Z";
+      }
+      return "";
+    };
+    const pause = async (ms) => { waits.push(ms); await tick(ms); };
+    const result = run(options(["--group", "hardening", "--ssh-key", "42"]), new AbortController().signal, invoke, pause);
+    if (error) await assert.rejects(result, error);
+    else assert.equal(await result, 0);
+    assert.equal(starts, error ? failures.length : failures.length + 1);
+    assert.deepEqual(waits, Array(starts - 1).fill(10_000));
+    assert.equal(polls, error ? 0 : 1);
+    assert.ok(deleted);
+  });
+}
 
 test("a command deadline kills the direct child and waits for it to close", async () => {
   await assert.rejects(command([process.execPath, "-e", "setTimeout(() => process.exit(13), 2_000)"],

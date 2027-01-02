@@ -61,7 +61,10 @@ Recoverable Live and Client Heavy hosts set
 IPv6 link-local address. Removing a container deletes its address, and Chromium
 can treat that as a network change and abort requests in flight about two
 seconds later, which failed Rails initial loads ([#3202](https://github.com/corten-run/corten/issues/3202)). The host's
-existing interfaces keep IPv6. A disconnection during polling does not
+existing interfaces keep IPv6. The launcher sends the
+start command up to six times while SSH does not acknowledge it. The guest runs
+the job once however many arrive. If none is acknowledged, the launcher deletes
+the droplet. A disconnection during polling does not
 stop the job. The host packs its results into one archive, which is copied
 back and unpacked under `bench/results-remote/` with `run.log` and `remote.json`.
 A failed copy is retried once. If the launcher still cannot download or unpack
